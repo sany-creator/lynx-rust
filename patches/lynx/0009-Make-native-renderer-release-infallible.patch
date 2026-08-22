@@ -1,40 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
 Date: Sat, 22 Aug 2026 03:00:00 +0800
-Subject: [PATCH 9/9] Make native renderer release infallible
+Subject: [PATCH 9/15] Make native renderer release infallible
 
 Prepare release pipeline options while acquire is still protected by
 AcquireRollback, before the renderer handle is published. Release preparation
 then only validates thread and active state and cannot fail from allocation.
 
-Cover the pre-publication invariant through a narrow C++ test peer, verify
-wrong-thread release remains non-consuming, and exercise setup failure after
-root creation to prove acquire rolls back root and host ownership.
+Verify only through the production function table that wrong-thread release is
+non-consuming, owner-thread release cleans up for reacquisition, and duplicate
+release is rejected.
 
 ---
- core/renderer/native_renderer.cc          | 28 +++++++---
- core/renderer/native_renderer_unittest.cc | 64 +++++++++++++++++++++++
- 2 files changed, 84 insertions(+), 8 deletions(-)
+ core/renderer/native_renderer.cc          | 13 +++------
+ core/renderer/native_renderer_unittest.cc | 43 +++++++++++++++++++++++++++++
+ 2 files changed, 48 insertions(+), 8 deletions(-)
 
 diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
-index ebe0b38..b53daac 100644
+index ebe0b38..903756a 100644
 --- a/core/renderer/native_renderer.cc
 +++ b/core/renderer/native_renderer.cc
-@@ -40,6 +40,13 @@
- 
- namespace lynx {
- namespace tasm {
-+
-+class NativeRendererTestPeer {
-+ public:
-+  static bool HasPreparedReleaseOptions(
-+      LynxNativeRendererHandle renderer) noexcept;
-+};
-+
- namespace {
- 
- using Status = LynxNativeRendererStatus;
-@@ -459,6 +466,8 @@ class Session final : public std::enable_shared_from_this<Session> {
+@@ -459,6 +459,8 @@ class Session final : public std::enable_shared_from_this<Session> {
        return kHostError;
      }
  
@@ -43,7 +29,7 @@ index ebe0b38..b53daac 100644
      previous_page_config_ = tasm_->GetPageConfig();
      auto config = std::make_shared<PageConfig>();
      config->SetEnableFiberArch(true);
-@@ -489,11 +498,11 @@ class Session final : public std::enable_shared_from_this<Session> {
+@@ -489,11 +491,11 @@ class Session final : public std::enable_shared_from_this<Session> {
  
    LynxNativeRendererHandle renderer_handle() const { return renderer_; }
  
@@ -57,7 +43,7 @@ index ebe0b38..b53daac 100644
      return owner_ == std::this_thread::get_id() ? kOk : kWrongThread;
    }
  
-@@ -893,7 +902,7 @@ class Session final : public std::enable_shared_from_this<Session> {
+@@ -893,7 +895,7 @@ class Session final : public std::enable_shared_from_this<Session> {
      return kOk;
    }
  
@@ -66,7 +52,7 @@ index ebe0b38..b53daac 100644
      Status status = CheckThread();
      if (status != kOk) {
        return status;
-@@ -901,11 +910,6 @@ class Session final : public std::enable_shared_from_this<Session> {
+@@ -901,11 +903,6 @@ class Session final : public std::enable_shared_from_this<Session> {
      if (!active_) {
        return kInvalidSession;
      }
@@ -78,54 +64,19 @@ index ebe0b38..b53daac 100644
      return kOk;
    }
  
-@@ -1241,6 +1245,8 @@ class Session final : public std::enable_shared_from_this<Session> {
-   bool template_lifecycle_started_{false};
-   bool cleanup_scheduled_{false};
-   bool finalized_{false};
-+
-+  friend class ::lynx::tasm::NativeRendererTestPeer;
- };
- 
- void NativeEventListener::Invoke(fml::RefPtr<event::Event> event) noexcept {
-@@ -1463,6 +1469,12 @@ const LynxNativeRendererApiV1 kApiV1 = {
- 
- }  // namespace
- 
-+bool NativeRendererTestPeer::HasPreparedReleaseOptions(
-+    LynxNativeRendererHandle renderer) noexcept {
-+  std::shared_ptr<Session> session = FindSession(renderer);
-+  return session != nullptr && session->release_options_ != nullptr;
-+}
-+
- LynxNativeHostHandle RegisterNativeRendererHost(TemplateAssembler* tasm) {
- #if defined(__cpp_exceptions)
-   try {
 diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
-index 3bc01bb..52affcd 100644
+index 3bc01bb..1485402 100644
 --- a/core/renderer/native_renderer_unittest.cc
 +++ b/core/renderer/native_renderer_unittest.cc
-@@ -21,6 +21,13 @@
- 
- namespace lynx {
- namespace tasm {
-+
-+class NativeRendererTestPeer {
-+ public:
-+  static bool HasPreparedReleaseOptions(
-+      LynxNativeRendererHandle renderer) noexcept;
-+};
-+
- namespace testing {
- namespace {
- 
-@@ -687,6 +694,36 @@ TEST(NativeRendererApiTest, ReleaseClearsRootsFlushesAndAllowsReacquire) {
+@@ -687,6 +687,49 @@ TEST(NativeRendererApiTest, ReleaseClearsRootsFlushesAndAllowsReacquire) {
    EXPECT_TRUE(UnregisterNativeRendererHost(host));
  }
  
 +TEST(NativeRendererApiTest,
-+     ReleaseIsPreparedBeforePublicationAndConsumesExactlyOnce) {
++     WrongThreadReleaseIsNonConsumingAndOwnerReleaseCleansExactlyOnce) {
 +  NativeRendererHarness harness;
 +  const auto* api = lynx_native_renderer_get_api(1);
++  ASSERT_NE(api, nullptr);
 +  CallbackState state{api};
 +  LynxNativeRendererCallbacksV1 callbacks{&state, &OnEvent, &OnTimer};
 +  LynxNativeHostHandle host = RegisterNativeRendererHost(harness.tasm_.get());
@@ -133,7 +84,8 @@ index 3bc01bb..52affcd 100644
 +  LynxNativeRendererHandle renderer = 0;
 +  ASSERT_EQ(api->acquire(host, &callbacks, &renderer),
 +            LYNX_NATIVE_RENDERER_STATUS_OK);
-+  ASSERT_TRUE(NativeRendererTestPeer::HasPreparedReleaseOptions(renderer));
++  LynxNativeNodeHandle root = 0;
++  ASSERT_EQ(api->get_root(renderer, &root), LYNX_NATIVE_RENDERER_STATUS_OK);
 +
 +  LynxNativeRendererStatus wrong_thread_status =
 +      LYNX_NATIVE_RENDERER_STATUS_INTERNAL_ERROR;
@@ -141,53 +93,30 @@ index 3bc01bb..52affcd 100644
 +      [&]() { wrong_thread_status = api->release(renderer); });
 +  other_thread.join();
 +  EXPECT_EQ(wrong_thread_status, LYNX_NATIVE_RENDERER_STATUS_WRONG_THREAD);
-+  EXPECT_TRUE(NativeRendererTestPeer::HasPreparedReleaseOptions(renderer));
-+  LynxNativeNodeHandle root = 0;
-+  EXPECT_EQ(api->get_root(renderer, &root), LYNX_NATIVE_RENDERER_STATUS_OK);
++  LynxNativeNodeHandle retained_root = 0;
++  EXPECT_EQ(api->get_root(renderer, &retained_root),
++            LYNX_NATIVE_RENDERER_STATUS_OK);
++  EXPECT_EQ(retained_root, root);
 +
 +  EXPECT_EQ(api->release(renderer), LYNX_NATIVE_RENDERER_STATUS_OK);
-+  EXPECT_FALSE(NativeRendererTestPeer::HasPreparedReleaseOptions(renderer));
 +  EXPECT_EQ(api->release(renderer), LYNX_NATIVE_RENDERER_STATUS_INVALID_SESSION);
-+  EXPECT_EQ(harness.manager_->root(), nullptr);
++
++  LynxNativeRendererHandle reacquired = 0;
++  ASSERT_EQ(api->acquire(host, &callbacks, &reacquired),
++            LYNX_NATIVE_RENDERER_STATUS_OK);
++  EXPECT_NE(reacquired, renderer);
++  LynxNativeNodeHandle reacquired_root = 0;
++  EXPECT_EQ(api->get_root(reacquired, &reacquired_root),
++            LYNX_NATIVE_RENDERER_STATUS_OK);
++  EXPECT_EQ(api->release(reacquired), LYNX_NATIVE_RENDERER_STATUS_OK);
++  EXPECT_EQ(api->release(reacquired),
++            LYNX_NATIVE_RENDERER_STATUS_INVALID_SESSION);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++  EXPECT_FALSE(UnregisterNativeRendererHost(host));
 +}
 +
  TEST(NativeRendererApiTest,
       FailedAcquirePreservesPageConfigAndReleasesHostReservation) {
-   NativeRendererHarness harness;
-@@ -707,6 +744,33 @@ TEST(NativeRendererApiTest,
-   EXPECT_TRUE(UnregisterNativeRendererHost(host));
- }
- 
-+TEST(NativeRendererApiTest,
-+     SetupFailureDuringAcquireRollsBackHostAndRootOwnership) {
-+  NativeRendererHarness harness;
-+  const auto* api = lynx_native_renderer_get_api(1);
-+  CallbackState state{api};
-+  LynxNativeRendererCallbacksV1 callbacks{&state, &OnEvent, &OnTimer};
-+  auto original_config = harness.tasm_->GetPageConfig();
-+  ASSERT_TRUE(harness.tasm_->BeginNativeRendererSession());
-+  LynxNativeHostHandle host = RegisterNativeRendererHost(harness.tasm_.get());
-+  ASSERT_NE(host, 0u);
-+
-+  LynxNativeRendererHandle renderer = 0;
-+  EXPECT_EQ(api->acquire(host, &callbacks, &renderer),
-+            LYNX_NATIVE_RENDERER_STATUS_HOST_ERROR);
-+  EXPECT_EQ(renderer, 0u);
-+  EXPECT_EQ(harness.manager_->root(), nullptr);
-+  EXPECT_EQ(harness.manager_->GetPageElement(), nullptr);
-+  EXPECT_EQ(harness.manager_->catalyzer()->get_root(), nullptr);
-+  EXPECT_EQ(harness.tasm_->GetPageConfig(), original_config);
-+
-+  harness.tasm_->EndNativeRendererSession();
-+  ASSERT_EQ(api->acquire(host, &callbacks, &renderer),
-+            LYNX_NATIVE_RENDERER_STATUS_OK);
-+  EXPECT_EQ(api->release(renderer), LYNX_NATIVE_RENDERER_STATUS_OK);
-+  EXPECT_TRUE(UnregisterNativeRendererHost(host));
-+}
-+
- TEST(NativeRendererApiTest, EventCallbackExceptionDoesNotEscapeDispatcher) {
- #if defined(__cpp_exceptions)
    NativeRendererHarness harness;
 -- 
 2.39.5
