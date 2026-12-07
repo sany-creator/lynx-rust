@@ -12,7 +12,7 @@ import com.lynx.tasm.ThreadStrategyForRendering
 class MainActivity : Activity() {
     private var lynxView: LynxView? = null
     private var nativeHostToken = 0L
-    private var nativeSessionPtr = 0L
+    private var nativeRendererPtr = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,25 +34,25 @@ class MainActivity : Activity() {
             ),
         )
 
-        val sessionPtr = NativeDemoHost.nativeMount(hostToken)
-        check(sessionPtr != 0L) { "NativeDemoHost.nativeMount failed" }
+        val rendererPtr = NativeDemoHost.nativeMount(hostToken)
+        check(rendererPtr != 0L) { "NativeDemoHost.nativeMount failed" }
 
         lynxView = view
         nativeHostToken = hostToken
-        nativeSessionPtr = sessionPtr
-        Log.i(TAG, "Mounted zero-DSL pure-Rust demo (host=$hostToken, session=$sessionPtr)")
+        nativeRendererPtr = rendererPtr
+        Log.i(TAG, "Mounted zero-DSL pure-Rust demo (host=$hostToken, renderer=$rendererPtr)")
     }
 
     override fun onDestroy() {
-        val sessionPtr = nativeSessionPtr
+        val rendererPtr = nativeRendererPtr
         val hostToken = nativeHostToken
         val view = lynxView
-        nativeSessionPtr = 0L
+        nativeRendererPtr = 0L
         nativeHostToken = 0L
         lynxView = null
 
-        if (sessionPtr != 0L) {
-            runCatching { NativeDemoHost.nativeDestroy(sessionPtr) }
+        if (rendererPtr != 0L) {
+            runCatching { NativeDemoHost.nativeDestroy(rendererPtr) }
         }
         if (view != null && hostToken != 0L) {
             runCatching { view.unregisterNativeRendererHost(hostToken) }

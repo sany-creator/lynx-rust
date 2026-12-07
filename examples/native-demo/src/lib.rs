@@ -399,13 +399,13 @@ mod android_jni {
     pub extern "C" fn Java_com_yew_lynx_example_NativeDemoHost_nativeDestroy(
         _env: *mut c_void,
         _class: *mut c_void,
-        session_ptr: i64,
+        renderer_ptr: i64,
     ) {
-        if session_ptr == 0 {
+        if renderer_ptr == 0 {
             return;
         }
-        let ptr = session_ptr as usize as *mut Renderer<DemoApp>;
-        // SAFETY: `session_ptr` came from `Box::into_raw` in `nativeMount`.
+        let ptr = renderer_ptr as usize as *mut Renderer<DemoApp>;
+        // SAFETY: `renderer_ptr` came from `Box::into_raw` in `nativeMount`.
         let renderer = unsafe { Box::from_raw(ptr) };
         match renderer.destroy() {
             Ok(_) => log_msg(ANDROID_LOG_INFO, "Destroyed pure-Rust zero-DSL demo"),
@@ -415,6 +415,67 @@ mod android_jni {
 
     #[allow(dead_code)]
     fn _keep_cstr_import(_: &CStr) {}
+}
+
+#[cfg(not(target_os = "android"))]
+mod desktop_ffi {
+    use std::ffi::c_void;
+
+    use lynx_native_renderer::{HostId, Renderer, RendererApi, sys};
+
+    use crate::{DemoApp, mount_demo};
+
+    /// Mounts the pure-Rust zero-DSL demo on a desktop (macOS/Windows/Linux) Clay host.
+    ///
+    /// # Safety
+    ///
+    /// `get_api` must obey the `include/lynx_renderer.h` contract.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lynx_native_demo_mount(
+        host_token: u64,
+        get_api: sys::LynxRendererGetApiFn,
+    ) -> *mut c_void {
+        let Some(host) = HostId::new(host_token) else {
+            eprintln!("[native-demo] mount failed: zero host token");
+            return std::ptr::null_mut();
+        };
+        let api = match unsafe { RendererApi::from_get_api(get_api) } {
+            Ok(api) => api,
+            Err(err) => {
+                eprintln!("[native-demo] from_get_api failed: {err}");
+                return std::ptr::null_mut();
+            }
+        };
+        match mount_demo(&api, host) {
+            Ok(renderer) => {
+                eprintln!("[native-demo] mounted pure-Rust zero-DSL demo on host={host_token}");
+                Box::into_raw(Box::new(renderer)).cast::<c_void>()
+            }
+            Err(err) => {
+                eprintln!("[native-demo] mount_demo failed: {err}");
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    /// Destroys a demo `Renderer` returned by `lynx_native_demo_mount`.
+    ///
+    /// # Safety
+    ///
+    /// `renderer_ptr` must be null or a pointer returned by `lynx_native_demo_mount` that has not
+    /// been destroyed yet.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lynx_native_demo_destroy(renderer_ptr: *mut c_void) {
+        if renderer_ptr.is_null() {
+            return;
+        }
+        let renderer = unsafe { Box::from_raw(renderer_ptr.cast::<Renderer<DemoApp>>()) };
+        if let Err(err) = renderer.destroy() {
+            eprintln!("[native-demo] destroy failed: {err}");
+        } else {
+            eprintln!("[native-demo] destroyed pure-Rust zero-DSL demo");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -9,5 +9,5 @@ object NativeDemoHost {
     external fun nativeMount(hostToken: Long): Long
 
     @JvmStatic
-    external fun nativeDestroy(sessionPtr: Long)
+    external fun nativeDestroy(rendererPtr: Long)
 }

@@ -1,0 +1,155 @@
+diff --git a/platform/darwin/macos/exported_symbols.sym b/platform/darwin/macos/exported_symbols.sym
+index 416fa93aa..a2cdaa92f 100644
+--- a/platform/darwin/macos/exported_symbols.sym
++++ b/platform/darwin/macos/exported_symbols.sym
+@@ -2,6 +2,7 @@
+ # be exported in the dynamic symbol table.
+ # CAPIs
+ _lynx_env_*
++_lynx_renderer_*
+ _lynx_value_*
+ _lynx_view_*
+ _lynx_group_*
+diff --git a/platform/embedder/core/lynx_template_renderer.cc b/platform/embedder/core/lynx_template_renderer.cc
+index 1672a825d..6071c6b19 100644
+--- a/platform/embedder/core/lynx_template_renderer.cc
++++ b/platform/embedder/core/lynx_template_renderer.cc
+@@ -8,6 +8,7 @@
+ #include "base/include/string/string_utils.h"
+ #include "core/build/gen/lynx_sub_error_code.h"
+ #include "core/public/jsb/extension_module_factory.h"
++#include "core/renderer/native_renderer.h"
+ #include "core/renderer/utils/base/event_converter.h"
+ #include "core/renderer/utils/base/tasm_constants.h"
+ #include "core/runtime/lepus/json_parser.h"
+@@ -138,6 +139,10 @@ void LynxTemplateRenderer::Initialize(
+ }
+ 
+ LynxTemplateRenderer::~LynxTemplateRenderer() {
++  if (native_renderer_host_ != 0 && shell_ && shell_->CanRunOnTasmThreadNow()) {
++    tasm::DestroyNativeRendererHost(native_renderer_host_, shell_->GetTasm());
++    native_renderer_host_ = 0;
++  }
+   auto instance_id = GetInstanceId();
+   devtools_.reset();
+   shell_.reset();
+@@ -147,6 +152,35 @@ LynxTemplateRenderer::~LynxTemplateRenderer() {
+   ClearGenericInfo(instance_id);
+ }
+ 
++uint64_t LynxTemplateRenderer::RegisterNativeRendererHost() {
++  if (native_renderer_host_ != 0 || !shell_ ||
++      !shell_->CanRunOnTasmThreadNow()) {
++    return 0;
++  }
++  fml::RefPtr<fml::TaskRunner> tasm_runner;
++  if (auto* runners = shell_->GetRunners()) {
++    tasm_runner = runners->GetTASMTaskRunner();
++  }
++  const uint64_t host =
++      tasm::RegisterNativeRendererHost(shell_->GetTasm(), tasm_runner);
++  if (host != 0) {
++    native_renderer_host_ = host;
++  }
++  return host;
++}
++
++bool LynxTemplateRenderer::UnregisterNativeRendererHost(uint64_t host) {
++  if (host == 0 || host != native_renderer_host_ || !shell_ ||
++      !shell_->CanRunOnTasmThreadNow()) {
++    return false;
++  }
++  if (!tasm::UnregisterNativeRendererHost(host, shell_->GetTasm())) {
++    return false;
++  }
++  native_renderer_host_ = 0;
++  return true;
++}
++
+ int32_t LynxTemplateRenderer::GetInstanceId() {
+   if (!shell_) {
+     return shell::kUnknownInstanceId;
+@@ -160,6 +194,10 @@ void LynxTemplateRenderer::OnLogContextUpdated(
+ }
+ 
+ void LynxTemplateRenderer::Reset(bool wait_for_runtime_detach) {
++  if (native_renderer_host_ != 0 && shell_ && shell_->CanRunOnTasmThreadNow()) {
++    tasm::DestroyNativeRendererHost(native_renderer_host_, shell_->GetTasm());
++    native_renderer_host_ = 0;
++  }
+   if (shell_ && wait_for_runtime_detach) {
+     // For some scenarios, we need to wait for runtime detach to complete before
+     // resetting the shell. Post an empty sync task to ensure that.
+diff --git a/platform/embedder/core/lynx_template_renderer.h b/platform/embedder/core/lynx_template_renderer.h
+index 066ff0dbd..3e59555ef 100644
+--- a/platform/embedder/core/lynx_template_renderer.h
++++ b/platform/embedder/core/lynx_template_renderer.h
+@@ -330,6 +330,9 @@ class LynxTemplateRenderer : public devtool::LynxDevToolProxy {
+   int32_t GetDevtoolSessionId();
+   std::string GetDevtoolTemplateUrl();
+ 
++  uint64_t RegisterNativeRendererHost();
++  bool UnregisterNativeRendererHost(uint64_t host);
++
+  protected:
+   void CreateShell(
+       shell::BTSRuntimeStandalone* background_runtime,
+@@ -362,6 +365,7 @@ class LynxTemplateRenderer : public devtool::LynxDevToolProxy {
+   std::shared_ptr<pub::LynxEventSimulationProxy> event_proxy_;
+   std::unique_ptr<EmbedderDevTool> devtools_;
+   devtool::LynxInspectorOwner* inspector_owner_ = nullptr;
++  uint64_t native_renderer_host_ = 0;
+ };
+ 
+ }  // namespace embedder
+diff --git a/platform/embedder/lynx_view.cc b/platform/embedder/lynx_view.cc
+index 03c74b4d0..2690fdb97 100644
+--- a/platform/embedder/lynx_view.cc
++++ b/platform/embedder/lynx_view.cc
+@@ -725,6 +725,23 @@ LYNX_EXTERN_C void lynx_view_register_native_view(
+ #endif
+ }
+ 
++LYNX_EXTERN_C uint64_t
++lynx_view_register_native_renderer_host(lynx_view_t* view) {
++  if (!view || !view->lynx_template_renderer) {
++    return 0;
++  }
++  return view->lynx_template_renderer->RegisterNativeRendererHost();
++}
++
++LYNX_EXTERN_C int lynx_view_unregister_native_renderer_host(lynx_view_t* view,
++                                                            uint64_t host) {
++  if (!view || !view->lynx_template_renderer) {
++    return 0;
++  }
++  return view->lynx_template_renderer->UnregisterNativeRendererHost(host) ? 1
++                                                                          : 0;
++}
++
+ LYNX_EXTERN_C void lynx_view_register_ime_handler(lynx_view_t* view,
+                                                   void* ime_handler,
+                                                   void* opaque) {
+diff --git a/platform/embedder/public/capi/lynx_view_capi.h b/platform/embedder/public/capi/lynx_view_capi.h
+index 420bfc7ed..76ad4c5e6 100644
+--- a/platform/embedder/public/capi/lynx_view_capi.h
++++ b/platform/embedder/public/capi/lynx_view_capi.h
+@@ -266,6 +266,18 @@ LYNX_CAPI_EXPORT void lynx_view_register_native_view(
+     lynx_view_t*, const char* name, lynx_native_view_creator creator,
+     void* opaque);
+ 
++// Registers this LynxView as a Native Renderer host and returns a nonzero
++// opaque LynxHost token (0 on failure). Must be called on the host UI thread.
++// Any active session is automatically torn down when lynx_view_release() runs.
++LYNX_CAPI_EXPORT uint64_t
++lynx_view_register_native_renderer_host(lynx_view_t* view);
++
++// Unregisters the exact token returned by
++// lynx_view_register_native_renderer_host(). Returns 1 on success, 0 on
++// failure (e.g., stale token or active renderer session still attached).
++LYNX_CAPI_EXPORT int lynx_view_unregister_native_renderer_host(
++    lynx_view_t* view, uint64_t host);
++
+ LYNX_EXTERN_C_END
+ 
+ #endif  // PLATFORM_EMBEDDER_PUBLIC_CAPI_LYNX_VIEW_CAPI_H_

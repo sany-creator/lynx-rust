@@ -1,3 +1,4 @@
 0001-Add-native-renderer-C-API-20-primitive-v1.patch
 0002-Add-lynx-cssc-host-tool.patch
 0003-Add-Android-native-renderer-host-LynxJNI.patch
+0004-Add-Clay-embedder-native-renderer-host-CAPI.patch
