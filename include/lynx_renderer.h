@@ -507,12 +507,12 @@ typedef struct LynxElementQueryExtV1 {
 } LynxElementQueryExtV1;
 
 /*
- * Single exported symbol. Tables have static lifetime.
- * Consumers validate abi_version and struct_size before reading fields.
- * Compatible fields may only be appended at the tail.
- * Returns NULL for unsupported versions.
+ * Single exported symbol. Returns the host's static LynxRendererApi table.
+ * Bindings validate abi_version and struct_size transparently to catch
+ * mismatched host/guest binaries before reading fields.
  */
-const void* lynx_renderer_get_api(uint32_t abi_version);
+typedef const LynxRendererApi* (*LynxRendererGetApiFn)(void);
+const LynxRendererApi* lynx_renderer_get_api(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

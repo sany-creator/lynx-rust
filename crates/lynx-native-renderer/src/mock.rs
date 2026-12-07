@@ -2043,10 +2043,6 @@ static MOCK_API: sys::LynxRendererApi = sys::LynxRendererApi {
     post: Some(mock_post),
 };
 
-unsafe extern "C" fn mock_get_api(abi_version: u32) -> *const c_void {
-    if abi_version == sys::LYNX_RENDERER_ABI_VERSION {
-        ptr::addr_of!(MOCK_API).cast()
-    } else {
-        ptr::null()
-    }
+unsafe extern "C" fn mock_get_api() -> *const sys::LynxRendererApi {
+    ptr::addr_of!(MOCK_API)
 }

@@ -54,19 +54,21 @@ unsafe impl Send for RendererApi {}
 unsafe impl Sync for RendererApi {}
 
 impl RendererApi {
-    /// Resolves and validates the V1 `LynxRendererApi` function table from a `lynx_renderer_get_api` symbol.
+    /// Resolves and validates the `LynxRendererApi` function table from a `lynx_renderer_get_api` symbol.
+    ///
+    /// ABI version and struct size are verified transparently to catch mismatched binaries.
     ///
     /// # Safety
     ///
     /// `get_api` must obey the `include/lynx_renderer.h` contract and return a pointer to a
-    /// static-lifetime, properly aligned `LynxRendererApi` table (or null if unsupported).
+    /// static-lifetime, properly aligned `LynxRendererApi` table (or null if unavailable).
     pub unsafe fn from_get_api(get_api: sys::LynxRendererGetApiFn) -> Result<Self, Error> {
         // SAFETY: Forwarded caller obligation.
-        let raw_ptr = unsafe { get_api(sys::LYNX_RENDERER_ABI_VERSION) };
+        let raw_ptr = unsafe { get_api() };
         if raw_ptr.is_null() {
             return Err(Error::new(
                 Status::Unsupported,
-                "native renderer ABI v1 is unavailable",
+                "native renderer API is unavailable",
             ));
         }
 
@@ -76,8 +78,9 @@ impl RendererApi {
             return Err(Error::new(
                 Status::Unsupported,
                 format!(
-                    "unsupported native renderer ABI version {}",
-                    header.abi_version
+                    "native renderer ABI mismatch: host={}, guest={}",
+                    header.abi_version,
+                    sys::LYNX_RENDERER_ABI_VERSION
                 ),
             ));
         }
@@ -99,7 +102,7 @@ impl RendererApi {
         }
 
         // SAFETY: `struct_size` covers the full `LynxRendererApi` table.
-        let raw = unsafe { ptr::read(raw_ptr.cast::<sys::LynxRendererApi>()) };
+        let raw = unsafe { ptr::read(raw_ptr) };
         let req = |name: &'static str| {
             Error::new(
                 Status::Unsupported,

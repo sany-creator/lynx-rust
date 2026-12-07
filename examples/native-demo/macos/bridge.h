@@ -19,7 +19,7 @@ void lynx_view_set_frame(lynx_view_t* view, const float* x, const float* y,
 
 // Rust demo entry points exported by liblynx_native_demo.dylib.
 void* lynx_native_demo_mount(uint64_t host_token,
-                             const void* (*get_api)(uint32_t));
+                             LynxRendererGetApiFn get_api);
 void lynx_native_demo_destroy(void* renderer_ptr);
 
 #endif  // EXAMPLES_NATIVE_DEMO_MACOS_BRIDGE_H_

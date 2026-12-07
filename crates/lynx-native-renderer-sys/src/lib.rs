@@ -454,7 +454,7 @@ pub struct LynxElementQueryExtV1 {
     pub to_json: Option<LynxQueryGetJsonFn>,
 }
 
-pub type LynxRendererGetApiFn = unsafe extern "C" fn(abi_version: u32) -> *const c_void;
+pub type LynxRendererGetApiFn = unsafe extern "C" fn() -> *const LynxRendererApi;
 
 #[cfg(test)]
 mod tests {

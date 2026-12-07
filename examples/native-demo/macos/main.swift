@@ -63,7 +63,7 @@ final class DemoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         hostToken = host
 
-        guard let renderer = lynx_native_demo_mount(host, { abi in lynx_renderer_get_api(abi) }) else {
+        guard let renderer = lynx_native_demo_mount(host, { lynx_renderer_get_api() }) else {
             fputs("[macos-demo] lynx_native_demo_mount failed\n", stderr)
             NSApp.terminate(nil)
             return

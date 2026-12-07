@@ -22,7 +22,7 @@ This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual
 5. **Typed Zero-Copy Values**:
    `LynxValue` carries flat scalars (`Null`, `Bool`, `I64`, `F64`, `Str`, `Bytes`) with zero serialization overhead and `Json` (UTF-8 JSON text) for structured objects/arrays. Passing `NULL` or `LYNX_VALUE_NULL` uniformly removes an attribute or resets an inline style property.
 6. **Forward Extensibility**:
-   - Single exported entry point `lynx_renderer_get_api(uint32_t abi_version)`.
+   - Single exported entry point `lynx_renderer_get_api(void)` returning `const LynxRendererApi*` (internal `abi_version` + `struct_size` guardrail validated transparently by bindings).
    - Within a major ABI version, backward-compatible additions append to the tail of `LynxRendererApi` (validated via `abi_version` and `struct_size`), plus `capabilities` bitflags.
    - Read-only queries (`"lynx.element_query"` v1) and future domain-specific capabilities (`<list>` virtualization, VSync, DevTool, accessibility) plug in via named, versioned `get_extension(renderer, name, min_version)`.
 

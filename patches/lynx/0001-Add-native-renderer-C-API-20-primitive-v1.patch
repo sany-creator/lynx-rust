@@ -26,7 +26,7 @@ index 8ecfdecf4..666c7060c 100644
      "page_options.h",
 diff --git a/core/public/lynx_renderer.h b/core/public/lynx_renderer.h
 new file mode 100644
-index 000000000..2d454156a
+index 000000000..06376b907
 --- /dev/null
 +++ b/core/public/lynx_renderer.h
 @@ -0,0 +1,521 @@
@@ -539,12 +539,12 @@ index 000000000..2d454156a
 +} LynxElementQueryExtV1;
 +
 +/*
-+ * Single exported symbol. Tables have static lifetime.
-+ * Consumers validate abi_version and struct_size before reading fields.
-+ * Compatible fields may only be appended at the tail.
-+ * Returns NULL for unsupported versions.
++ * Single exported symbol. Returns the host's static LynxRendererApi table.
++ * Bindings validate abi_version and struct_size transparently to catch
++ * mismatched host/guest binaries before reading fields.
 + */
-+const void* lynx_renderer_get_api(uint32_t abi_version);
++typedef const LynxRendererApi* (*LynxRendererGetApiFn)(void);
++const LynxRendererApi* lynx_renderer_get_api(void);
 +
 +#ifdef __cplusplus
 +} /* extern "C" */
@@ -642,10 +642,10 @@ index e648157b9..845cee9f2 100644
    public_deps = [ ":dom" ]
 diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
 new file mode 100644
-index 000000000..cb1ddceee
+index 000000000..c4324af9f
 --- /dev/null
 +++ b/core/renderer/native_renderer.cc
-@@ -0,0 +1,2405 @@
+@@ -0,0 +1,2402 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -3045,11 +3045,8 @@ index 000000000..cb1ddceee
 +}  // namespace tasm
 +}  // namespace lynx
 +
-+extern "C" LYNX_EXPORT const void* lynx_renderer_get_api(uint32_t abi_version) {
-+  if (abi_version == LYNX_RENDERER_ABI_VERSION) {
-+    return &lynx::tasm::kApiV1;
-+  }
-+  return nullptr;
++extern "C" LYNX_EXPORT const LynxRendererApi* lynx_renderer_get_api(void) {
++  return &lynx::tasm::kApiV1;
 +}
 diff --git a/core/renderer/native_renderer.h b/core/renderer/native_renderer.h
 new file mode 100644
@@ -3095,10 +3092,10 @@ index 000000000..ccae0f261
 +#endif  // CORE_RENDERER_NATIVE_RENDERER_H_
 diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
 new file mode 100644
-index 000000000..5293ef072
+index 000000000..4bf3e45e9
 --- /dev/null
 +++ b/core/renderer/native_renderer_unittest.cc
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,833 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -3332,10 +3329,7 @@ index 000000000..5293ef072
 +};
 +
 +TEST(NativeRendererApiTest, NegotiatesV1TableAndCapabilities) {
-+  EXPECT_EQ(lynx_renderer_get_api(0), nullptr);
-+  EXPECT_EQ(lynx_renderer_get_api(2), nullptr);
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  ASSERT_NE(api, nullptr);
 +  EXPECT_EQ(api->abi_version, LYNX_RENDERER_ABI_VERSION);
 +  EXPECT_EQ(api->reserved, 0u);
@@ -3358,8 +3352,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, TreeTopologySsotAndRecursiveDestroy) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  ASSERT_NE(host, 0u);
@@ -3447,8 +3440,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, TypedAttributesAndInlineStyle) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  TestSession session{};
@@ -3518,8 +3510,7 @@ index 000000000..5293ef072
 +      std::make_unique<SharedCSSFragment>());
 +  harness.manager_->AdoptStyleSheet(external_sheet);
 +
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  TestSession session{};
@@ -3579,8 +3570,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, DomEventTargetBubbleAndDynamicStopPropagation) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  TestSession session{};
@@ -3655,8 +3645,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, CrossThreadPostRunsLiveAndCancelsAfterRelease) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  TestSession session{};
@@ -3696,8 +3685,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, HostDestructionInvalidatesOutstandingRenderer) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  ASSERT_NE(host, 0u);
@@ -3711,8 +3699,7 @@ index 000000000..5293ef072
 +
 +TEST(NativeRendererApiTest, ElementQueryExtensionReadsLiveTree) {
 +  NativeRendererHarness harness;
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  CallbackState state{api};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  TestSession session{};
@@ -3891,8 +3878,7 @@ index 000000000..5293ef072
 +     CrossThreadCreatePostAndDestroyRunsAllCallbacksOnTasmThread) {
 +  NativeRendererHarness harness;
 +  const std::thread::id tasm_tid = std::this_thread::get_id();
-+  const auto* api =
-+      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  const auto* api = lynx_renderer_get_api();
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  ASSERT_NE(host, 0u);
 +
