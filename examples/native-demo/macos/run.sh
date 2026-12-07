@@ -19,6 +19,9 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Frameworks" "${A
 
 cp -f "${LYNX_OUT}/libLynx.dylib" "${APP_BUNDLE}/Contents/Frameworks/libLynx.dylib"
 cp -f "${ROOT_DIR}/target/release/liblynx_native_demo.dylib" "${APP_BUNDLE}/Contents/Frameworks/liblynx_native_demo.dylib"
+install_name_tool -id @rpath/liblynx_native_demo.dylib "${APP_BUNDLE}/Contents/Frameworks/liblynx_native_demo.dylib"
+codesign --force --sign - "${APP_BUNDLE}/Contents/Frameworks/libLynx.dylib" >/dev/null 2>&1
+codesign --force --sign - "${APP_BUNDLE}/Contents/Frameworks/liblynx_native_demo.dylib" >/dev/null 2>&1
 if [[ -f "${LYNX_DIR}/third_party/icu/flutter/icudtl.dat" ]]; then
   cp -f "${LYNX_DIR}/third_party/icu/flutter/icudtl.dat" "${APP_BUNDLE}/Contents/Resources/icudtl.dat"
 fi
@@ -56,7 +59,7 @@ swiftc \
   -framework AppKit \
   -o "${APP_BUNDLE}/Contents/MacOS/LynxNativeDemo"
 
-install_name_tool -id @rpath/liblynx_native_demo.dylib "${APP_BUNDLE}/Contents/Frameworks/liblynx_native_demo.dylib" 2>/dev/null || true
+codesign --force --sign - "${APP_BUNDLE}/Contents/MacOS/LynxNativeDemo" >/dev/null 2>&1
 
 echo "Built ${APP_BUNDLE}"
 if [[ "${1:-}" != "--build-only" ]]; then
