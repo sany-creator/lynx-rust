@@ -154,14 +154,24 @@ pub struct LynxEvent {
     pub data: LynxEventData,
 }
 
+pub type LynxOnMountFn = unsafe extern "C" fn(
+    init_userdata: *mut c_void,
+    renderer: LynxRenderer,
+    root: LynxSign,
+    status: LynxStatus,
+    out_app_state: *mut *mut c_void,
+) -> LynxStatus;
+
 pub type LynxOnEventFn = unsafe extern "C" fn(
-    userdata: *mut c_void,
+    app_state: *mut c_void,
     renderer: LynxRenderer,
     event: *const LynxEvent,
 ) -> LynxStatus;
 
+pub type LynxOnUnmountFn = unsafe extern "C" fn(app_state: *mut c_void);
+
 pub type LynxTaskFn = unsafe extern "C" fn(
-    session_userdata: *mut c_void,
+    app_state: *mut c_void,
     renderer: LynxRenderer,
     task_userdata: *mut c_void,
     status: LynxStatus,
@@ -169,40 +179,24 @@ pub type LynxTaskFn = unsafe extern "C" fn(
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct LynxSessionConfig {
+pub struct LynxRendererConfig {
     pub struct_size: u32,
     pub flags: u32,
-    pub userdata: *mut c_void,
+    pub init_userdata: *mut c_void,
+    pub on_mount: Option<LynxOnMountFn>,
     pub on_event: Option<LynxOnEventFn>,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct LynxSession {
-    pub renderer: LynxRenderer,
-    pub root: LynxSign,
-    pub reserved: u32,
-}
-
-impl Default for LynxSession {
-    fn default() -> Self {
-        Self {
-            renderer: 0,
-            root: LYNX_INVALID_SIGN,
-            reserved: 0,
-        }
-    }
+    pub on_unmount: Option<LynxOnUnmountFn>,
 }
 
 // ---- 6. Core Function Table (20 primitives) ----
 
-pub type LynxAcquireFn = unsafe extern "C" fn(
+pub type LynxCreateRendererFn = unsafe extern "C" fn(
     host: LynxHost,
-    config: *const LynxSessionConfig,
-    out_session: *mut LynxSession,
+    config: *const LynxRendererConfig,
+    out_renderer: *mut LynxRenderer,
 ) -> LynxStatus;
 
-pub type LynxReleaseFn = unsafe extern "C" fn(renderer: LynxRenderer) -> LynxStatus;
+pub type LynxDestroyRendererFn = unsafe extern "C" fn(renderer: LynxRenderer) -> LynxStatus;
 
 pub type LynxGetExtensionFn =
     unsafe extern "C" fn(renderer: LynxRenderer, name: LynxStr, min_version: u32) -> *const c_void;
@@ -310,8 +304,8 @@ pub struct LynxRendererApi {
     pub capabilities: u64,
 
     // 1. Lifecycle & Extensions (3)
-    pub acquire: Option<LynxAcquireFn>,
-    pub release: Option<LynxReleaseFn>,
+    pub create_renderer: Option<LynxCreateRendererFn>,
+    pub destroy_renderer: Option<LynxDestroyRendererFn>,
     pub get_extension: Option<LynxGetExtensionFn>,
 
     // 2. Tree & Topology (8)
@@ -482,8 +476,8 @@ mod tests {
             offset_of!(LynxRendererApi, struct_size),
             offset_of!(LynxRendererApiHeader, struct_size)
         );
-        assert_eq!(size_of::<LynxSession>(), 16);
         assert_eq!(align_of::<LynxValue>(), align_of::<usize>());
+        assert_eq!(align_of::<LynxRendererConfig>(), align_of::<usize>());
     }
 
     #[test]

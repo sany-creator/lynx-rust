@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::thread;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
 
 use lynx_native_renderer::mock::MockHost;
 use lynx_native_renderer::{
@@ -15,16 +15,21 @@ use lynx_native_renderer::{
 
 fn assert_send_sync<T: Send + Sync>() {}
 
+fn noop_handler() -> impl FnMut(&mut Context, Event<'_>) -> Result<(), Error> + 'static {
+    |_ctx: &mut Context, _ev: Event<'_>| Ok(())
+}
+
 #[test]
-fn api_and_dispatcher_are_send_sync_even_for_not_send_handler() {
+fn api_renderer_and_dispatcher_are_send_sync_even_for_not_send_handler() {
     struct LocalHandler(#[allow(dead_code)] Rc<Cell<u32>>);
     impl Handler for LocalHandler {
-        fn on_event(&mut self, _: &mut Context<'_>, _: Event<'_>) -> Result<(), Error> {
+        fn on_event(&mut self, _: &mut Context, _: Event<'_>) -> Result<(), Error> {
             Ok(())
         }
     }
 
     assert_send_sync::<RendererApi>();
+    assert_send_sync::<Renderer<LocalHandler>>();
     assert_send_sync::<Dispatcher<LocalHandler>>();
 }
 
@@ -41,56 +46,54 @@ fn tree_topology_ssot_and_recursive_destroy() {
         )
     );
 
-    let mut renderer = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, _ev: Event<'_>| Ok(()))
-        .unwrap();
-
-    renderer
-        .with(|ctx, _| -> Result<(), Error> {
+    let renderer = api
+        .create_renderer(host.id(), |ctx, _disp| {
             let root = ctx.root();
-            assert_eq!(ctx.parent(root)?, None);
+            assert_eq!(ctx.parent(root).unwrap(), None);
 
-            let container = ctx.create_element("view")?;
-            let a = ctx.create_element("view")?;
-            let b = ctx.create_element("view")?;
-            let c = ctx.create_element("text")?;
-            let txt = ctx.create_raw_text("hello")?;
+            let container = ctx.create_element("view").unwrap();
+            let a = ctx.create_element("view").unwrap();
+            let b = ctx.create_element("view").unwrap();
+            let c = ctx.create_element("text").unwrap();
+            let txt = ctx.create_raw_text("hello").unwrap();
 
-            ctx.append_child(root, container)?;
-            ctx.append_child(container, a)?;
-            ctx.append_child(container, c)?;
-            ctx.insert_before(c, b)?; // [a, b, c]
-            ctx.append_child(c, txt)?;
-            ctx.set_raw_text(txt, "world")?;
+            ctx.append_child(root, container).unwrap();
+            ctx.append_child(container, a).unwrap();
+            ctx.append_child(container, c).unwrap();
+            ctx.insert_before(c, b).unwrap(); // [a, b, c]
+            ctx.append_child(c, txt).unwrap();
+            ctx.set_raw_text(txt, "world").unwrap();
 
             // Topology queries straight from C++ SSOT
-            assert_eq!(ctx.parent(container)?, Some(root));
-            assert_eq!(ctx.first_child(container)?, Some(a));
-            assert_eq!(ctx.last_child(container)?, Some(c));
-            assert_eq!(ctx.next_sibling(a)?, Some(b));
-            assert_eq!(ctx.next_sibling(b)?, Some(c));
-            assert_eq!(ctx.next_sibling(c)?, None);
-            assert_eq!(ctx.prev_sibling(c)?, Some(b));
-            assert_eq!(ctx.child_at(container, 1)?, Some(b));
-            assert_eq!(ctx.child_at(container, 9)?, None);
+            assert_eq!(ctx.parent(container).unwrap(), Some(root));
+            assert_eq!(ctx.first_child(container).unwrap(), Some(a));
+            assert_eq!(ctx.last_child(container).unwrap(), Some(c));
+            assert_eq!(ctx.next_sibling(a).unwrap(), Some(b));
+            assert_eq!(ctx.next_sibling(b).unwrap(), Some(c));
+            assert_eq!(ctx.next_sibling(c).unwrap(), None);
+            assert_eq!(ctx.prev_sibling(c).unwrap(), Some(b));
+            assert_eq!(ctx.child_at(container, 1).unwrap(), Some(b));
+            assert_eq!(ctx.child_at(container, 9).unwrap(), None);
 
             // insert_after + atomic move
-            let d = ctx.create_element("view")?;
-            ctx.insert_after(a, d)?; // [a, d, b, c]
-            assert_eq!(ctx.next_sibling(a)?, Some(d));
-            assert_eq!(ctx.next_sibling(d)?, Some(b));
+            let d = ctx.create_element("view").unwrap();
+            ctx.insert_after(a, d).unwrap(); // [a, d, b, c]
+            assert_eq!(ctx.next_sibling(a).unwrap(), Some(d));
+            assert_eq!(ctx.next_sibling(d).unwrap(), Some(b));
 
             // Move `c` before `a` atomically -> [c, a, d, b]
-            ctx.insert_before(a, c)?;
-            assert_eq!(ctx.first_child(container)?, Some(c));
-            assert_eq!(ctx.last_child(container)?, Some(b));
+            ctx.insert_before(a, c).unwrap();
+            assert_eq!(ctx.first_child(container).unwrap(), Some(c));
+            assert_eq!(ctx.last_child(container).unwrap(), Some(b));
 
             // Attach listener on descendant, then recursively destroy `container`
-            let _l = ctx.add_event_listener(c, "tap", ListenerFlags::BUBBLE, 42)?;
-            ctx.destroy_node(container)?;
+            let _l = ctx
+                .add_event_listener(c, "tap", ListenerFlags::BUBBLE, 42)
+                .unwrap();
+            ctx.destroy_node(container).unwrap();
 
             // Root now empty; destroyed handles are stale
-            assert_eq!(ctx.first_child(root)?, None);
+            assert_eq!(ctx.first_child(root).unwrap(), None);
             assert_eq!(
                 ctx.parent(container).unwrap_err().status,
                 Status::InvalidHandle
@@ -104,69 +107,74 @@ fn tree_topology_ssot_and_recursive_destroy() {
                 ctx.destroy_node(root).unwrap_err().status,
                 Status::InvalidOperation
             );
-            ctx.flush()?;
-            Ok(())
+            ctx.flush().unwrap();
+            Ok(noop_handler())
         })
-        .unwrap()
         .unwrap();
 
     assert_eq!(host.listener_count(), 0);
     assert_eq!(host.flush_count(), 1);
     assert!(host.snapshot().unwrap().children.is_empty());
+    renderer.destroy().unwrap();
 }
 
 #[test]
 fn typed_attributes_inline_styles_and_stylesheets() {
     let host = MockHost::new();
     let api = MockHost::api();
-    let mut renderer = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, _ev: Event<'_>| Ok(()))
-        .unwrap();
+    let view_slot = Arc::new(Mutex::new(None));
+    let view_slot_c = Arc::clone(&view_slot);
 
-    let node = renderer
-        .with(|ctx, _| -> Result<SignId, Error> {
-            let view = ctx.create_element("view")?;
-            ctx.append_child(ctx.root(), view)?;
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
+            let view = ctx.create_element("view").unwrap();
+            *view_slot_c.lock().unwrap() = Some(view);
+            ctx.append_child(ctx.root(), view).unwrap();
 
-            ctx.set_attr(view, "id", "hero")?;
-            ctx.set_attr(view, "scroll-y", true)?;
-            ctx.set_attr(view, "max-lines", 3i32)?;
-            ctx.set_attr(view, "ratio", 1.5f64)?;
-            ctx.set_attr(view, "raw", &[1u8, 2, 3][..])?;
-            ctx.set_attr(view, "meta", Value::Json(r#"{"k":1}"#))?;
-            ctx.set_attr(view, "temp", "gone")?;
-            ctx.set_attr(view, "temp", None::<&str>)?; // removes via Option::None
-            ctx.set_attr(view, "temp2", "also-gone")?;
-            ctx.remove_attr(view, "temp2")?;
+            ctx.set_attr(view, "id", "hero").unwrap();
+            ctx.set_attr(view, "scroll-y", true).unwrap();
+            ctx.set_attr(view, "max-lines", 3i32).unwrap();
+            ctx.set_attr(view, "ratio", 1.5f64).unwrap();
+            ctx.set_attr(view, "raw", &[1u8, 2, 3][..]).unwrap();
+            ctx.set_attr(view, "meta", Value::Json(r#"{"k":1}"#))
+                .unwrap();
+            ctx.set_attr(view, "temp", "gone").unwrap();
+            ctx.set_attr(view, "temp", None::<&str>).unwrap(); // removes via Option::None
+            ctx.set_attr(view, "temp2", "also-gone").unwrap();
+            ctx.remove_attr(view, "temp2").unwrap();
 
-            ctx.set_style(view, "width", "100px")?;
-            ctx.set_style(view, "opacity", 0.75f64)?;
-            ctx.set_style(view, "z-index", 10)?;
-            ctx.reset_style(view, "z-index")?;
+            ctx.set_style(view, "width", "100px").unwrap();
+            ctx.set_style(view, "opacity", 0.75f64).unwrap();
+            ctx.set_style(view, "z-index", 10).unwrap();
+            ctx.reset_style(view, "z-index").unwrap();
 
-            let s1 = ctx.add_style_sheet("application/vnd.lynx.css-fragment+v1", &[0xde, 0xad])?;
-            let s2 = ctx.add_style_sheet("text/css", b".hero { color: red; }")?;
+            let s1 = ctx
+                .add_style_sheet("application/vnd.lynx.css-fragment+v1", &[0xde, 0xad])
+                .unwrap();
+            let s2 = ctx
+                .add_style_sheet("text/css", b".hero { color: red; }")
+                .unwrap();
             assert_eq!(
                 ctx.add_style_sheet("application/unknown", &[1])
                     .unwrap_err()
                     .status,
                 Status::Unsupported
             );
-            ctx.remove_style_sheet(s1)?;
+            ctx.remove_style_sheet(s1).unwrap();
             assert_eq!(
                 ctx.remove_style_sheet(s1).unwrap_err().status,
                 Status::InvalidHandle
             );
             let _ = s2;
-            ctx.flush()?;
-            Ok(view)
+            ctx.flush().unwrap();
+            Ok(noop_handler())
         })
-        .unwrap()
         .unwrap();
 
+    let view = view_slot.lock().unwrap().unwrap();
     let snap = host.snapshot().unwrap();
     let child = &snap.children[0];
-    assert_eq!(child.sign, node);
+    assert_eq!(child.sign, view);
     assert_eq!(
         child.attributes.get("id"),
         Some(&OwnedValue::Str("hero".into()))
@@ -197,10 +205,12 @@ fn typed_attributes_inline_styles_and_stylesheets() {
     let sheets = host.style_sheets();
     assert_eq!(sheets.len(), 1);
     assert_eq!(sheets[0].content_type, "text/css");
+    renderer.destroy().unwrap();
 }
 
 #[test]
 fn dom_event_propagation_target_phase_and_dynamic_stop() {
+    #[derive(Clone)]
     struct EventRecord {
         tag: u64,
         phase: EventPhase,
@@ -217,7 +227,7 @@ fn dom_event_propagation_target_phase_and_dynamic_stop() {
     }
 
     impl Handler for App {
-        fn on_event(&mut self, _ctx: &mut Context<'_>, event: Event<'_>) -> Result<(), Error> {
+        fn on_event(&mut self, _ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
             if let Event::Dom(mut e) = event {
                 self.log.push(EventRecord {
                     tag: e.tag,
@@ -239,19 +249,11 @@ fn dom_event_propagation_target_phase_and_dynamic_stop() {
 
     let host = MockHost::new();
     let api = MockHost::api();
-    let mut renderer = api
-        .acquire(
-            host.id(),
-            App {
-                log: Vec::new(),
-                stop_child_bubble: false,
-                stop_child_immediate: false,
-            },
-        )
-        .unwrap();
+    let nodes = Arc::new(Mutex::new(None));
+    let nodes_c = Arc::clone(&nodes);
 
-    let (parent, child) = renderer
-        .with(|ctx, _| -> Result<(SignId, SignId), Error> {
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
             let parent = ctx.create_element("view")?;
             let child = ctx.create_element("view")?;
             ctx.append_child(ctx.root(), parent)?;
@@ -261,17 +263,23 @@ fn dom_event_propagation_target_phase_and_dynamic_stop() {
             ctx.add_event_listener(child, "tap", ListenerFlags::BUBBLE, 20)?;
             ctx.add_event_listener(child, "tap", ListenerFlags::BUBBLE, 21)?;
             ctx.add_event_listener(parent, "tap", ListenerFlags::BUBBLE, 30)?;
-            Ok((parent, child))
+            *nodes_c.lock().unwrap() = Some((parent, child));
+            Ok(App {
+                log: Vec::new(),
+                stop_child_bubble: false,
+                stop_child_immediate: false,
+            })
         })
-        .unwrap()
         .unwrap();
+
+    let (parent, child) = nodes.lock().unwrap().unwrap();
 
     // 1. Full capture -> target (x2) -> bubble
     let report = host.dispatch_dom_event(child, "tap", 1234, "application/json", b"{\"x\":7}");
     assert_eq!(report.deliveries, 4);
     assert!(!report.stopped_propagation);
     renderer
-        .with(|_, app| {
+        .post(move |_ctx, app| {
             let tags: Vec<_> = app.log.iter().map(|r| (r.tag, r.phase)).collect();
             assert_eq!(
                 tags,
@@ -282,15 +290,16 @@ fn dom_event_propagation_target_phase_and_dynamic_stop() {
                     (30, EventPhase::Bubbling),
                 ]
             );
-            // Every listener sees the true originating `target == child`, while parent sees `current_target == parent`.
             assert_eq!(app.log[0].target, Some(child));
             assert_eq!(app.log[0].current_target, parent);
             assert_eq!(app.log[0].timestamp_ms, 1234);
             assert_eq!(app.log[0].payload, b"{\"x\":7}");
             app.log.clear();
             app.stop_child_bubble = true;
+            Ok(())
         })
         .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
 
     // 2. Dynamic stop_propagation: tag 21 still runs on same node, parent bubble (30) is blocked!
     let report = host.dispatch_dom_event(child, "tap", 1235, "application/json", b"{}");
@@ -298,39 +307,45 @@ fn dom_event_propagation_target_phase_and_dynamic_stop() {
     assert!(report.stopped_propagation);
     assert!(!report.stopped_immediate);
     renderer
-        .with(|_, app| {
+        .post(|_ctx, app| {
             let tags: Vec<_> = app.log.iter().map(|r| r.tag).collect();
             assert_eq!(tags, vec![10, 20, 21]);
             app.log.clear();
             app.stop_child_immediate = true;
+            Ok(())
         })
         .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
 
     // 3. Dynamic stop_immediate_propagation: tag 21 AND parent bubble (30) are both blocked!
     let report = host.dispatch_dom_event(child, "tap", 1236, "application/json", b"{}");
     assert_eq!(report.deliveries, 2);
     assert!(report.stopped_immediate);
     renderer
-        .with(|_, app| {
+        .post(|_ctx, app| {
             let tags: Vec<_> = app.log.iter().map(|r| r.tag).collect();
             assert_eq!(tags, vec![10, 20]);
+            Ok(())
         })
         .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
 
     // 4. Unknown future event kinds are gracefully ignored and return OK.
     assert_eq!(host.dispatch_unknown_event(999), Status::Ok);
+    renderer.destroy().unwrap();
 }
 
 #[test]
 fn invoke_and_async_result_delivery() {
+    type InvokeResults = Arc<Mutex<Vec<(u64, Result<Vec<u8>, Status>)>>>;
     struct App {
-        results: Vec<(u64, Result<Vec<u8>, Status>)>,
+        results: InvokeResults,
     }
 
     impl Handler for App {
-        fn on_event(&mut self, _: &mut Context<'_>, event: Event<'_>) -> Result<(), Error> {
+        fn on_event(&mut self, _: &mut Context, event: Event<'_>) -> Result<(), Error> {
             if let Event::InvokeResult(res) = event {
-                self.results.push((
+                self.results.lock().unwrap().push((
                     res.tag.get(),
                     res.result.map(|p| p.bytes.to_vec()).map_err(|e| e.status),
                 ));
@@ -341,10 +356,13 @@ fn invoke_and_async_result_delivery() {
 
     let host = MockHost::new();
     let api = MockHost::api();
-    let mut renderer = api.acquire(host.id(), App { results: vec![] }).unwrap();
+    let input_slot = Arc::new(Mutex::new(None));
+    let input_slot_c = Arc::clone(&input_slot);
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let results_c = Arc::clone(&results);
 
-    let input = renderer
-        .with(|ctx, _| -> Result<SignId, Error> {
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
             let input = ctx.create_element("input")?;
             ctx.append_child(ctx.root(), input)?;
             ctx.invoke(input, "focus", Value::Null, None)?;
@@ -354,11 +372,12 @@ fn invoke_and_async_result_delivery() {
                 Value::Json(r#"{"relativeTo":"viewport"}"#),
                 NonZeroU64::new(77),
             )?;
-            Ok(input)
+            *input_slot_c.lock().unwrap() = Some(input);
+            Ok(App { results: results_c })
         })
-        .unwrap()
         .unwrap();
 
+    let input = input_slot.lock().unwrap().unwrap();
     let invokes = host.take_invokes();
     assert_eq!(invokes.len(), 2);
     assert_eq!(invokes[0].sign, input);
@@ -377,9 +396,9 @@ fn invoke_and_async_result_delivery() {
         Status::Ok
     );
 
-    let app = renderer.release().unwrap();
+    renderer.destroy().unwrap();
     assert_eq!(
-        app.results,
+        *results.lock().unwrap(),
         vec![
             (77, Ok(b"{\"w\":320}".to_vec())),
             (88, Err(Status::Unsupported)),
@@ -388,14 +407,15 @@ fn invoke_and_async_result_delivery() {
 }
 
 #[test]
-fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
+fn cross_thread_post_and_cancel_on_destroy_drops_without_leak() {
     struct App {
-        label: Option<SignId>,
+        label: SignId,
         updates: Rc<Cell<usize>>, // intentionally !Send + !Sync
+        shared_updates: Arc<AtomicUsize>,
     }
 
     impl Handler for App {
-        fn on_event(&mut self, _: &mut Context<'_>, _: Event<'_>) -> Result<(), Error> {
+        fn on_event(&mut self, _: &mut Context, _: Event<'_>) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -409,15 +429,21 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
 
     let host = MockHost::new();
     let api = MockHost::api();
-    let updates = Rc::new(Cell::new(0));
+    let shared_updates = Arc::new(AtomicUsize::new(0));
+    let shared_updates_c = Arc::clone(&shared_updates);
+
     let mut renderer = api
-        .acquire(
-            host.id(),
-            App {
-                label: None,
-                updates: Rc::clone(&updates),
-            },
-        )
+        .create_renderer(host.id(), move |ctx, _disp| {
+            let text_el = ctx.create_element("text")?;
+            let raw = ctx.create_raw_text("loading")?;
+            ctx.append_child(ctx.root(), text_el)?;
+            ctx.append_child(text_el, raw)?;
+            Ok(App {
+                label: raw,
+                updates: Rc::new(Cell::new(0)),
+                shared_updates: shared_updates_c,
+            })
+        })
         .unwrap();
 
     // Move `renderer` across a function boundary to verify heap-pinned userdata stability.
@@ -426,26 +452,15 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
     }
     renderer = move_renderer(renderer);
 
-    renderer
-        .with(|ctx, app| -> Result<(), Error> {
-            let text_el = ctx.create_element("text")?;
-            let raw = ctx.create_raw_text("loading")?;
-            ctx.append_child(ctx.root(), text_el)?;
-            ctx.append_child(text_el, raw)?;
-            app.label = Some(raw);
-            Ok(())
-        })
-        .unwrap()
-        .unwrap();
-
     // Post from a background thread to mutate both `Context` and `!Send` `App`.
     let dispatcher = renderer.dispatcher();
     let bg = thread::spawn(move || {
         dispatcher
             .post(|ctx, app| {
-                let raw = app.label.unwrap();
-                ctx.set_raw_text(raw, "loaded from worker")?;
-                app.updates.set(app.updates.get() + 1);
+                ctx.set_raw_text(app.label, "loaded from worker")?;
+                let next = app.updates.get() + 1;
+                app.updates.set(next);
+                app.shared_updates.store(next, Ordering::SeqCst);
                 ctx.flush()
             })
             .unwrap();
@@ -453,7 +468,7 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
     bg.join().unwrap();
 
     assert_eq!(host.drain_posted_tasks(), 1);
-    assert_eq!(updates.get(), 1);
+    assert_eq!(shared_updates.load(Ordering::SeqCst), 1);
     assert_eq!(
         host.snapshot().unwrap().children[0].children[0]
             .raw_text
@@ -461,7 +476,7 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
         Some("loaded from worker")
     );
 
-    // Queue a second task, then release WITHOUT draining -> closure must NOT run, MUST drop!
+    // Queue a second task, then destroy WITHOUT draining -> closure must NOT run, MUST drop!
     let ran = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
     let dispatcher2 = renderer.dispatcher();
@@ -477,14 +492,14 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
             .unwrap();
     }
 
-    let _app = renderer.release().unwrap();
+    renderer.destroy().unwrap();
     assert!(!ran.load(Ordering::SeqCst));
     assert!(
         dropped.load(Ordering::SeqCst),
         "cancelled posted closure must be dropped cleanly"
     );
 
-    // Posting after release fails immediately and drops the closure cleanly.
+    // Posting after destroy fails immediately and drops the closure cleanly.
     let dropped_after = Arc::new(AtomicBool::new(false));
     let flag2 = DropFlag(Arc::clone(&dropped_after));
     let err = dispatcher2
@@ -496,48 +511,217 @@ fn cross_thread_post_and_cancel_on_release_drops_without_leak() {
     assert_eq!(err.status, Status::InvalidSession);
     assert!(dropped_after.load(Ordering::SeqCst));
 
-    // Re-acquiring the released host succeeds.
-    let reacquired = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, _: Event<'_>| Ok(()))
+    // Re-creating a renderer on the freed host succeeds.
+    let recreated = api
+        .create_renderer(host.id(), |_ctx, _disp| Ok(noop_handler()))
         .unwrap();
-    let _ = reacquired.release().unwrap();
+    recreated.destroy().unwrap();
+}
+
+#[test]
+fn deferred_mount_runs_fifo_and_drops_not_send_handler_on_tasm_thread() {
+    struct LocalApp {
+        _not_send: Rc<Cell<u32>>,
+        label: SignId,
+        events: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
+    }
+
+    impl Handler for LocalApp {
+        fn on_event(&mut self, _: &mut Context, _: Event<'_>) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    impl Drop for LocalApp {
+        fn drop(&mut self) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(("drop", thread::current().id()));
+        }
+    }
+
+    let tasm_tid = thread::current().id();
+    let host = MockHost::with_deferred_mount();
+    let host_id = host.id();
+    let api = MockHost::api();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_mount = Arc::clone(&events);
+
+    // Call create_renderer AND post AND destroy from a completely different thread (e.g. UI thread),
+    // while `LocalApp` is `!Send + !Sync` and must be created, mutated, and dropped strictly on `tasm_tid`.
+    let ui_thread = thread::spawn(move || {
+        let renderer = api
+            .create_renderer(host_id, move |ctx, _disp| {
+                events_mount
+                    .lock()
+                    .unwrap()
+                    .push(("mount", thread::current().id()));
+                let txt = ctx.create_element("text")?;
+                let raw = ctx.create_raw_text("mounted")?;
+                ctx.append_child(ctx.root(), txt)?;
+                ctx.append_child(txt, raw)?;
+                Ok(LocalApp {
+                    _not_send: Rc::new(Cell::new(1)),
+                    label: raw,
+                    events: Arc::clone(&events_mount),
+                })
+            })
+            .unwrap();
+
+        // Queue a post immediately after create_renderer — before on_mount has even run!
+        renderer
+            .post(|ctx, app| {
+                app.events
+                    .lock()
+                    .unwrap()
+                    .push(("post", thread::current().id()));
+                ctx.set_raw_text(app.label, "mounted+posted")?;
+                ctx.flush()
+            })
+            .unwrap();
+
+        renderer
+    });
+
+    let renderer = ui_thread.join().unwrap();
+    // Nothing has run on TASM yet.
+    assert!(events.lock().unwrap().is_empty());
+
+    // TASM thread drains mount -> post in FIFO order.
+    assert_eq!(host.drain_posted_tasks(), 2);
+    assert_eq!(
+        host.snapshot().unwrap().children[0].children[0]
+            .raw_text
+            .as_deref(),
+        Some("mounted+posted")
+    );
+
+    // Destroy `renderer` from another background thread -> schedules on_unmount onto TASM thread.
+    let destroyer = thread::spawn(move || {
+        renderer.destroy().unwrap();
+    });
+    destroyer.join().unwrap();
+
+    // TASM drains deferred unmount -> `LocalApp::drop` runs on `tasm_tid`!
+    assert_eq!(host.drain_posted_tasks(), 1);
+    let log = events.lock().unwrap();
+    assert_eq!(
+        *log,
+        vec![("mount", tasm_tid), ("post", tasm_tid), ("drop", tasm_tid)]
+    );
+}
+
+#[test]
+fn destroy_before_deferred_mount_cancels_mount_and_tasks_cleanly() {
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let host = MockHost::with_deferred_mount();
+    let api = MockHost::api();
+
+    let mount_ran = Arc::new(AtomicBool::new(false));
+    let mount_dropped = Arc::new(AtomicBool::new(false));
+    let post_ran = Arc::new(AtomicBool::new(false));
+    let post_dropped = Arc::new(AtomicBool::new(false));
+
+    let mount_flag = DropFlag(Arc::clone(&mount_dropped));
+    let mount_ran_c = Arc::clone(&mount_ran);
+    let renderer = api
+        .create_renderer(host.id(), move |_ctx, _disp| {
+            let _keep = &mount_flag;
+            mount_ran_c.store(true, Ordering::SeqCst);
+            Ok(noop_handler())
+        })
+        .unwrap();
+
+    let post_flag = DropFlag(Arc::clone(&post_dropped));
+    let post_ran_c = Arc::clone(&post_ran);
+    renderer
+        .post(move |_ctx, _h| {
+            let _keep = &post_flag;
+            post_ran_c.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+
+    // Destroy before TASM thread ever drains the mount!
+    renderer.destroy().unwrap();
+    let _ = host.drain_posted_tasks();
+
+    assert!(!mount_ran.load(Ordering::SeqCst));
+    assert!(mount_dropped.load(Ordering::SeqCst));
+    assert!(!post_ran.load(Ordering::SeqCst));
+    assert!(post_dropped.load(Ordering::SeqCst));
+
+    // Host must be reusable.
+    let r2 = api
+        .create_renderer(host.id(), |_ctx, _disp| Ok(noop_handler()))
+        .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
+    r2.destroy().unwrap();
+    let _ = host.drain_posted_tasks();
+}
+
+#[test]
+fn mount_error_rolls_back_native_renderer_cleanly() {
+    let host = MockHost::new();
+    let api = MockHost::api();
+
+    type NoopFn = fn(&mut Context, Event<'_>) -> Result<(), Error>;
+    let err = api
+        .create_renderer(host.id(), |ctx, _disp| -> Result<NoopFn, Error> {
+            let _ = ctx.create_element("view")?;
+            Err(Error::new(Status::InvalidArgument, "init aborted"))
+        })
+        .err()
+        .expect("init error should propagate");
+    assert_eq!(err.status, Status::InvalidArgument);
+
+    // Host must be free to create a new renderer after failed init rollback.
+    let renderer = api
+        .create_renderer(host.id(), |_ctx, _disp| Ok(noop_handler()))
+        .unwrap();
+    renderer.destroy().unwrap();
 }
 
 #[test]
 fn panic_in_callback_is_contained_and_poisons_session() {
     let host = MockHost::new();
     let api = MockHost::api();
-    let mut renderer = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, event: Event<'_>| {
-            if matches!(event, Event::Dom(_)) {
-                panic!("boom inside handler");
-            }
-            Ok(())
-        })
-        .unwrap();
+    let listener_slot = Arc::new(Mutex::new(None));
+    let listener_slot_c = Arc::clone(&listener_slot);
 
-    let listener = renderer
-        .with(|ctx, _| -> Result<_, Error> {
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
             let btn = ctx.create_element("view")?;
             ctx.append_child(ctx.root(), btn)?;
-            ctx.add_event_listener(btn, "tap", ListenerFlags::BUBBLE, 1)
+            let listener = ctx.add_event_listener(btn, "tap", ListenerFlags::BUBBLE, 1)?;
+            *listener_slot_c.lock().unwrap() = Some(listener);
+            Ok(|_ctx: &mut Context, event: Event<'_>| {
+                if matches!(event, Event::Dom(_)) {
+                    panic!("boom inside handler");
+                }
+                Ok(())
+            })
         })
-        .unwrap()
         .unwrap();
 
+    let listener = listener_slot.lock().unwrap().unwrap();
     assert_eq!(
         host.dispatch_listener_event(listener, None, "tap", "", &[]),
         Status::Panic
     );
-    // Subsequent callback and `with` reject because session is poisoned.
+    // Subsequent callback rejects because session is poisoned.
     assert_eq!(
         host.dispatch_listener_event(listener, None, "tap", "", &[]),
         Status::HostError
     );
-    assert_eq!(
-        renderer.with(|_, _| ()).unwrap_err().status,
-        Status::HostError
-    );
+    renderer.destroy().unwrap();
 }
 
 #[test]
@@ -576,20 +760,18 @@ fn typed_extension_query_works() {
     }
 
     let api = MockHost::api();
-    let mut renderer = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, _: Event<'_>| Ok(()))
-        .unwrap();
-
-    renderer
-        .with(|ctx, _| {
+    let renderer = api
+        .create_renderer(host.id(), |ctx, _disp| {
             let ext = ctx
                 .extension::<CounterExt>()
                 .expect("extension should resolve");
             ext.0.fetch_add(1, Ordering::SeqCst);
+            Ok(noop_handler())
         })
         .unwrap();
 
     assert_eq!(HITS.load(Ordering::SeqCst), 1);
+    renderer.destroy().unwrap();
 }
 
 #[test]
@@ -598,33 +780,33 @@ fn element_query_extension_reads_live_tree_via_sign_id() {
     let api = MockHost::api();
     assert_send_sync::<ElementQuery>();
 
-    let mut renderer = api
-        .acquire(host.id(), |_ctx: &mut Context<'_>, _: Event<'_>| Ok(()))
-        .unwrap();
+    let nodes = Arc::new(Mutex::new(None));
+    let nodes_c = Arc::clone(&nodes);
 
-    let (container, btn) = renderer
-        .with(|ctx, _| -> Result<(SignId, SignId), Error> {
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
             let root = ctx.root();
-            let container = ctx.create_element("view")?;
-            let btn = ctx.create_element("text")?;
-            let label = ctx.create_raw_text("click")?;
+            let container = ctx.create_element("view").unwrap();
+            let btn = ctx.create_element("text").unwrap();
+            let label = ctx.create_raw_text("click").unwrap();
 
-            ctx.set_attr(container, "id", "card")?;
-            ctx.set_attr(btn, "id", "submit-btn")?;
-            ctx.set_attr(btn, "disabled", false)?;
-            ctx.set_attr(btn, "max-lines", 2i32)?;
-            ctx.set_attr(btn, "title", "Submit")?;
-            ctx.set_attr(btn, "data-role", "primary")?;
-            ctx.set_attr(btn, "data-index", 7i64)?;
+            ctx.set_attr(container, "id", "card").unwrap();
+            ctx.set_attr(btn, "id", "submit-btn").unwrap();
+            ctx.set_attr(btn, "disabled", false).unwrap();
+            ctx.set_attr(btn, "max-lines", 2i32).unwrap();
+            ctx.set_attr(btn, "title", "Submit").unwrap();
+            ctx.set_attr(btn, "data-role", "primary").unwrap();
+            ctx.set_attr(btn, "data-index", 7i64).unwrap();
 
-            ctx.append_child(root, container)?;
-            ctx.append_child(container, btn)?;
-            ctx.append_child(btn, label)?;
-            Ok((container, btn))
+            ctx.append_child(root, container).unwrap();
+            ctx.append_child(container, btn).unwrap();
+            ctx.append_child(btn, label).unwrap();
+            *nodes_c.lock().unwrap() = Some((container, btn));
+            Ok(noop_handler())
         })
-        .unwrap()
         .unwrap();
 
+    let (container, btn) = nodes.lock().unwrap().unwrap();
     let expected_pos = ElementPositionInfo {
         left: 12.0,
         top: 24.0,
@@ -646,65 +828,68 @@ fn element_query_extension_reads_live_tree_via_sign_id() {
     assert!(host.set_position_info(btn, expected_pos));
 
     renderer
-        .with(|ctx, _| -> Result<(), Error> {
+        .post(move |ctx, _h| {
             let query = ctx
                 .element_query()
                 .expect("lynx.element_query extension must be present");
 
-            assert!(query.is_alive(ctx, ctx.root())?);
-            assert!(query.is_alive(ctx, container)?);
-            assert!(query.is_alive(ctx, btn)?);
+            assert!(query.is_alive(ctx, ctx.root()).unwrap());
+            assert!(query.is_alive(ctx, container).unwrap());
+            assert!(query.is_alive(ctx, btn).unwrap());
 
             assert_eq!(
-                query.identity(ctx, btn)?,
+                query.identity(ctx, btn).unwrap(),
                 ElementIdentity {
                     sign: btn,
                     tag: "text".into(),
                     id: "submit-btn".into(),
                 }
             );
-            assert_eq!(query.children(ctx, ctx.root())?, vec![container]);
-            assert_eq!(query.children(ctx, container)?, vec![btn]);
-            assert_eq!(query.find_by_id(ctx, ctx.root(), "submit-btn")?, Some(btn));
-            assert_eq!(query.find_by_id(ctx, ctx.root(), "missing")?, None);
-            assert_eq!(query.position_info(ctx, btn)?, expected_pos);
+            assert_eq!(query.children(ctx, ctx.root()).unwrap(), vec![container]);
+            assert_eq!(query.children(ctx, container).unwrap(), vec![btn]);
+            assert_eq!(
+                query.find_by_id(ctx, ctx.root(), "submit-btn").unwrap(),
+                Some(btn)
+            );
+            assert_eq!(query.find_by_id(ctx, ctx.root(), "missing").unwrap(), None);
+            assert_eq!(query.position_info(ctx, btn).unwrap(), expected_pos);
 
-            // Zero-copy & owned attribute reads
-            let borrowed_len = query.with_attribute(ctx, btn, "title", |v| match v {
-                Value::Str(s) => s.len(),
-                _ => 0,
-            })?;
+            let borrowed_len = query
+                .with_attribute(ctx, btn, "title", |v| match v {
+                    Value::Str(s) => s.len(),
+                    _ => 0,
+                })
+                .unwrap();
             assert_eq!(borrowed_len, 6);
             assert_eq!(
-                query.attribute(ctx, btn, "disabled")?,
+                query.attribute(ctx, btn, "disabled").unwrap(),
                 Some(OwnedValue::Bool(false))
             );
             assert_eq!(
-                query.attribute(ctx, btn, "max-lines")?,
+                query.attribute(ctx, btn, "max-lines").unwrap(),
                 Some(OwnedValue::I64(2))
             );
-            // `id` is not exposed in attributes (matches LynxElementQuery::GetAttribute)
-            assert_eq!(query.attribute(ctx, btn, "id")?, None);
-            assert_eq!(query.attribute(ctx, btn, "nonexistent")?, None);
+            assert_eq!(query.attribute(ctx, btn, "id").unwrap(), None);
+            assert_eq!(query.attribute(ctx, btn, "nonexistent").unwrap(), None);
 
-            let attrs_json = query.attributes_json(ctx, btn)?;
+            let attrs_json = query.attributes_json(ctx, btn).unwrap();
             assert!(attrs_json.contains(r#""disabled":false"#));
             assert!(attrs_json.contains(r#""max-lines":2"#));
             assert!(attrs_json.contains(r#""title":"Submit""#));
 
-            let dataset_json = query.dataset_json(ctx, btn)?;
+            let dataset_json = query.dataset_json(ctx, btn).unwrap();
             assert!(dataset_json.contains(r#""role":"primary""#));
             assert!(dataset_json.contains(r#""index":7"#));
 
-            let tree_json = query.to_json(ctx, container)?;
+            let tree_json = query.to_json(ctx, container).unwrap();
             assert!(tree_json.contains(r#""tagName":"view""#));
             assert!(tree_json.contains(r#""id":"submit-btn""#));
             assert!(tree_json.contains(r#""width":180"#));
 
             // Destroy `container` -> both container and btn become dead in ElementQuery.
-            ctx.destroy_node(container)?;
-            assert!(!query.is_alive(ctx, container)?);
-            assert!(!query.is_alive(ctx, btn)?);
+            ctx.destroy_node(container).unwrap();
+            assert!(!query.is_alive(ctx, container).unwrap());
+            assert!(!query.is_alive(ctx, btn).unwrap());
             assert_eq!(
                 query.identity(ctx, btn).unwrap_err().status,
                 Status::InvalidHandle
@@ -715,6 +900,7 @@ fn element_query_extension_reads_live_tree_via_sign_id() {
             );
             Ok(())
         })
-        .unwrap()
         .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
+    renderer.destroy().unwrap();
 }

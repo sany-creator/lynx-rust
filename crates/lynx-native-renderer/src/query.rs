@@ -150,7 +150,7 @@ unsafe impl Extension for ElementQuery {
 
 impl ElementQuery {
     /// Returns `true` if `sign` currently refers to a live element in the session's `ElementManager`.
-    pub fn is_alive(&self, ctx: &Context<'_>, sign: SignId) -> Result<bool, Error> {
+    pub fn is_alive(&self, ctx: &Context, sign: SignId) -> Result<bool, Error> {
         let mut alive = 0u8;
         let status = unsafe {
             (self.vtable.is_alive)(ctx.raw_renderer(), sign.get(), ptr::addr_of_mut!(alive))
@@ -160,7 +160,7 @@ impl ElementQuery {
     }
 
     /// Reads `{ sign, tag, id }` for a live element.
-    pub fn identity(&self, ctx: &Context<'_>, sign: SignId) -> Result<ElementIdentity, Error> {
+    pub fn identity(&self, ctx: &Context, sign: SignId) -> Result<ElementIdentity, Error> {
         struct State {
             out: Option<Result<ElementIdentity, Error>>,
         }
@@ -207,7 +207,7 @@ impl ElementQuery {
     }
 
     /// Returns direct child signs of `sign` in tree order.
-    pub fn children(&self, ctx: &Context<'_>, sign: SignId) -> Result<Vec<SignId>, Error> {
+    pub fn children(&self, ctx: &Context, sign: SignId) -> Result<Vec<SignId>, Error> {
         struct State {
             out: Option<Result<Vec<SignId>, Error>>,
         }
@@ -262,7 +262,7 @@ impl ElementQuery {
     /// Searches the subtree rooted at `root` for the first element whose `id` selector equals `id`.
     pub fn find_by_id(
         &self,
-        ctx: &Context<'_>,
+        ctx: &Context,
         root: SignId,
         id: &str,
     ) -> Result<Option<SignId>, Error> {
@@ -280,11 +280,7 @@ impl ElementQuery {
     }
 
     /// Reads the layout box metrics (position, size, padding, margin, border widths) for `sign`.
-    pub fn position_info(
-        &self,
-        ctx: &Context<'_>,
-        sign: SignId,
-    ) -> Result<ElementPositionInfo, Error> {
+    pub fn position_info(&self, ctx: &Context, sign: SignId) -> Result<ElementPositionInfo, Error> {
         let mut raw = sys::LynxElementPositionInfo::default();
         let status = unsafe {
             (self.vtable.get_position_info)(ctx.raw_renderer(), sign.get(), ptr::addr_of_mut!(raw))
@@ -298,7 +294,7 @@ impl ElementQuery {
     /// Passes [`Value::Null`] when the attribute is absent.
     pub fn with_attribute<F, R>(
         &self,
-        ctx: &Context<'_>,
+        ctx: &Context,
         sign: SignId,
         name: &str,
         f: F,
@@ -361,7 +357,7 @@ impl ElementQuery {
     /// Owned read of a single attribute value on `sign` (`None` if absent).
     pub fn attribute(
         &self,
-        ctx: &Context<'_>,
+        ctx: &Context,
         sign: SignId,
         name: &str,
     ) -> Result<Option<OwnedValue>, Error> {
@@ -369,7 +365,7 @@ impl ElementQuery {
     }
 
     /// Reads all exposed attributes of `sign` as a UTF-8 JSON object string.
-    pub fn attributes_json(&self, ctx: &Context<'_>, sign: SignId) -> Result<String, Error> {
+    pub fn attributes_json(&self, ctx: &Context, sign: SignId) -> Result<String, Error> {
         self.read_json(
             ctx,
             sign,
@@ -379,7 +375,7 @@ impl ElementQuery {
     }
 
     /// Reads the `data-*` dataset of `sign` as a UTF-8 JSON object string.
-    pub fn dataset_json(&self, ctx: &Context<'_>, sign: SignId) -> Result<String, Error> {
+    pub fn dataset_json(&self, ctx: &Context, sign: SignId) -> Result<String, Error> {
         self.read_json(
             ctx,
             sign,
@@ -389,13 +385,13 @@ impl ElementQuery {
     }
 
     /// Serializes the subtree rooted at `root` as a UTF-8 JSON debug snapshot (`LynxElementQuery::ToJSONString`).
-    pub fn to_json(&self, ctx: &Context<'_>, root: SignId) -> Result<String, Error> {
+    pub fn to_json(&self, ctx: &Context, root: SignId) -> Result<String, Error> {
         self.read_json(ctx, root, self.vtable.to_json, "element_query.to_json")
     }
 
     fn read_json(
         &self,
-        ctx: &Context<'_>,
+        ctx: &Context,
         sign: SignId,
         func: sys::LynxQueryGetJsonFn,
         op: &'static str,

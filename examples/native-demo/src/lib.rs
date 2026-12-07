@@ -27,23 +27,23 @@ pub struct DemoApp {
     count_text: SignId,
     status_text: SignId,
     query_text: SignId,
-    dispatcher: Option<Dispatcher<Self>>,
+    dispatcher: Dispatcher<Self>,
 }
 
 impl DemoApp {
-    fn update_count_label(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
+    fn update_count_label(&self, ctx: &mut Context) -> Result<(), Error> {
         ctx.set_raw_text(self.count_text, &format!("Count: {}", self.count))
     }
 
-    fn set_status(&self, ctx: &mut Context<'_>, msg: &str) -> Result<(), Error> {
+    fn set_status(&self, ctx: &mut Context, msg: &str) -> Result<(), Error> {
         ctx.set_raw_text(self.status_text, msg)
     }
 
-    fn set_query_output(&self, ctx: &mut Context<'_>, msg: &str) -> Result<(), Error> {
+    fn set_query_output(&self, ctx: &mut Context, msg: &str) -> Result<(), Error> {
         ctx.set_raw_text(self.query_text, msg)
     }
 
-    fn inspect_layout(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
+    fn inspect_layout(&self, ctx: &mut Context) -> Result<(), Error> {
         let Some(query) = ctx.element_query() else {
             return self.set_query_output(ctx, "ElementQuery extension unavailable");
         };
@@ -70,7 +70,7 @@ impl DemoApp {
 }
 
 impl Handler for DemoApp {
-    fn on_event(&mut self, ctx: &mut Context<'_>, event: Event<'_>) -> Result<(), Error> {
+    fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
         let Event::Dom(ev) = event else {
             return Ok(());
         };
@@ -101,18 +101,17 @@ impl Handler for DemoApp {
                 self.set_status(ctx, "Background thread working (300ms)...")?;
                 ctx.flush()?;
 
-                if let Some(dispatcher) = self.dispatcher.clone() {
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(300));
-                        let _ = dispatcher.post(|ctx, app| {
-                            app.async_pending = false;
-                            app.count += 1;
-                            app.update_count_label(ctx)?;
-                            app.set_status(ctx, "Updated +1 via Dispatcher::post (bg thread)")?;
-                            ctx.flush()
-                        });
+                let dispatcher = self.dispatcher.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(300));
+                    let _ = dispatcher.post(|ctx, app| {
+                        app.async_pending = false;
+                        app.count += 1;
+                        app.update_count_label(ctx)?;
+                        app.set_status(ctx, "Updated +1 via Dispatcher::post (bg thread)")?;
+                        ctx.flush()
                     });
-                }
+                });
             }
             TAG_INSPECT => {
                 self.inspect_layout(ctx)?;
@@ -126,7 +125,7 @@ impl Handler for DemoApp {
 }
 
 fn create_text_node(
-    ctx: &mut Context<'_>,
+    ctx: &mut Context,
     parent: SignId,
     content: &str,
     font_size: &str,
@@ -146,7 +145,7 @@ fn create_text_node(
 }
 
 fn create_button(
-    ctx: &mut Context<'_>,
+    ctx: &mut Context,
     parent: SignId,
     id: &str,
     label: &str,
@@ -173,24 +172,7 @@ fn create_button(
 
 /// Mounts the pure-Rust zero-DSL demo onto any `RendererApi` + `HostId`.
 pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, Error> {
-    let placeholder = SignId::new(0).expect("non-negative placeholder");
-    let mut renderer = api.acquire(
-        host,
-        DemoApp {
-            count: 0,
-            async_pending: false,
-            count_text: placeholder,
-            status_text: placeholder,
-            query_text: placeholder,
-            dispatcher: None,
-        },
-    )?;
-
-    let dispatcher = renderer.dispatcher();
-
-    renderer.with(|ctx, app| -> Result<(), Error> {
-        app.dispatcher = Some(dispatcher);
-
+    api.create_renderer(host, |ctx, dispatcher| {
         let root = ctx.root();
         ctx.set_style(root, "display", "flex")?;
         ctx.set_style(root, "flex-direction", "column")?;
@@ -230,10 +212,9 @@ pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, 
         ctx.set_style(card, "margin-bottom", "20px")?;
         ctx.append_child(root, card)?;
 
-        let (_, count_raw) = create_text_node(ctx, card, "Count: 0", "36px", "#0F172A", true)?;
-        app.count_text = count_raw;
+        let (_, count_text) = create_text_node(ctx, card, "Count: 0", "36px", "#0F172A", true)?;
 
-        let (status_el, status_raw) = create_text_node(
+        let (status_el, status_text) = create_text_node(
             ctx,
             card,
             "Ready — tap buttons below",
@@ -242,7 +223,6 @@ pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, 
             false,
         )?;
         ctx.set_style(status_el, "margin-top", "10px")?;
-        app.status_text = status_raw;
 
         // Primary action row: -1 / +1 / Reset
         let row = ctx.create_element("view")?;
@@ -299,7 +279,7 @@ pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, 
         ctx.set_style(panel, "padding-bottom", "14px")?;
         ctx.append_child(root, panel)?;
 
-        let (_, query_raw) = create_text_node(
+        let (_, query_text) = create_text_node(
             ctx,
             panel,
             "Tap 'Inspect Layout' to query live ElementManager",
@@ -307,13 +287,18 @@ pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, 
             "#E2E8F0",
             false,
         )?;
-        app.query_text = query_raw;
 
         ctx.flush()?;
-        Ok(())
-    })??;
 
-    Ok(renderer)
+        Ok(DemoApp {
+            count: 0,
+            async_pending: false,
+            count_text,
+            status_text,
+            query_text,
+            dispatcher,
+        })
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -400,13 +385,7 @@ mod android_jni {
         };
         match mount_demo(&api, host) {
             Ok(renderer) => {
-                log_msg(
-                    ANDROID_LOG_INFO,
-                    &format!(
-                        "Mounted pure-Rust zero-DSL demo (root sign={})",
-                        renderer.root()
-                    ),
-                );
+                log_msg(ANDROID_LOG_INFO, "Mounted pure-Rust zero-DSL demo");
                 Box::into_raw(Box::new(renderer)) as usize as i64
             }
             Err(err) => {
@@ -428,9 +407,9 @@ mod android_jni {
         let ptr = session_ptr as usize as *mut Renderer<DemoApp>;
         // SAFETY: `session_ptr` came from `Box::into_raw` in `nativeMount`.
         let renderer = unsafe { Box::from_raw(ptr) };
-        match renderer.release() {
-            Ok(_) => log_msg(ANDROID_LOG_INFO, "Released pure-Rust zero-DSL demo"),
-            Err(err) => log_msg(ANDROID_LOG_ERROR, &format!("release failed: {err}")),
+        match renderer.destroy() {
+            Ok(_) => log_msg(ANDROID_LOG_INFO, "Destroyed pure-Rust zero-DSL demo"),
+            Err(err) => log_msg(ANDROID_LOG_ERROR, &format!("destroy failed: {err}")),
         }
     }
 
@@ -440,6 +419,8 @@ mod android_jni {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use lynx_native_renderer::ElementPositionInfo;
     use lynx_native_renderer::mock::MockHost;
@@ -448,21 +429,26 @@ mod tests {
     fn pure_rust_demo_runs_tap_async_post_and_element_query() {
         let host = MockHost::new();
         let api = MockHost::api();
-        let mut renderer = mount_demo(&api, host.id()).expect("mount demo");
+        let renderer = mount_demo(&api, host.id()).expect("mount demo");
 
-        let (inc_sign, inspect_sign, async_sign, card_sign) = renderer
-            .with(|ctx, _| -> Result<_, Error> {
+        let signs = Arc::new(Mutex::new(None));
+        let signs_clone = Arc::clone(&signs);
+        renderer
+            .post(move |ctx, _app| {
                 let q = ctx.element_query().expect("element_query");
                 let root = ctx.root();
-                Ok((
-                    q.find_by_id(ctx, root, "btn-inc")?.unwrap(),
-                    q.find_by_id(ctx, root, "btn-inspect")?.unwrap(),
-                    q.find_by_id(ctx, root, "btn-async")?.unwrap(),
-                    q.find_by_id(ctx, root, "counter-card")?.unwrap(),
-                ))
+                let inc_sign = q.find_by_id(ctx, root, "btn-inc")?.unwrap();
+                let inspect_sign = q.find_by_id(ctx, root, "btn-inspect")?.unwrap();
+                let async_sign = q.find_by_id(ctx, root, "btn-async")?.unwrap();
+                let card_sign = q.find_by_id(ctx, root, "counter-card")?.unwrap();
+                *signs_clone.lock().unwrap() =
+                    Some((inc_sign, inspect_sign, async_sign, card_sign));
+                Ok(())
             })
-            .unwrap()
             .unwrap();
+        assert_eq!(host.drain_posted_tasks(), 1);
+        let (inc_sign, inspect_sign, async_sign, card_sign) =
+            signs.lock().unwrap().expect("queried signs");
 
         host.set_position_info(
             card_sign,
@@ -475,10 +461,23 @@ mod tests {
             },
         );
 
+        let read_count = |renderer: &Renderer<DemoApp>, host: &MockHost| -> i64 {
+            let out = Arc::new(Mutex::new(0i64));
+            let out_c = Arc::clone(&out);
+            renderer
+                .post(move |_ctx, app| {
+                    *out_c.lock().unwrap() = app.count;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(host.drain_posted_tasks(), 1);
+            *out.lock().unwrap()
+        };
+
         // Tap +1 twice
         host.dispatch_dom_event(inc_sign, "tap", 1, "", &[]);
         host.dispatch_dom_event(inc_sign, "tap", 2, "", &[]);
-        renderer.with(|_, app| assert_eq!(app.count, 2)).unwrap();
+        assert_eq!(read_count(&renderer, &host), 2);
 
         // Tap Inspect Layout -> ElementQuery fills query_text
         host.dispatch_dom_event(inspect_sign, "tap", 3, "", &[]);
@@ -490,12 +489,12 @@ mod tests {
         assert!(query_panel_text.contains("<view#counter-card>"));
         assert!(query_panel_text.contains("364x120"));
 
-        // Tap Async +1 -> wait for background thread to post, then drain on owner thread
+        // Tap Async +1 -> wait for background thread to post, then drain on TASM thread
         host.dispatch_dom_event(async_sign, "tap", 4, "", &[]);
         thread::sleep(Duration::from_millis(400));
         assert_eq!(host.drain_posted_tasks(), 1);
-        renderer.with(|_, app| assert_eq!(app.count, 3)).unwrap();
+        assert_eq!(read_count(&renderer, &host), 3);
 
-        let _ = renderer.release().unwrap();
+        renderer.destroy().unwrap();
     }
 }

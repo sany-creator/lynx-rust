@@ -10,7 +10,7 @@ mod types;
 
 pub use lynx_native_renderer_sys as sys;
 pub use query::{ElementIdentity, ElementPositionInfo, ElementQuery};
-pub use renderer::{Context, Dispatcher, Handler, ReleaseError, Renderer, RendererApi};
+pub use renderer::{Context, Dispatcher, Handler, Renderer, RendererApi};
 pub use types::{
     Capabilities, DomEvent, Error, Event, EventPhase, Extension, HostId, InvokeResult,
     ListenerFlags, ListenerId, NodeRelation, OwnedValue, Payload, SignId, Status, StyleSheetId,

@@ -26,10 +26,10 @@ index 8ecfdecf4..666c7060c 100644
      "page_options.h",
 diff --git a/core/public/lynx_renderer.h b/core/public/lynx_renderer.h
 new file mode 100644
-index 000000000..ef37de35b
+index 000000000..2d454156a
 --- /dev/null
 +++ b/core/public/lynx_renderer.h
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,521 @@
 +#ifndef LYNX_RENDERER_H_
 +#define LYNX_RENDERER_H_
 +
@@ -205,47 +205,79 @@ index 000000000..ef37de35b
 +} LynxEvent;
 +
 +/*
-+ * Host -> guest event callback. Always called synchronously on the owner
-+ * thread, NEVER reentrantly from inside an API call, and NEVER after release().
-+ * Unknown event kinds must be ignored and return LYNX_STATUS_OK.
++ * Host -> guest mount callback passed to create_renderer().
++ * If create_renderer() returns LYNX_STATUS_OK, this callback is guaranteed to
++ * run EXACTLY ONCE:
++ *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, renderer != 0,
++ *     root >= 0, out_app_state != NULL. Guest initializes its UI tree and
++ *     stores its opaque TASM-thread state pointer in *out_app_state. Returning
++ *     non-OK aborts mounting and tears down the session without calling
++ *     on_unmount.
++ *   - Cancelled before mount (destroy_renderer() or host teardown happened
++ *     before mount ran): status == LYNX_STATUS_INVALID_SESSION, renderer == 0,
++ *     root == LYNX_INVALID_SIGN, out_app_state == NULL. Guest MUST only free
++ *     init_userdata.
++ */
++typedef LynxStatus (*LynxOnMount)(
++    void* init_userdata,
++    LynxRenderer renderer,
++    LynxSign root,
++    LynxStatus status,
++    void** out_app_state);
++
++/*
++ * Host -> guest event callback. Always called synchronously on the TASM/owner
++ * thread, NEVER reentrantly from inside an API call, and NEVER after
++ * on_unmount(). Unknown event kinds must be ignored and return LYNX_STATUS_OK.
 + */
 +typedef LynxStatus (*LynxOnEvent)(
-+    void* userdata,
++    void* app_state,
 +    LynxRenderer renderer,
 +    const LynxEvent* event);
 +
 +/*
++ * Host -> guest unmount callback. Always called on the TASM/owner thread if
++ * and only if on_mount() returned LYNX_STATUS_OK with a non-NULL app_state.
++ * Host guarantees all pending post() tasks are cancelled before on_unmount()
++ * and no further on_event() callbacks run afterwards.
++ */
++typedef void (*LynxOnUnmount)(void* app_state);
++
++/*
 + * Cross-thread task callback passed to post().
 + * If post() returns LYNX_STATUS_OK, this callback is guaranteed to run EXACTLY
-+ * ONCE:
-+ *   - Live on owner thread: status == LYNX_STATUS_OK, session_userdata and
++ * ONCE (and in FIFO order after on_mount()):
++ *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, app_state and
 + *     renderer are live.
-+ *   - Cancelled (renderer released or task runner torn down before execution):
-+ *     status == LYNX_STATUS_INVALID_SESSION, session_userdata == NULL,
++ *   - Cancelled (renderer destroyed, on_mount failed, or host torn down before
++ *     execution): status == LYNX_STATUS_INVALID_SESSION, app_state == NULL,
 + *     renderer == 0. The callback MUST only free task_userdata and MUST NOT
-+ *     touch session_userdata.
++ *     touch app_state.
 + */
 +typedef void (*LynxTaskFn)(
-+    void* session_userdata,
++    void* app_state,
 +    LynxRenderer renderer,
 +    void* task_userdata,
 +    LynxStatus status);
 +
-+typedef struct LynxSessionConfig {
-+  uint32_t struct_size; /* sizeof(LynxSessionConfig) */
++typedef struct LynxRendererConfig {
++  uint32_t struct_size; /* sizeof(LynxRendererConfig) */
 +  uint32_t flags;       /* reserved, must be 0 */
-+  void* userdata;
-+  LynxOnEvent on_event; /* required */
-+} LynxSessionConfig;
-+
-+typedef struct LynxSession {
-+  LynxRenderer renderer;
-+  LynxSign root;
-+  uint32_t reserved; /* 0 */
-+} LynxSession;
++  void* init_userdata;
++  LynxOnMount on_mount;     /* required */
++  LynxOnEvent on_event;     /* required */
++  LynxOnUnmount on_unmount; /* required */
++} LynxRendererConfig;
 +
 +/* ============================================================================
 + * 6. Core Function Table (20 orthogonal primitives)
++ *
++ * Threading contract:
++ *   - THREAD-SAFE (callable from ANY thread):
++ *       create_renderer, destroy_renderer, post
++ *   - TASM / OWNER-THREAD ONLY (callable only inside on_mount / on_event /
++ *     post callbacks on the host's TASM thread):
++ *       all other 17 functions and session extensions
 + * ========================================================================== */
 +typedef struct LynxRendererApi {
 +  uint32_t abi_version;  /* == LYNX_RENDERER_ABI_VERSION */
@@ -254,14 +286,16 @@ index 000000000..ef37de35b
 +  uint64_t capabilities; /* bitmask of LYNX_CAP_* */
 +
 +  /* --- 1. Lifecycle & Extensions (3) --- */
-+  LynxStatus (*acquire)(
++  /* THREAD-SAFE. Reserves host, allocates *out_renderer, and dispatches
++   * config->on_mount onto the host's TASM thread (FIFO before any post()). */
++  LynxStatus (*create_renderer)(
 +      LynxHost host,
-+      const LynxSessionConfig* config,
-+      LynxSession* out_session);
++      const LynxRendererConfig* config,
++      LynxRenderer* out_renderer);
 +
-+  /* Infallible on a live renderer on owner thread. Tears down all owned nodes,
-+   * listeners, and stylesheets; guarantees no further on_event callbacks. */
-+  LynxStatus (*release)(LynxRenderer renderer);
++  /* THREAD-SAFE. Marks session inactive, cancels pending tasks, and runs
++   * config->on_unmount + native teardown on the host's TASM thread. */
++  LynxStatus (*destroy_renderer)(LynxRenderer renderer);
 +
 +  /* Queries an optional named, versioned extension table. Returns NULL if
 +   * unsupported. renderer == 0 queries host-global extensions. */
@@ -372,9 +406,9 @@ index 000000000..ef37de35b
 +  /* --- 7. Commit & Cross-Thread Dispatch (2) --- */
 +  LynxStatus (*flush)(LynxRenderer renderer);
 +
-+  /* THREAD-SAFE (the ONLY function in this table safe to call from any thread).
-+   * Schedules fn(session_userdata, renderer, task_userdata, status) on the
-+   * owner thread with exactly-once ownership semantics. */
++  /* THREAD-SAFE. Schedules fn(app_state, renderer, task_userdata, status) on
++   * the TASM/owner thread (in FIFO order after on_mount) with exactly-once
++   * ownership semantics. */
 +  LynxStatus (*post)(
 +      LynxRenderer renderer,
 +      LynxTaskFn fn,
@@ -608,10 +642,10 @@ index e648157b9..845cee9f2 100644
    public_deps = [ ":dom" ]
 diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
 new file mode 100644
-index 000000000..44c64b96b
+index 000000000..cb1ddceee
 --- /dev/null
 +++ b/core/renderer/native_renderer.cc
-@@ -0,0 +1,2185 @@
+@@ -0,0 +1,2405 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -896,15 +930,20 @@ index 000000000..44c64b96b
 +
 +class HostRegistry {
 + public:
-+  LynxHost Register(TemplateAssembler* tasm) {
++  LynxHost Register(TemplateAssembler* tasm,
++                    fml::RefPtr<fml::TaskRunner> tasm_runner) {
 +    if (tasm == nullptr) {
 +      return 0;
++    }
++    if (tasm_runner == nullptr) {
++      tasm_runner = tasm->GetLepusTimedTaskRunner();
 +    }
 +    std::lock_guard<std::mutex> lock(mutex_);
 +    for (size_t i = 0; i < slots_.size(); ++i) {
 +      if (slots_[i].tasm == nullptr) {
 +        slots_[i].tasm = tasm;
 +        slots_[i].owner = std::this_thread::get_id();
++        slots_[i].tasm_runner = std::move(tasm_runner);
 +        slots_[i].acquired = false;
 +        return Encode(i, slots_[i].generation);
 +      }
@@ -912,7 +951,8 @@ index 000000000..44c64b96b
 +    if (slots_.size() >= std::numeric_limits<uint32_t>::max()) {
 +      return 0;
 +    }
-+    slots_.push_back({1, tasm, std::this_thread::get_id(), false});
++    slots_.push_back(
++        {1, tasm, std::this_thread::get_id(), std::move(tasm_runner), false});
 +    return Encode(slots_.size() - 1, slots_.back().generation);
 +  }
 +
@@ -932,11 +972,15 @@ index 000000000..44c64b96b
 +    }
 +    slot->tasm = nullptr;
 +    slot->owner = std::thread::id();
++    slot->tasm_runner = nullptr;
 +    slot->generation = NextGeneration(slot->generation);
 +    return true;
 +  }
 +
-+  Status Reserve(LynxHost handle, TemplateAssembler** out_tasm) {
++  // THREAD-SAFE: may be called from any thread (Model 2).
++  Status Reserve(LynxHost handle, TemplateAssembler** out_tasm,
++                 std::thread::id* out_owner,
++                 fml::RefPtr<fml::TaskRunner>* out_runner) {
 +    if (handle == 0) {
 +      return kInvalidArgument;
 +    }
@@ -945,7 +989,8 @@ index 000000000..44c64b96b
 +    if (slot == nullptr) {
 +      return kInvalidSession;
 +    }
-+    if (slot->owner != std::this_thread::get_id()) {
++    if (slot->owner != std::this_thread::get_id() &&
++        slot->tasm_runner == nullptr) {
 +      return kWrongThread;
 +    }
 +    if (slot->acquired) {
@@ -953,6 +998,8 @@ index 000000000..44c64b96b
 +    }
 +    slot->acquired = true;
 +    *out_tasm = slot->tasm;
++    *out_owner = slot->owner;
++    *out_runner = slot->tasm_runner;
 +    return kOk;
 +  }
 +
@@ -969,6 +1016,7 @@ index 000000000..44c64b96b
 +    uint32_t generation{1};
 +    TemplateAssembler* tasm{nullptr};
 +    std::thread::id owner;
++    fml::RefPtr<fml::TaskRunner> tasm_runner;
 +    bool acquired{false};
 +  };
 +
@@ -1145,15 +1193,153 @@ index 000000000..44c64b96b
 +  ~PendingTask() { Cancel(); }
 +};
 +
++struct PendingMount {
++  LynxOnMount fn{nullptr};
++  void* init_userdata{nullptr};
++  std::atomic<bool> invoked{false};
++
++  PendingMount(LynxOnMount f, void* data) : fn(f), init_userdata(data) {}
++
++  Status RunLive(LynxRenderer renderer, LynxSign root,
++                 void** out_app_state) noexcept {
++    if (invoked.exchange(true, std::memory_order_acq_rel) || fn == nullptr) {
++      return kInvalidSession;
++    }
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      return fn(init_userdata, renderer, root, kOk, out_app_state);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++      return kPanic;
++    }
++#endif
++  }
++
++  void Cancel(Status status = kInvalidSession) noexcept {
++    if (invoked.exchange(true, std::memory_order_acq_rel) || fn == nullptr) {
++      return;
++    }
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      fn(init_userdata, 0, LYNX_INVALID_SIGN, status, nullptr);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++    }
++#endif
++  }
++
++  void Disarm() noexcept { invoked.store(true, std::memory_order_release); }
++
++  ~PendingMount() { Cancel(); }
++};
++
 +class Session final : public std::enable_shared_from_this<Session> {
 + public:
-+  Session(LynxHost host, TemplateAssembler* tasm, void* userdata,
-+          LynxOnEvent on_event)
++  Session(LynxHost host, TemplateAssembler* tasm, std::thread::id owner,
++          fml::RefPtr<fml::TaskRunner> tasm_runner, LynxOnEvent on_event,
++          LynxOnUnmount on_unmount, std::shared_ptr<PendingMount> pending_mount)
 +      : host_(host),
 +        tasm_(tasm),
-+        userdata_(userdata),
++        owner_runner_(std::move(tasm_runner)),
 +        on_event_(on_event),
-+        owner_(std::this_thread::get_id()) {}
++        on_unmount_(on_unmount),
++        owner_(owner),
++        pending_mount_(std::move(pending_mount)) {}
++
++  // Executes on the host's TASM thread (inline or via TaskRunner::PostTask).
++  void MountOnTasmThread() {
++    std::shared_ptr<PendingMount> mount;
++    {
++      std::lock_guard<std::mutex> lock(post_mutex_);
++      if (!active_.load(std::memory_order_acquire)) {
++        mount = std::move(pending_mount_);
++      } else {
++        mount = std::move(pending_mount_);
++      }
++      if (!active_.load(std::memory_order_acquire) || mount == nullptr) {
++        // Cancelled before mount began.
++        if (mount != nullptr) {
++          mount->Cancel();
++        }
++        return;
++      }
++    }
++
++    owner_ = std::this_thread::get_id();
++    LynxSign root = LYNX_INVALID_SIGN;
++    Status init_status = Initialize(&root);
++    if (init_status != kOk) {
++      std::vector<std::shared_ptr<PendingTask>> queued;
++      std::vector<std::weak_ptr<PendingTask>> to_cancel;
++      {
++        std::lock_guard<std::mutex> lock(post_mutex_);
++        active_.store(false, std::memory_order_release);
++        queued.swap(queued_before_mount_);
++        to_cancel.swap(pending_tasks_);
++      }
++      Renderers().Remove(renderer_, shared_from_this());
++      mount->Cancel(init_status);
++      for (auto& task : queued) {
++        task->Cancel();
++      }
++      for (auto& weak_task : to_cancel) {
++        if (auto task = weak_task.lock()) {
++          task->Cancel();
++        }
++      }
++      Hosts().Release(host_);
++      return;
++    }
++
++    void* app_state = nullptr;
++    ++dispatch_depth_;
++    Status mount_status = mount->RunLive(renderer_, root, &app_state);
++    --dispatch_depth_;
++
++    std::vector<std::shared_ptr<PendingTask>> queued;
++    std::vector<std::weak_ptr<PendingTask>> to_cancel;
++    bool should_finalize = false;
++    {
++      std::lock_guard<std::mutex> lock(post_mutex_);
++      if (mount_status != kOk) {
++        active_.store(false, std::memory_order_release);
++        queued.swap(queued_before_mount_);
++        to_cancel.swap(pending_tasks_);
++        should_finalize = true;
++      } else if (!active_.load(std::memory_order_acquire)) {
++        // Destroyed concurrently or reentrantly during on_mount.
++        userdata_ = app_state;
++        queued.swap(queued_before_mount_);
++        to_cancel.swap(pending_tasks_);
++        should_finalize = true;
++      } else {
++        userdata_ = app_state;
++        mounted_ = true;
++        queued.swap(queued_before_mount_);
++      }
++    }
++
++    if (should_finalize) {
++      Renderers().Remove(renderer_, shared_from_this());
++      for (auto& task : queued) {
++        task->Cancel();
++      }
++      for (auto& weak_task : to_cancel) {
++        if (auto task = weak_task.lock()) {
++          task->Cancel();
++        }
++      }
++      FinalizeRelease();
++      return;
++    }
++
++    // Drain any tasks posted before on_mount finished, in strict FIFO order.
++    for (auto& task : queued) {
++      ExecutePostedTask(task);
++    }
++  }
 +
 +  Status Initialize(LynxSign* out_root) {
 +    if (tasm_ == nullptr || tasm_->page_proxy() == nullptr) {
@@ -1164,7 +1350,9 @@ index 000000000..44c64b96b
 +        manager_->GetPageElement() != nullptr) {
 +      return kHostError;
 +    }
-+    owner_runner_ = tasm_->GetLepusTimedTaskRunner();
++    if (owner_runner_ == nullptr) {
++      owner_runner_ = tasm_->GetLepusTimedTaskRunner();
++    }
 +    release_options_ = std::make_shared<PipelineOptions>();
 +    release_options_->pipeline_origin = "native_renderer_release";
 +
@@ -1757,21 +1945,30 @@ index 000000000..44c64b96b
 +    return kOk;
 +  }
 +
-+  // THREAD-SAFE: may be called from any thread.
++  // THREAD-SAFE: may be called from any thread (Model 2).
 +  Status Post(LynxTaskFn fn, void* task_userdata) {
 +    if (fn == nullptr) {
 +      return kInvalidArgument;
 +    }
-+    if (owner_runner_ == nullptr) {
-+      return kUnsupported;
-+    }
 +    std::shared_ptr<PendingTask> pending;
++    bool post_now = false;
++    fml::RefPtr<fml::TaskRunner> runner;
 +    {
 +      std::lock_guard<std::mutex> lock(post_mutex_);
 +      if (!active_.load(std::memory_order_acquire)) {
 +        return kInvalidSession;
 +      }
 +      pending = std::make_shared<PendingTask>(fn, task_userdata);
++      if (!mounted_) {
++        // Queue until on_mount completes on TASM thread (guarantees FIFO).
++        queued_before_mount_.push_back(std::move(pending));
++        return kOk;
++      }
++      if (owner_runner_ == nullptr) {
++        pending->fn = nullptr;  // Do not cancel; caller frees on non-OK return.
++        return kUnsupported;
++      }
++      runner = owner_runner_;
 +      if (pending_tasks_.size() >= 64) {
 +        pending_tasks_.erase(
 +            std::remove_if(pending_tasks_.begin(), pending_tasks_.end(),
@@ -1781,38 +1978,70 @@ index 000000000..44c64b96b
 +            pending_tasks_.end());
 +      }
 +      pending_tasks_.push_back(pending);
++      post_now = true;
 +    }
-+    std::weak_ptr<Session> weak_session = weak_from_this();
-+    owner_runner_->PostTask([weak_session, pending = std::move(pending)]() {
-+      if (auto session = weak_session.lock()) {
-+        session->ExecutePostedTask(pending);
-+      } else {
-+        pending->Cancel();
-+      }
-+    });
++    if (post_now) {
++      std::weak_ptr<Session> weak_session = weak_from_this();
++      runner->PostTask([weak_session, pending = std::move(pending)]() {
++        if (auto session = weak_session.lock()) {
++          session->ExecutePostedTask(pending);
++        } else {
++          pending->Cancel();
++        }
++      });
++    }
 +    return kOk;
 +  }
 +
-+  Status BeginRelease() {
-+    Status status = CheckThread();
-+    if (status != kOk) {
-+      return status;
-+    }
++  // THREAD-SAFE: may be called from any thread (Model 2).
++  Status RequestDestroy() {
++    std::shared_ptr<PendingMount> pending_mount;
++    std::vector<std::shared_ptr<PendingTask>> queued;
 +    std::vector<std::weak_ptr<PendingTask>> to_cancel;
++    fml::RefPtr<fml::TaskRunner> runner;
++    bool can_finalize_inline = false;
 +    {
 +      std::lock_guard<std::mutex> lock(post_mutex_);
 +      if (!active_.exchange(false, std::memory_order_acq_rel)) {
 +        return kInvalidSession;
 +      }
++      pending_mount = std::move(pending_mount_);
++      queued.swap(queued_before_mount_);
 +      to_cancel.swap(pending_tasks_);
++      runner = owner_runner_;
++      can_finalize_inline =
++          (runner != nullptr && runner->RunsTasksOnCurrentThread()) ||
++          (runner == nullptr && owner_ == std::this_thread::get_id());
 +    }
-+    on_event_ = nullptr;
-+    userdata_ = nullptr;
++
++    Renderers().Remove(renderer_, shared_from_this());
++
++    // Cancel pending mount and queued/posted tasks immediately (Send-safe).
++    if (pending_mount != nullptr) {
++      pending_mount->Cancel();
++    }
++    for (auto& task : queued) {
++      task->Cancel();
++    }
 +    for (auto& weak_task : to_cancel) {
 +      if (auto task = weak_task.lock()) {
 +        task->Cancel();
 +      }
 +    }
++
++    if (can_finalize_inline) {
++      FinalizeOnTasmThread();
++      return kOk;
++    }
++    if (runner != nullptr) {
++      auto self = shared_from_this();
++      runner->PostTask([self]() { self->FinalizeOnTasmThread(); });
++      return kOk;
++    }
++    return kWrongThread;
++  }
++
++  void FinalizeOnTasmThread() {
 +    for (auto& pair : listeners_) {
 +      pair.second.listener->set_removed(true);
 +    }
@@ -1821,7 +2050,6 @@ index 000000000..44c64b96b
 +    } else {
 +      FinalizeRelease();
 +    }
-+    return kOk;
 +  }
 +
 +  void DispatchDomEvent(LynxListener listener_handle,
@@ -2385,6 +2613,23 @@ index 000000000..44c64b96b
 +                                            pair.second.listener);
 +    }
 +    listeners_.clear();
++    on_event_ = nullptr;
++
++    void* app_state = userdata_;
++    LynxOnUnmount on_unmount = on_unmount_;
++    userdata_ = nullptr;
++    on_unmount_ = nullptr;
++    if (app_state != nullptr && on_unmount != nullptr) {
++#if defined(__cpp_exceptions)
++      try {
++#endif
++        on_unmount(app_state);
++#if defined(__cpp_exceptions)
++      } catch (...) {
++      }
++#endif
++    }
++
 +    deferred_nodes_.clear();
 +    destroyed_signs_.clear();
 +    if (template_lifecycle_started_ && tasm_ != nullptr) {
@@ -2405,6 +2650,7 @@ index 000000000..44c64b96b
 +  std::shared_ptr<PipelineOptions> release_options_;
 +  void* userdata_{nullptr};
 +  LynxOnEvent on_event_{nullptr};
++  LynxOnUnmount on_unmount_{nullptr};
 +  std::thread::id owner_;
 +  fml::RefPtr<PageElement> root_;
 +  LynxSign root_sign_{LYNX_INVALID_SIGN};
@@ -2414,9 +2660,12 @@ index 000000000..44c64b96b
 +  HandleTable<fml::RefPtr<SharedCSSFragmentWrapper>> stylesheets_;
 +  std::vector<fml::RefPtr<Element>> deferred_nodes_;
 +  std::mutex post_mutex_;
++  std::shared_ptr<PendingMount> pending_mount_;
++  std::vector<std::shared_ptr<PendingTask>> queued_before_mount_;
 +  std::vector<std::weak_ptr<PendingTask>> pending_tasks_;
 +  size_t dispatch_depth_{0};
 +  std::atomic<bool> active_{true};
++  bool mounted_{false};
 +  bool page_config_replaced_{false};
 +  bool template_lifecycle_started_{false};
 +  bool cleanup_scheduled_{false};
@@ -2525,57 +2774,62 @@ index 000000000..44c64b96b
 +    /* to_json */ &ApiQueryToJson,
 +};
 +
-+Status ApiAcquire(LynxHost host, const LynxSessionConfig* config,
-+                  LynxSession* out_session) {
++Status ApiCreateRenderer(LynxHost host, const LynxRendererConfig* config,
++                         LynxRenderer* out_renderer) {
 +  return Protect([&]() -> Status {
-+    if (out_session == nullptr) {
++    if (out_renderer == nullptr) {
 +      return kInvalidArgument;
 +    }
-+    *out_session = {0, LYNX_INVALID_SIGN, 0};
++    *out_renderer = 0;
 +    if (host == 0 || config == nullptr ||
-+        config->struct_size < sizeof(LynxSessionConfig) ||
-+        config->flags != 0 || config->on_event == nullptr) {
++        config->struct_size < sizeof(LynxRendererConfig) ||
++        config->flags != 0 || config->on_mount == nullptr ||
++        config->on_event == nullptr || config->on_unmount == nullptr) {
 +      return kInvalidArgument;
 +    }
 +
 +    TemplateAssembler* tasm = nullptr;
-+    Status status = Hosts().Reserve(host, &tasm);
++    std::thread::id owner;
++    fml::RefPtr<fml::TaskRunner> runner;
++    Status status = Hosts().Reserve(host, &tasm, &owner, &runner);
 +    if (status != kOk) {
 +      return status;
 +    }
 +
-+    auto session = std::make_shared<Session>(host, tasm, config->userdata,
-+                                             config->on_event);
-+    LynxSign root = LYNX_INVALID_SIGN;
-+    status = session->Initialize(&root);
-+    if (status != kOk) {
-+      Hosts().Release(host);
-+      return status;
-+    }
++    auto pending_mount =
++        std::make_shared<PendingMount>(config->on_mount, config->init_userdata);
++    auto session = std::make_shared<Session>(host, tasm, owner, runner,
++                                             config->on_event,
++                                             config->on_unmount, pending_mount);
 +
 +    LynxRenderer handle = Renderers().Insert(host, session);
 +    if (handle == 0) {
-+      session->BeginRelease();
++      pending_mount->Disarm();
++      Hosts().Release(host);
 +      return kResourceExhausted;
 +    }
 +    session->set_renderer_handle(handle);
-+    *out_session = {handle, root, 0};
++    *out_renderer = handle;
++
++    const bool can_run_inline =
++        (runner != nullptr && runner->RunsTasksOnCurrentThread()) ||
++        (runner == nullptr && owner == std::this_thread::get_id());
++    if (can_run_inline) {
++      session->MountOnTasmThread();
++    } else {
++      runner->PostTask([session]() { session->MountOnTasmThread(); });
++    }
 +    return kOk;
 +  });
 +}
 +
-+Status ApiRelease(LynxRenderer renderer) {
++Status ApiDestroyRenderer(LynxRenderer renderer) {
 +  return Protect([&]() -> Status {
 +    auto session = Renderers().Get(renderer);
 +    if (session == nullptr) {
 +      return kInvalidSession;
 +    }
-+    Status status = session->BeginRelease();
-+    if (status != kOk) {
-+      return status;
-+    }
-+    Renderers().Remove(renderer, session);
-+    return kOk;
++    return session->RequestDestroy();
 +  });
 +}
 +
@@ -2705,8 +2959,8 @@ index 000000000..44c64b96b
 +    /* struct_size */ sizeof(LynxRendererApi),
 +    /* capabilities */ LYNX_CAP_POST | LYNX_CAP_INLINE_STYLE | LYNX_CAP_INVOKE |
 +        LYNX_CAP_COMPILED_CSS,
-+    /* acquire */ &ApiAcquire,
-+    /* release */ &ApiRelease,
++    /* create_renderer */ &ApiCreateRenderer,
++    /* destroy_renderer */ &ApiDestroyRenderer,
 +    /* get_extension */ &ApiGetExtension,
 +    /* create_element */ &ApiCreateElement,
 +    /* create_raw_text */ &ApiCreateRawText,
@@ -2729,11 +2983,12 @@ index 000000000..44c64b96b
 +
 +}  // namespace
 +
-+LynxHost RegisterNativeRendererHost(TemplateAssembler* tasm) {
++LynxHost RegisterNativeRendererHost(TemplateAssembler* tasm,
++                                    fml::RefPtr<fml::TaskRunner> tasm_runner) {
 +#if defined(__cpp_exceptions)
 +  try {
 +#endif
-+    return Hosts().Register(tasm);
++    return Hosts().Register(tasm, std::move(tasm_runner));
 +#if defined(__cpp_exceptions)
 +  } catch (...) {
 +    return 0;
@@ -2775,10 +3030,9 @@ index 000000000..44c64b96b
 +      return false;
 +    }
 +    for (const auto& session : Renderers().GetForHost(host)) {
-+      if (session->BeginRelease() != kOk) {
++      if (session->RequestDestroy() != kOk) {
 +        return false;
 +      }
-+      Renderers().Remove(session->renderer_handle(), session);
 +    }
 +    return Hosts().Unregister(host);
 +#if defined(__cpp_exceptions)
@@ -2799,10 +3053,10 @@ index 000000000..44c64b96b
 +}
 diff --git a/core/renderer/native_renderer.h b/core/renderer/native_renderer.h
 new file mode 100644
-index 000000000..12fc9b968
+index 000000000..ccae0f261
 --- /dev/null
 +++ b/core/renderer/native_renderer.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,36 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -2810,6 +3064,8 @@ index 000000000..12fc9b968
 +#ifndef CORE_RENDERER_NATIVE_RENDERER_H_
 +#define CORE_RENDERER_NATIVE_RENDERER_H_
 +
++#include "base/include/fml/memory/ref_ptr.h"
++#include "base/include/fml/task_runner.h"
 +#include "core/public/lynx_renderer.h"
 +
 +namespace lynx {
@@ -2817,9 +3073,12 @@ index 000000000..12fc9b968
 +
 +class TemplateAssembler;
 +
-+// Registers a TemplateAssembler instance on its owner thread and returns a
-+// nonzero opaque host handle (0 on failure).
-+LynxHost RegisterNativeRendererHost(TemplateAssembler* tasm);
++// Registers a TemplateAssembler instance on its TASM/owner thread and returns a
++// nonzero opaque host handle (0 on failure). Uses tasm's task runner if
++// `tasm_runner` is null.
++LynxHost RegisterNativeRendererHost(
++    TemplateAssembler* tasm,
++    fml::RefPtr<fml::TaskRunner> tasm_runner = nullptr);
 +
 +// Unregisters a host handle on its owner thread when no session is acquired.
 +bool UnregisterNativeRendererHost(LynxHost host);
@@ -2836,10 +3095,10 @@ index 000000000..12fc9b968
 +#endif  // CORE_RENDERER_NATIVE_RENDERER_H_
 diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
 new file mode 100644
-index 000000000..2933e76fe
+index 000000000..5293ef072
 --- /dev/null
 +++ b/core/renderer/native_renderer_unittest.cc
-@@ -0,0 +1,747 @@
+@@ -0,0 +1,844 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -2948,6 +3207,12 @@ index 000000000..2933e76fe
 +
 +struct CallbackState {
 +  const LynxRendererApi* api{nullptr};
++  LynxSign root{LYNX_INVALID_SIGN};
++  int mount_calls{0};
++  int cancel_mount_calls{0};
++  int unmount_calls{0};
++  std::thread::id mount_tid;
++  std::thread::id unmount_tid;
 +  int dom_count{0};
 +  int invoke_count{0};
 +  bool stop_propagation_on_tag{false};
@@ -2960,6 +3225,26 @@ index 000000000..2933e76fe
 +  std::string last_name;
 +  std::string last_payload;
 +};
++
++LynxStatus OnMount(void* init_userdata, LynxRenderer /*renderer*/,
++                   LynxSign root, LynxStatus status, void** out_app_state) {
++  auto* state = static_cast<CallbackState*>(init_userdata);
++  if (status != LYNX_STATUS_OK) {
++    ++state->cancel_mount_calls;
++    return status;
++  }
++  ++state->mount_calls;
++  state->root = root;
++  state->mount_tid = std::this_thread::get_id();
++  *out_app_state = state;
++  return LYNX_STATUS_OK;
++}
++
++void OnUnmount(void* app_state) {
++  auto* state = static_cast<CallbackState*>(app_state);
++  ++state->unmount_calls;
++  state->unmount_tid = std::this_thread::get_id();
++}
 +
 +LynxStatus OnEvent(void* userdata, LynxRenderer /*renderer*/,
 +                   const LynxEvent* event) {
@@ -2984,6 +3269,34 @@ index 000000000..2933e76fe
 +    ++state->invoke_count;
 +  }
 +  return LYNX_STATUS_OK;
++}
++
++LynxRendererConfig MakeConfig(CallbackState* state) {
++  LynxRendererConfig cfg{};
++  cfg.struct_size = sizeof(LynxRendererConfig);
++  cfg.flags = 0;
++  cfg.init_userdata = state;
++  cfg.on_mount = &OnMount;
++  cfg.on_event = &OnEvent;
++  cfg.on_unmount = &OnUnmount;
++  return cfg;
++}
++
++struct TestSession {
++  LynxRenderer renderer{0};
++  LynxSign root{LYNX_INVALID_SIGN};
++};
++
++LynxStatus CreateSyncSession(const LynxRendererApi* api, LynxHost host,
++                             CallbackState* state, TestSession* out) {
++  LynxRendererConfig cfg = MakeConfig(state);
++  LynxRenderer renderer = 0;
++  LynxStatus s = api->create_renderer(host, &cfg, &renderer);
++  if (s == LYNX_STATUS_OK) {
++    out->renderer = renderer;
++    out->root = state->root;
++  }
++  return s;
 +}
 +
 +class RunnerTasmDelegate : public test::MockTasmDelegate {
@@ -3048,12 +3361,12 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  ASSERT_NE(host, 0u);
 +
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
++  EXPECT_EQ(state.mount_calls, 1);
 +  ASSERT_NE(session.renderer, 0u);
 +  ASSERT_GE(session.root, 0);
 +  EXPECT_EQ(session.root, harness.manager_->root()->impl_id());
@@ -3127,8 +3440,8 @@ index 000000000..2933e76fe
 +            LYNX_STATUS_INVALID_OPERATION);
 +
 +  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_INVALID_SESSION);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_INVALID_SESSION);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
 +}
 +
@@ -3137,10 +3450,9 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  LynxSign view = LYNX_INVALID_SIGN;
 +  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &view),
@@ -3196,7 +3508,7 @@ index 000000000..2933e76fe
 +  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
 +  EXPECT_TRUE(el->GetElementStyle(CSSPropertyID::kPropertyIDWidth).has_value());
 +
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
 +}
 +
@@ -3209,10 +3521,9 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  std::vector<uint8_t> fragment;
 +  if (const char* path = std::getenv("LYNX_CSSC_TEST_FRAGMENT")) {
@@ -3262,7 +3573,7 @@ index 000000000..2933e76fe
 +            LYNX_STATUS_INVALID_HANDLE);
 +  EXPECT_EQ(harness.manager_->GetAdoptedStyleSheets().size(), 1u);
 +
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
 +}
 +
@@ -3271,10 +3582,9 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  LynxSign parent = LYNX_INVALID_SIGN;
 +  LynxSign child = LYNX_INVALID_SIGN;
@@ -3320,7 +3630,7 @@ index 000000000..2933e76fe
 +  EXPECT_EQ(api->remove_event_listener(session.renderer, l_child),
 +            LYNX_STATUS_INVALID_HANDLE);
 +
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
 +}
 +
@@ -3348,10 +3658,9 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  // 1. Live cross-thread post runs with session_userdata + renderer on owner thread.
 +  PostedCounter live_counter;
@@ -3364,9 +3673,7 @@ index 000000000..2933e76fe
 +  worker.join();
 +  ASSERT_EQ(post_status, LYNX_STATUS_OK);
 +
-+  harness.loop_.GetTaskRunner()->PostTask(
-+      [&]() { harness.loop_.Terminate(); });
-+  harness.loop_.Run();
++  harness.loop_.RunExpiredTasksNow();
 +  EXPECT_EQ(live_counter.ok_calls.load(), 1);
 +  EXPECT_EQ(live_counter.cancel_calls.load(), 0);
 +  EXPECT_EQ(live_counter.seen_session_userdata, &state);
@@ -3376,11 +3683,9 @@ index 000000000..2933e76fe
 +  PostedCounter cancel_counter;
 +  ASSERT_EQ(api->post(session.renderer, &OnPostedTask, &cancel_counter),
 +            LYNX_STATUS_OK);
-+  ASSERT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  ASSERT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
 +
-+  harness.loop_.GetTaskRunner()->PostTask(
-+      [&]() { harness.loop_.Terminate(); });
-+  harness.loop_.Run();
++  harness.loop_.RunExpiredTasksNow();
 +  EXPECT_EQ(cancel_counter.ok_calls.load(), 0);
 +  EXPECT_EQ(cancel_counter.cancel_calls.load(), 1);
 +
@@ -3394,11 +3699,10 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
 +  ASSERT_NE(host, 0u);
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  EXPECT_TRUE(DestroyNativeRendererHost(host, harness.tasm_.get()));
 +  EXPECT_EQ(api->flush(session.renderer), LYNX_STATUS_INVALID_SESSION);
@@ -3410,10 +3714,9 @@ index 000000000..2933e76fe
 +  const auto* api =
 +      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
 +  CallbackState state{api};
-+  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
 +  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
-+  LynxSession session{};
-+  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  TestSession session{};
++  ASSERT_EQ(CreateSyncSession(api, host, &state, &session), LYNX_STATUS_OK);
 +
 +  const auto* query = static_cast<const LynxElementQueryExtV1*>(
 +      api->get_extension(session.renderer, Str(LYNX_EXT_ELEMENT_QUERY_NAME),
@@ -3579,7 +3882,60 @@ index 000000000..2933e76fe
 +  EXPECT_EQ(query->get_position_info(session.renderer, btn, &pos),
 +            LYNX_STATUS_INVALID_HANDLE);
 +
-+  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->destroy_renderer(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(state.unmount_calls, 1);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest,
++     CrossThreadCreatePostAndDestroyRunsAllCallbacksOnTasmThread) {
++  NativeRendererHarness harness;
++  const std::thread::id tasm_tid = std::this_thread::get_id();
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  ASSERT_NE(host, 0u);
++
++  CallbackState state{api};
++  LynxRendererConfig cfg = MakeConfig(&state);
++  LynxRenderer renderer = 0;
++  PostedCounter post_counter;
++
++  // Call create_renderer AND post from a non-TASM thread (Model 2).
++  std::thread ui_thread([&]() {
++    ASSERT_EQ(api->create_renderer(host, &cfg, &renderer), LYNX_STATUS_OK);
++    ASSERT_NE(renderer, 0u);
++    // post() immediately after create_renderer must be queued FIFO after on_mount.
++    ASSERT_EQ(api->post(renderer, &OnPostedTask, &post_counter), LYNX_STATUS_OK);
++  });
++  ui_thread.join();
++
++  // Neither on_mount nor post has run yet on the TASM thread.
++  EXPECT_EQ(state.mount_calls, 0);
++  EXPECT_EQ(post_counter.ok_calls.load(), 0);
++
++  // Drain TASM message loop: on_mount runs first, then posted task runs with app_state.
++  harness.loop_.RunExpiredTasksNow();
++
++  EXPECT_EQ(state.mount_calls, 1);
++  EXPECT_EQ(state.mount_tid, tasm_tid);
++  EXPECT_GE(state.root, 0);
++  EXPECT_EQ(post_counter.ok_calls.load(), 1);
++  EXPECT_EQ(post_counter.cancel_calls.load(), 0);
++  EXPECT_EQ(post_counter.seen_session_userdata, &state);
++  EXPECT_EQ(post_counter.seen_renderer, renderer);
++
++  // Call destroy_renderer from another non-TASM thread -> on_unmount runs on TASM thread.
++  std::thread destroyer([&]() {
++    ASSERT_EQ(api->destroy_renderer(renderer), LYNX_STATUS_OK);
++  });
++  destroyer.join();
++
++  EXPECT_EQ(state.unmount_calls, 0);
++  harness.loop_.RunExpiredTasksNow();
++
++  EXPECT_EQ(state.unmount_calls, 1);
++  EXPECT_EQ(state.unmount_tid, tasm_tid);
 +  EXPECT_TRUE(UnregisterNativeRendererHost(host));
 +}
 +

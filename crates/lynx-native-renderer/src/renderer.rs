@@ -1,10 +1,9 @@
 use std::ffi::c_void;
-use std::fmt;
 use std::marker::PhantomData;
 use std::mem;
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr::{self, NonNull};
+use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +21,8 @@ use crate::types::{
 #[derive(Clone, Copy)]
 struct ValidatedApi {
     capabilities: Capabilities,
-    acquire: sys::LynxAcquireFn,
-    release: sys::LynxReleaseFn,
+    create_renderer: sys::LynxCreateRendererFn,
+    destroy_renderer: sys::LynxDestroyRendererFn,
     get_extension: sys::LynxGetExtensionFn,
     create_element: sys::LynxCreateElementFn,
     create_raw_text: sys::LynxCreateRawTextFn,
@@ -110,8 +109,10 @@ impl RendererApi {
 
         let vtable = ValidatedApi {
             capabilities: Capabilities::from_bits(raw.capabilities),
-            acquire: raw.acquire.ok_or_else(|| req("acquire"))?,
-            release: raw.release.ok_or_else(|| req("release"))?,
+            create_renderer: raw.create_renderer.ok_or_else(|| req("create_renderer"))?,
+            destroy_renderer: raw
+                .destroy_renderer
+                .ok_or_else(|| req("destroy_renderer"))?,
             get_extension: raw.get_extension.ok_or_else(|| req("get_extension"))?,
             create_element: raw.create_element.ok_or_else(|| req("create_element"))?,
             create_raw_text: raw.create_raw_text.ok_or_else(|| req("create_raw_text"))?,
@@ -157,107 +158,110 @@ impl RendererApi {
         unsafe { E::from_raw(ptr) }
     }
 
-    /// Acquires an exclusive renderer session bound to the current (owner) thread.
-    pub fn acquire<H: Handler>(&self, host: HostId, handler: H) -> Result<Renderer<H>, Error> {
-        let placeholder_root = SignId::new(0).expect("non-negative constant");
-        let alive = Arc::new(AtomicBool::new(false));
-        let boxed = Box::new(SessionInner {
-            in_callback: AtomicBool::new(false),
-            poisoned: AtomicBool::new(false),
-            owner: thread::current().id(),
-            core: SessionCore {
-                vtable: self.vtable,
-                renderer: 0,
-                root: placeholder_root,
-                alive: Arc::clone(&alive),
-            },
-            handler,
+    /// Creates a renderer session on `host` from **any thread** (UI thread, TASM thread, etc.).
+    ///
+    /// Dispatches `init` onto the host's TASM thread (FIFO before any subsequent `post()`).
+    /// `init` must be `Send + 'static`, while the constructed handler `H` may be `!Send + !Sync`:
+    /// `H` is created, mutated (`on_event` / `post`), and dropped strictly on the TASM thread.
+    pub fn create_renderer<H, F>(&self, host: HostId, init: F) -> Result<Renderer<H>, Error>
+    where
+        H: Handler,
+        F: FnOnce(&mut Context, Dispatcher<H>) -> Result<H, Error> + Send + 'static,
+    {
+        let alive = Arc::new(AtomicBool::new(true));
+        let sync_mount_error: Arc<std::sync::Mutex<Option<Error>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let mount_box = Box::new(MountBox {
+            vtable: self.vtable,
+            alive: Arc::clone(&alive),
+            sync_mount_error: Arc::clone(&sync_mount_error),
+            init,
+            _handler: PhantomData,
         });
-        let raw_inner = Box::into_raw(boxed);
+        let raw_init = Box::into_raw(mount_box).cast::<c_void>();
 
-        let config = sys::LynxSessionConfig {
-            struct_size: mem::size_of::<sys::LynxSessionConfig>() as u32,
+        let config = sys::LynxRendererConfig {
+            struct_size: mem::size_of::<sys::LynxRendererConfig>() as u32,
             flags: 0,
-            userdata: raw_inner.cast::<c_void>(),
+            init_userdata: raw_init,
+            on_mount: Some(on_mount_trampoline::<H, F>),
             on_event: Some(on_event_trampoline::<H>),
+            on_unmount: Some(on_unmount_trampoline::<H>),
         };
-        let mut session = sys::LynxSession::default();
+        let mut renderer: sys::LynxRenderer = 0;
 
-        // SAFETY: `raw_inner` is heap-pinned and valid; `config` and `session` are valid for the call.
+        // SAFETY: `raw_init` obeys the exactly-once ownership contract; `config` and `renderer`
+        // are valid for the duration of the call.
         let status = unsafe {
-            (self.vtable.acquire)(
+            (self.vtable.create_renderer)(
                 host.get(),
                 ptr::addr_of!(config),
-                ptr::addr_of_mut!(session),
+                ptr::addr_of_mut!(renderer),
             )
         };
         if status != sys::LYNX_STATUS_OK {
-            // SAFETY: Acquisition failed, host did not retain `raw_inner`.
-            unsafe { drop(Box::from_raw(raw_inner)) };
-            return Err(Error::from_status(status, "acquire"));
+            // SAFETY: Non-OK return guarantees `on_mount_trampoline` will NOT be invoked.
+            unsafe { drop(Box::from_raw(raw_init.cast::<MountBox<H, F>>())) };
+            return Err(Error::from_status(status, "create_renderer"));
         }
-
-        let Some(root) = SignId::new(session.root) else {
-            // SAFETY: Host returned a nonzero renderer with invalid root; clean up renderer then box.
-            if session.renderer != 0 {
-                let _ = unsafe { (self.vtable.release)(session.renderer) };
-            }
-            unsafe { drop(Box::from_raw(raw_inner)) };
+        if let Some(err) = sync_mount_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            return Err(err);
+        }
+        if renderer == 0 {
+            alive.store(false, Ordering::Release);
             return Err(Error::new(
                 Status::HostError,
-                "native acquire returned an invalid root sign",
-            ));
-        };
-        if session.renderer == 0 {
-            // SAFETY: Host returned invalid zero renderer handle; free our allocation.
-            unsafe { drop(Box::from_raw(raw_inner)) };
-            return Err(Error::new(
-                Status::HostError,
-                "native acquire returned a zero renderer handle",
+                "native create_renderer returned a zero renderer handle",
             ));
         }
-
-        // SAFETY: No callbacks can run synchronously during acquire; fill session fields before marking live.
-        unsafe {
-            let core_ptr = ptr::addr_of_mut!((*raw_inner).core);
-            (*core_ptr).renderer = session.renderer;
-            (*core_ptr).root = root;
-        }
-        alive.store(true, Ordering::Release);
 
         Ok(Renderer {
-            inner: Some(NonNull::new(raw_inner).expect("Box::into_raw is non-null")),
-            _not_send_sync: PhantomData,
+            vtable: self.vtable,
+            renderer,
+            alive,
+            destroyed: false,
+            _handler: PhantomData,
         })
     }
 }
 
-/// Receives host events (`Event::Dom` and `Event::InvokeResult`) on the owner thread.
+/// Receives host events (`Event::Dom` and `Event::InvokeResult`) strictly on the TASM thread.
 pub trait Handler: 'static {
-    fn on_event(&mut self, ctx: &mut Context<'_>, event: Event<'_>) -> Result<(), Error>;
+    fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error>;
 }
 
 impl<F> Handler for F
 where
-    F: FnMut(&mut Context<'_>, Event<'_>) -> Result<(), Error> + 'static,
+    F: FnMut(&mut Context, Event<'_>) -> Result<(), Error> + 'static,
 {
-    fn on_event(&mut self, ctx: &mut Context<'_>, event: Event<'_>) -> Result<(), Error> {
+    fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
         self(ctx, event)
     }
 }
 
-struct SessionCore {
+struct MountBox<H, F>
+where
+    H: Handler,
+    F: FnOnce(&mut Context, Dispatcher<H>) -> Result<H, Error> + Send + 'static,
+{
     vtable: ValidatedApi,
-    renderer: sys::LynxRenderer,
-    root: SignId,
     alive: Arc<AtomicBool>,
+    sync_mount_error: Arc<std::sync::Mutex<Option<Error>>>,
+    init: F,
+    _handler: PhantomData<fn() -> H>,
 }
 
-struct SessionInner<H: Handler> {
+/// TASM-thread-exclusive state created in `on_mount_trampoline` and dropped in
+/// `on_unmount_trampoline` strictly on the TASM thread.
+struct AppState<H: Handler> {
     in_callback: AtomicBool,
     poisoned: AtomicBool,
     owner: ThreadId,
-    core: SessionCore,
+    ctx: Context,
     handler: H,
 }
 
@@ -269,10 +273,10 @@ impl Drop for ReentryGuard<'_> {
     }
 }
 
-/// Thread-safe handle cloned from [`Renderer<H>`] to post closures onto the owner thread.
+/// Non-owning, cloneable, thread-safe handle for posting closures onto the TASM thread.
 ///
-/// `Dispatcher<H>` is `Send + Sync` even when `H` is `!Send + !Sync`, because posted closures
-/// are executed exclusively on the renderer's owner thread.
+/// `Dispatcher<H>` is `Clone + Send + Sync` even when `H` is `!Send + !Sync`, because posted
+/// closures execute exclusively on the host's TASM thread.
 pub struct Dispatcher<H: Handler> {
     post: sys::LynxPostFn,
     renderer: sys::LynxRenderer,
@@ -291,69 +295,150 @@ impl<H: Handler> Clone for Dispatcher<H> {
     }
 }
 
-// SAFETY: `post` is the single thread-safe C ABI function, `renderer` is an opaque handle,
-// `alive` is an Arc<AtomicBool>, and `H` is only ever touched on the owner thread.
+// SAFETY: `post` is thread-safe, `renderer` is an opaque handle, `alive` is `Arc<AtomicBool>`,
+// and `H` is only ever touched on the host's TASM thread.
 unsafe impl<H: Handler> Send for Dispatcher<H> {}
 unsafe impl<H: Handler> Sync for Dispatcher<H> {}
 
 impl<H: Handler> Dispatcher<H> {
-    /// Schedules `task` to run on the renderer's owner thread with direct mutable access to
-    /// `(&mut Context<'_>, &mut H)`.
+    /// Schedules `task` to run on the host's TASM thread (FIFO after `init`) with direct mutable
+    /// access to `(&mut Context, &mut H)`.
     ///
-    /// If the renderer is released before `task` runs, `task` is cleanly dropped without running.
+    /// If the renderer is destroyed (or `init` failed) before `task` runs, `task` is cleanly
+    /// dropped without running.
     pub fn post<F>(&self, task: F) -> Result<(), Error>
     where
-        F: FnOnce(&mut Context<'_>, &mut H) -> Result<(), Error> + Send + 'static,
+        F: FnOnce(&mut Context, &mut H) -> Result<(), Error> + Send + 'static,
     {
-        if !self.alive.load(Ordering::Acquire) {
-            return Err(Error::new(
-                Status::InvalidSession,
-                "renderer session is already released",
-            ));
-        }
-
-        let raw_task = Box::into_raw(Box::new(task)).cast::<c_void>();
-        // SAFETY: `post` is thread-safe and obeys the exactly-once ownership contract.
-        let status = unsafe { (self.post)(self.renderer, Some(task_trampoline::<H, F>), raw_task) };
-        if status != sys::LYNX_STATUS_OK {
-            // SAFETY: Non-OK return guarantees `task_trampoline` will NOT be invoked.
-            unsafe { drop(Box::from_raw(raw_task.cast::<F>())) };
-            return Err(Error::from_status(status, "post"));
-        }
-        Ok(())
+        post_raw::<H, F>(self.post, self.renderer, &self.alive, task)
     }
 }
 
-/// Owner-thread rendering context (`!Send`, `!Sync`).
+fn post_raw<H, F>(
+    post_fn: sys::LynxPostFn,
+    renderer: sys::LynxRenderer,
+    alive: &AtomicBool,
+    task: F,
+) -> Result<(), Error>
+where
+    H: Handler,
+    F: FnOnce(&mut Context, &mut H) -> Result<(), Error> + Send + 'static,
+{
+    if !alive.load(Ordering::Acquire) {
+        return Err(Error::new(
+            Status::InvalidSession,
+            "renderer session is already destroyed",
+        ));
+    }
+
+    let raw_task = Box::into_raw(Box::new(task)).cast::<c_void>();
+    // SAFETY: `post` is thread-safe and obeys the exactly-once ownership contract.
+    let status = unsafe { post_fn(renderer, Some(task_trampoline::<H, F>), raw_task) };
+    if status != sys::LYNX_STATUS_OK {
+        // SAFETY: Non-OK return guarantees `task_trampoline` will NOT be invoked.
+        unsafe { drop(Box::from_raw(raw_task.cast::<F>())) };
+        return Err(Error::from_status(status, "post"));
+    }
+    Ok(())
+}
+
+/// Exclusive owning handle to a live renderer session (`Send + Sync`, non-`Clone`).
 ///
+/// May be held, used to `post()`, and dropped on **any thread** (e.g. an Android/iOS UI thread),
+/// while `H` (which may be `!Send + !Sync`) lives and is dropped strictly on the host's TASM thread.
+pub struct Renderer<H: Handler> {
+    vtable: ValidatedApi,
+    renderer: sys::LynxRenderer,
+    alive: Arc<AtomicBool>,
+    destroyed: bool,
+    _handler: PhantomData<fn(&mut H)>,
+}
+
+// SAFETY: `Renderer<H>` only exposes thread-safe control calls (`post`, `destroy_renderer`,
+// `dispatcher`); `H` itself never leaves the host's TASM thread.
+unsafe impl<H: Handler> Send for Renderer<H> {}
+unsafe impl<H: Handler> Sync for Renderer<H> {}
+
+impl<H: Handler> Renderer<H> {
+    pub const fn capabilities(&self) -> Capabilities {
+        self.vtable.capabilities
+    }
+
+    /// Returns a `Clone + Send + Sync` non-owning [`Dispatcher<H>`] for posting from background
+    /// threads or storing inside `H`.
+    pub fn dispatcher(&self) -> Dispatcher<H> {
+        Dispatcher {
+            post: self.vtable.post,
+            renderer: self.renderer,
+            alive: Arc::clone(&self.alive),
+            _handler: PhantomData,
+        }
+    }
+
+    /// Schedules `task` to run on the host's TASM thread with `(&mut Context, &mut H)`.
+    pub fn post<F>(&self, task: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut Context, &mut H) -> Result<(), Error> + Send + 'static,
+    {
+        post_raw::<H, F>(self.vtable.post, self.renderer, &self.alive, task)
+    }
+
+    /// Consumes the renderer and destroys the native session (cancelling pending tasks and
+    /// dropping `H` on the host's TASM thread).
+    pub fn destroy(mut self) -> Result<(), Error> {
+        self.destroy_inner()
+    }
+
+    fn destroy_inner(&mut self) -> Result<(), Error> {
+        if self.destroyed {
+            return Ok(());
+        }
+        self.destroyed = true;
+        self.alive.store(false, Ordering::Release);
+        // SAFETY: `destroy_renderer` is thread-safe and triggers `on_unmount` on the TASM thread.
+        let status = unsafe { (self.vtable.destroy_renderer)(self.renderer) };
+        check_status(status, "destroy_renderer")
+    }
+}
+
+impl<H: Handler> Drop for Renderer<H> {
+    fn drop(&mut self) {
+        if !self.destroyed {
+            let _ = self.destroy_inner();
+        }
+    }
+}
+
+/// TASM-thread-only rendering context (`!Send`, `!Sync`).
+///
+/// Only borrowed as `&mut Context` inside `init`, `Handler::on_event`, and `post` callbacks.
 /// Wraps the validated C function table directly with zero shadow DOM and zero allocations.
-pub struct Context<'a> {
-    core: &'a mut SessionCore,
+pub struct Context {
+    vtable: ValidatedApi,
+    renderer: sys::LynxRenderer,
+    root: SignId,
+    alive: Arc<AtomicBool>,
     _not_send_sync: PhantomData<Rc<()>>,
 }
 
-impl Context<'_> {
+impl Context {
     pub const fn root(&self) -> SignId {
-        self.core.root
+        self.root
     }
 
     pub const fn capabilities(&self) -> Capabilities {
-        self.core.vtable.capabilities
+        self.vtable.capabilities
     }
 
     /// Raw session renderer handle for invoking validated [`Extension`] C tables.
     pub const fn raw_renderer(&self) -> sys::LynxRenderer {
-        self.core.renderer
+        self.renderer
     }
 
     /// Queries an optional named, versioned extension scoped to this renderer session.
     pub fn extension<E: Extension>(&self) -> Option<E> {
         let ptr = unsafe {
-            (self.core.vtable.get_extension)(
-                self.core.renderer,
-                str_to_raw(E::NAME),
-                E::MIN_VERSION,
-            )
+            (self.vtable.get_extension)(self.renderer, str_to_raw(E::NAME), E::MIN_VERSION)
         };
         if ptr.is_null() {
             return None;
@@ -372,11 +457,7 @@ impl Context<'_> {
     pub fn create_element(&mut self, tag: &str) -> Result<SignId, Error> {
         let mut raw = sys::LYNX_INVALID_SIGN;
         let status = unsafe {
-            (self.core.vtable.create_element)(
-                self.core.renderer,
-                str_to_raw(tag),
-                ptr::addr_of_mut!(raw),
-            )
+            (self.vtable.create_element)(self.renderer, str_to_raw(tag), ptr::addr_of_mut!(raw))
         };
         check_status(status, "create_element")?;
         SignId::new(raw).ok_or_else(|| {
@@ -390,11 +471,7 @@ impl Context<'_> {
     pub fn create_raw_text(&mut self, text: &str) -> Result<SignId, Error> {
         let mut raw = sys::LYNX_INVALID_SIGN;
         let status = unsafe {
-            (self.core.vtable.create_raw_text)(
-                self.core.renderer,
-                str_to_raw(text),
-                ptr::addr_of_mut!(raw),
-            )
+            (self.vtable.create_raw_text)(self.renderer, str_to_raw(text), ptr::addr_of_mut!(raw))
         };
         check_status(status, "create_raw_text")?;
         SignId::new(raw).ok_or_else(|| {
@@ -406,23 +483,20 @@ impl Context<'_> {
     }
 
     pub fn set_raw_text(&mut self, sign: SignId, text: &str) -> Result<(), Error> {
-        let status = unsafe {
-            (self.core.vtable.set_raw_text)(self.core.renderer, sign.get(), str_to_raw(text))
-        };
+        let status =
+            unsafe { (self.vtable.set_raw_text)(self.renderer, sign.get(), str_to_raw(text)) };
         check_status(status, "set_raw_text")
     }
 
     pub fn append_child(&mut self, parent: SignId, child: SignId) -> Result<(), Error> {
-        let status = unsafe {
-            (self.core.vtable.append_child)(self.core.renderer, parent.get(), child.get())
-        };
+        let status =
+            unsafe { (self.vtable.append_child)(self.renderer, parent.get(), child.get()) };
         check_status(status, "append_child")
     }
 
     pub fn insert_before(&mut self, anchor: SignId, child: SignId) -> Result<(), Error> {
-        let status = unsafe {
-            (self.core.vtable.insert_before)(self.core.renderer, anchor.get(), child.get())
-        };
+        let status =
+            unsafe { (self.vtable.insert_before)(self.renderer, anchor.get(), child.get()) };
         check_status(status, "insert_before")
     }
 
@@ -442,12 +516,12 @@ impl Context<'_> {
     }
 
     pub fn remove_node(&mut self, sign: SignId) -> Result<(), Error> {
-        let status = unsafe { (self.core.vtable.remove_node)(self.core.renderer, sign.get()) };
+        let status = unsafe { (self.vtable.remove_node)(self.renderer, sign.get()) };
         check_status(status, "remove_node")
     }
 
     pub fn destroy_node(&mut self, sign: SignId) -> Result<(), Error> {
-        let status = unsafe { (self.core.vtable.destroy_node)(self.core.renderer, sign.get()) };
+        let status = unsafe { (self.vtable.destroy_node)(self.renderer, sign.get()) };
         check_status(status, "destroy_node")
     }
 
@@ -458,8 +532,8 @@ impl Context<'_> {
     ) -> Result<Option<SignId>, Error> {
         let mut raw = sys::LYNX_INVALID_SIGN;
         let status = unsafe {
-            (self.core.vtable.get_related_node)(
-                self.core.renderer,
+            (self.vtable.get_related_node)(
+                self.renderer,
                 sign.get(),
                 relation.to_raw(),
                 ptr::addr_of_mut!(raw),
@@ -511,8 +585,8 @@ impl Context<'_> {
     ) -> Result<(), Error> {
         let raw_val = value.into().to_raw();
         let status = unsafe {
-            (self.core.vtable.set_attribute)(
-                self.core.renderer,
+            (self.vtable.set_attribute)(
+                self.renderer,
                 sign.get(),
                 str_to_raw(name),
                 ptr::addr_of!(raw_val),
@@ -523,12 +597,7 @@ impl Context<'_> {
 
     pub fn remove_attr(&mut self, sign: SignId, name: &str) -> Result<(), Error> {
         let status = unsafe {
-            (self.core.vtable.set_attribute)(
-                self.core.renderer,
-                sign.get(),
-                str_to_raw(name),
-                ptr::null(),
-            )
+            (self.vtable.set_attribute)(self.renderer, sign.get(), str_to_raw(name), ptr::null())
         };
         check_status(status, "set_attribute")
     }
@@ -541,8 +610,8 @@ impl Context<'_> {
     ) -> Result<(), Error> {
         let raw_val = value.into().to_raw();
         let status = unsafe {
-            (self.core.vtable.set_style)(
-                self.core.renderer,
+            (self.vtable.set_style)(
+                self.renderer,
                 sign.get(),
                 str_to_raw(property),
                 ptr::addr_of!(raw_val),
@@ -553,12 +622,7 @@ impl Context<'_> {
 
     pub fn reset_style(&mut self, sign: SignId, property: &str) -> Result<(), Error> {
         let status = unsafe {
-            (self.core.vtable.set_style)(
-                self.core.renderer,
-                sign.get(),
-                str_to_raw(property),
-                ptr::null(),
-            )
+            (self.vtable.set_style)(self.renderer, sign.get(), str_to_raw(property), ptr::null())
         };
         check_status(status, "set_style")
     }
@@ -572,8 +636,8 @@ impl Context<'_> {
     ) -> Result<StyleSheetId, Error> {
         let mut raw = 0;
         let status = unsafe {
-            (self.core.vtable.add_style_sheet)(
-                self.core.renderer,
+            (self.vtable.add_style_sheet)(
+                self.renderer,
                 str_to_raw(content_type),
                 bytes_to_raw(data),
                 ptr::addr_of_mut!(raw),
@@ -589,8 +653,7 @@ impl Context<'_> {
     }
 
     pub fn remove_style_sheet(&mut self, sheet: StyleSheetId) -> Result<(), Error> {
-        let status =
-            unsafe { (self.core.vtable.remove_style_sheet)(self.core.renderer, sheet.get()) };
+        let status = unsafe { (self.vtable.remove_style_sheet)(self.renderer, sheet.get()) };
         check_status(status, "remove_style_sheet")
     }
 
@@ -605,8 +668,8 @@ impl Context<'_> {
     ) -> Result<ListenerId, Error> {
         let mut raw = 0;
         let status = unsafe {
-            (self.core.vtable.add_event_listener)(
-                self.core.renderer,
+            (self.vtable.add_event_listener)(
+                self.renderer,
                 sign.get(),
                 str_to_raw(name),
                 flags.bits(),
@@ -624,8 +687,7 @@ impl Context<'_> {
     }
 
     pub fn remove_event_listener(&mut self, listener: ListenerId) -> Result<(), Error> {
-        let status =
-            unsafe { (self.core.vtable.remove_event_listener)(self.core.renderer, listener.get()) };
+        let status = unsafe { (self.vtable.remove_event_listener)(self.renderer, listener.get()) };
         check_status(status, "remove_event_listener")
     }
 
@@ -646,8 +708,8 @@ impl Context<'_> {
             ptr::addr_of!(raw_val)
         };
         let status = unsafe {
-            (self.core.vtable.invoke)(
-                self.core.renderer,
+            (self.vtable.invoke)(
+                self.renderer,
                 sign.get(),
                 str_to_raw(method),
                 params_ptr,
@@ -658,158 +720,8 @@ impl Context<'_> {
     }
 
     pub fn flush(&mut self) -> Result<(), Error> {
-        let status = unsafe { (self.core.vtable.flush)(self.core.renderer) };
+        let status = unsafe { (self.vtable.flush)(self.renderer) };
         check_status(status, "flush")
-    }
-}
-
-/// Error returned by [`Renderer::release`], preserving the owned handler `H` while implementing
-/// `Debug`/`Display`/`Error` even when `H` is not `Debug` (e.g. closures).
-pub struct ReleaseError<H> {
-    pub error: Error,
-    pub handler: H,
-}
-
-impl<H> fmt::Debug for ReleaseError<H> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReleaseError")
-            .field("error", &self.error)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<H> fmt::Display for ReleaseError<H> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.error.fmt(f)
-    }
-}
-
-impl<H> std::error::Error for ReleaseError<H> {}
-
-impl<H> From<ReleaseError<H>> for Error {
-    fn from(value: ReleaseError<H>) -> Self {
-        value.error
-    }
-}
-
-/// Owning renderer session (`!Send`, `!Sync`).
-///
-/// Heap-pins its internal state so moving `Renderer<H>` never invalidates the C `userdata` pointer.
-/// Dropping `Renderer<H>` marks [`Dispatcher<H>`] inactive, calls `release()`, and then drops `H`.
-pub struct Renderer<H: Handler> {
-    inner: Option<NonNull<SessionInner<H>>>,
-    _not_send_sync: PhantomData<Rc<()>>,
-}
-
-impl<H: Handler> Renderer<H> {
-    fn inner_ptr(&self) -> *mut SessionInner<H> {
-        self.inner
-            .expect("Renderer inner is live until release/drop")
-            .as_ptr()
-    }
-
-    pub fn root(&self) -> SignId {
-        let ptr = self.inner_ptr();
-        // SAFETY: `root` is immutable after acquire and we are on the owner thread (`!Send`).
-        unsafe { (*ptr::addr_of!((*ptr).core)).root }
-    }
-
-    pub fn capabilities(&self) -> Capabilities {
-        let ptr = self.inner_ptr();
-        // SAFETY: `vtable` is immutable after acquire.
-        unsafe { (*ptr::addr_of!((*ptr).core)).vtable.capabilities }
-    }
-
-    /// Returns a `Clone + Send + Sync` [`Dispatcher<H>`] for posting tasks from background threads.
-    pub fn dispatcher(&self) -> Dispatcher<H> {
-        let ptr = self.inner_ptr();
-        // SAFETY: `core.vtable.post`, `core.renderer`, and `core.alive` are immutable/atomic.
-        unsafe {
-            let core = &*ptr::addr_of!((*ptr).core);
-            Dispatcher {
-                post: core.vtable.post,
-                renderer: core.renderer,
-                alive: Arc::clone(&core.alive),
-                _handler: PhantomData,
-            }
-        }
-    }
-
-    /// Runs `f` synchronously on the owner thread with disjoint access to `(&mut Context<'_>, &mut H)`.
-    pub fn with<R>(&mut self, f: impl FnOnce(&mut Context<'_>, &mut H) -> R) -> Result<R, Error> {
-        let ptr = self.inner_ptr();
-        // SAFETY: `owner`, `in_callback`, and `poisoned` are accessed via raw projections before any `&mut`.
-        unsafe {
-            if *ptr::addr_of!((*ptr).owner) != thread::current().id() {
-                return Err(Error::new(
-                    Status::WrongThread,
-                    "renderer called off owner thread",
-                ));
-            }
-            let in_callback = &*ptr::addr_of!((*ptr).in_callback);
-            if in_callback
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return Err(Error::new(
-                    Status::Reentrant,
-                    "renderer is already executing a callback",
-                ));
-            }
-            let _guard = ReentryGuard(in_callback);
-            if (*ptr::addr_of!((*ptr).poisoned)).load(Ordering::Acquire) {
-                return Err(Error::new(
-                    Status::HostError,
-                    "renderer session is poisoned after a prior panic",
-                ));
-            }
-            let core = &mut *ptr::addr_of_mut!((*ptr).core);
-            let handler = &mut *ptr::addr_of_mut!((*ptr).handler);
-            let mut ctx = Context {
-                core,
-                _not_send_sync: PhantomData,
-            };
-            Ok(f(&mut ctx, handler))
-        }
-    }
-
-    /// Consumes the renderer, releases the native session, and returns the owned handler `H`.
-    pub fn release(mut self) -> Result<H, ReleaseError<H>> {
-        let (result, handler) = self.release_inner();
-        match result {
-            Ok(()) => Ok(handler),
-            Err(error) => Err(ReleaseError { error, handler }),
-        }
-    }
-
-    fn release_inner(&mut self) -> (Result<(), Error>, H) {
-        let ptr = self
-            .inner
-            .take()
-            .expect("Renderer inner is taken at most once")
-            .as_ptr();
-
-        let (release_fn, renderer) = unsafe {
-            let core = &*ptr::addr_of!((*ptr).core);
-            core.alive.store(false, Ordering::Release);
-            (core.vtable.release, core.renderer)
-        };
-
-        // SAFETY: Marking `alive = false` and calling `release` ensures no callbacks touch `ptr` afterwards.
-        let status = unsafe { release_fn(renderer) };
-        let result = check_status(status, "release");
-
-        // SAFETY: `release` has returned; no host callbacks can access `ptr` again.
-        let boxed = unsafe { Box::from_raw(ptr) };
-        (result, boxed.handler)
-    }
-}
-
-impl<H: Handler> Drop for Renderer<H> {
-    fn drop(&mut self) {
-        if self.inner.is_some() {
-            let _ = self.release_inner();
-        }
     }
 }
 
@@ -936,17 +848,97 @@ unsafe fn decode_event<'a>(raw: *const sys::LynxEvent) -> Result<Event<'a>, Erro
     }
 }
 
+unsafe extern "C" fn on_mount_trampoline<H, F>(
+    init_userdata: *mut c_void,
+    renderer: sys::LynxRenderer,
+    root: sys::LynxSign,
+    status: sys::LynxStatus,
+    out_app_state: *mut *mut c_void,
+) -> sys::LynxStatus
+where
+    H: Handler,
+    F: FnOnce(&mut Context, Dispatcher<H>) -> Result<H, Error> + Send + 'static,
+{
+    if init_userdata.is_null() {
+        return sys::LYNX_STATUS_INVALID_ARGUMENT;
+    }
+    // Always reclaim `MountBox` first so cancellation / failure never leaks `init`.
+    // SAFETY: `init_userdata` came from `Box::into_raw(Box::new(MountBox))` in `create_renderer`.
+    let MountBox {
+        vtable,
+        alive,
+        sync_mount_error,
+        init,
+        ..
+    } = unsafe { *Box::from_raw(init_userdata.cast::<MountBox<H, F>>()) };
+
+    if status != sys::LYNX_STATUS_OK || renderer == 0 || out_app_state.is_null() {
+        alive.store(false, Ordering::Release);
+        return if status == sys::LYNX_STATUS_OK {
+            sys::LYNX_STATUS_INVALID_ARGUMENT
+        } else {
+            status
+        };
+    }
+
+    let Some(root_sign) = SignId::new(root) else {
+        alive.store(false, Ordering::Release);
+        return sys::LYNX_STATUS_HOST_ERROR;
+    };
+
+    let mut ctx = Context {
+        vtable,
+        renderer,
+        root: root_sign,
+        alive: Arc::clone(&alive),
+        _not_send_sync: PhantomData,
+    };
+    let dispatcher = Dispatcher {
+        post: vtable.post,
+        renderer,
+        alive: Arc::clone(&alive),
+        _handler: PhantomData,
+    };
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| init(&mut ctx, dispatcher)));
+    match outcome {
+        Ok(Ok(handler)) => {
+            let state = Box::new(AppState {
+                in_callback: AtomicBool::new(false),
+                poisoned: AtomicBool::new(false),
+                owner: thread::current().id(),
+                ctx,
+                handler,
+            });
+            unsafe { *out_app_state = Box::into_raw(state).cast::<c_void>() };
+            sys::LYNX_STATUS_OK
+        }
+        Ok(Err(err)) => {
+            let code = err.status.to_raw();
+            alive.store(false, Ordering::Release);
+            *sync_mount_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(err);
+            code
+        }
+        Err(_) => {
+            alive.store(false, Ordering::Release);
+            *sync_mount_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(Error::new(Status::Panic, "panic inside on_mount"));
+            sys::LYNX_STATUS_PANIC
+        }
+    }
+}
+
 unsafe extern "C" fn on_event_trampoline<H: Handler>(
-    userdata: *mut c_void,
+    app_state: *mut c_void,
     renderer: sys::LynxRenderer,
     raw_event: *const sys::LynxEvent,
 ) -> sys::LynxStatus {
-    if userdata.is_null() || renderer == 0 {
+    if app_state.is_null() || renderer == 0 {
         return sys::LYNX_STATUS_INVALID_SESSION;
     }
-    let ptr = userdata.cast::<SessionInner<H>>();
+    let ptr = app_state.cast::<AppState<H>>();
 
-    // SAFETY: `userdata` points to a live heap-pinned `SessionInner<H>` until `release()` returns.
+    // SAFETY: `app_state` points to a live `AppState<H>` on the TASM thread until `on_unmount`.
     unsafe {
         if *ptr::addr_of!((*ptr).owner) != thread::current().id() {
             return sys::LYNX_STATUS_WRONG_THREAD;
@@ -964,8 +956,8 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
             return sys::LYNX_STATUS_HOST_ERROR;
         }
 
-        let core = &mut *ptr::addr_of_mut!((*ptr).core);
-        if core.renderer != renderer {
+        let ctx = &mut *ptr::addr_of_mut!((*ptr).ctx);
+        if ctx.renderer != renderer {
             return sys::LYNX_STATUS_INVALID_SESSION;
         }
 
@@ -978,13 +970,7 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
         }
 
         let handler = &mut *ptr::addr_of_mut!((*ptr).handler);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let mut ctx = Context {
-                core,
-                _not_send_sync: PhantomData,
-            };
-            handler.on_event(&mut ctx, event)
-        }));
+        let outcome = catch_unwind(AssertUnwindSafe(|| handler.on_event(ctx, event)));
 
         match outcome {
             Ok(Ok(())) => sys::LYNX_STATUS_OK,
@@ -997,29 +983,40 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
     }
 }
 
+unsafe extern "C" fn on_unmount_trampoline<H: Handler>(app_state: *mut c_void) {
+    if app_state.is_null() {
+        return;
+    }
+    // SAFETY: Called once on the TASM thread for `app_state` returned by `on_mount_trampoline`.
+    // Dropping `Box<AppState<H>>` here ensures `!Send` `H` is dropped strictly on the TASM thread.
+    let state = unsafe { Box::from_raw(app_state.cast::<AppState<H>>()) };
+    state.ctx.alive.store(false, Ordering::Release);
+    let _ = catch_unwind(AssertUnwindSafe(move || drop(state)));
+}
+
 unsafe extern "C" fn task_trampoline<H, F>(
-    session_userdata: *mut c_void,
+    app_state: *mut c_void,
     renderer: sys::LynxRenderer,
     task_userdata: *mut c_void,
     status: sys::LynxStatus,
 ) where
     H: Handler,
-    F: FnOnce(&mut Context<'_>, &mut H) -> Result<(), Error> + Send + 'static,
+    F: FnOnce(&mut Context, &mut H) -> Result<(), Error> + Send + 'static,
 {
     if task_userdata.is_null() {
         return;
     }
     // Always reclaim `task` first so cancellation / early-exit never leaks.
-    // SAFETY: `task_userdata` came from `Box::into_raw(Box::new(task))` in `Dispatcher::post`.
+    // SAFETY: `task_userdata` came from `Box::into_raw(Box::new(task))` in `post_raw`.
     let task = unsafe { Box::from_raw(task_userdata.cast::<F>()) };
 
-    if status != sys::LYNX_STATUS_OK || session_userdata.is_null() || renderer == 0 {
+    if status != sys::LYNX_STATUS_OK || app_state.is_null() || renderer == 0 {
         drop(task);
         return;
     }
 
-    let ptr = session_userdata.cast::<SessionInner<H>>();
-    // SAFETY: Live callback on owner thread with `status == OK`.
+    let ptr = app_state.cast::<AppState<H>>();
+    // SAFETY: Live callback on TASM thread with `status == OK`.
     unsafe {
         if *ptr::addr_of!((*ptr).owner) != thread::current().id() {
             drop(task);
@@ -1040,20 +1037,14 @@ unsafe extern "C" fn task_trampoline<H, F>(
             return;
         }
 
-        let core = &mut *ptr::addr_of_mut!((*ptr).core);
-        if core.renderer != renderer {
+        let ctx = &mut *ptr::addr_of_mut!((*ptr).ctx);
+        if ctx.renderer != renderer {
             drop(task);
             return;
         }
 
         let handler = &mut *ptr::addr_of_mut!((*ptr).handler);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let mut ctx = Context {
-                core,
-                _not_send_sync: PhantomData,
-            };
-            task(&mut ctx, handler)
-        }));
+        let outcome = catch_unwind(AssertUnwindSafe(|| task(ctx, handler)));
         if outcome.is_err() {
             (*ptr::addr_of!((*ptr).poisoned)).store(true, Ordering::Release);
         }

@@ -30,30 +30,30 @@ This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual
 
 ## 2. Threading, Ownership, and Lifetime Contracts
 
-### 2.1 Owner-Thread Rule
-- Every function in `LynxRendererApi` (and every session extension function) **except `post`** MUST be called synchronously on the **owner thread** (the thread that called `acquire`). Calling off the owner thread returns `LYNX_STATUS_WRONG_THREAD`.
-- All `on_event` callbacks execute synchronously on the owner thread.
+### 2.1 Threading Model (Cross-Thread Host, TASM-Thread State)
+- **Thread-safe control functions (callable from ANY thread)**: `create_renderer`, `destroy_renderer`, `post`.
+  - Compatible with all four Lynx thread strategies (`ALL_ON_UI`, `PART_ON_LAYOUT`, `MOST_ON_TASM`, `MULTI_THREADS`).
+- **TASM-thread-only rendering functions**: all other 17 primitives and session extensions MUST be called only on the host's TASM thread (inside `on_mount`, `on_event`, or `post` callbacks). Calling off the TASM thread returns `LYNX_STATUS_WRONG_THREAD`.
+- **Guest state (`H`) thread affinity**: `on_mount`, `on_event`, live `post` callbacks, and `on_unmount` all execute exclusively on the host's TASM thread. Even when `Renderer<H>` is held and dropped on a UI thread, `H` (which may be `!Send + !Sync`) is created, mutated, and dropped strictly on the TASM thread.
 
 ### 2.2 Reentrancy & Panic Containment
-- **No Synchronous Reentrancy**: The host MUST NOT synchronously invoke `on_event` or a `post` task from inside any API call (including `flush`, `invoke`, `set_attribute`, `destroy_node`, `release`). Any resulting event or invoke completion MUST be delivered on a subsequent owner-thread turn.
+- **No Synchronous Reentrancy**: The host MUST NOT synchronously invoke `on_event` or a `post` task from inside any rendering API call (`flush`, `invoke`, `set_attribute`, `destroy_node`, etc.).
 - **Defense in Depth**: The safe Rust wrapper (`lynx-native-renderer`) maintains an internal reentrancy guard (`AtomicBool`) and wraps all `extern "C"` callbacks in `catch_unwind`. Reentrant entry returns `LYNX_STATUS_REENTRANT`; a Rust panic poisons the session and returns `LYNX_STATUS_PANIC`.
 
 ### 2.3 Element Sign Identity & Ownership
 - Every `Element` in Lynx's `ElementManager` receives a monotonically increasing `int32_t` sign (`Element::impl_id()`), automatically registered in `ElementManager::node_manager()` on construction and erased on destruction. Because signs are never reused within an `ElementManager`, stale signs naturally resolve to `nullptr` (`LYNX_STATUS_INVALID_HANDLE`).
-- Because `NodeManager` stores non-owning raw `Element*`, the native renderer session retains `fml::RefPtr<Element>` for session-created elements so detached elements (`create_element` before `append_child`, or after `remove_node`) remain alive until `destroy_node` or `release`.
+- Because `NodeManager` stores non-owning raw `Element*`, the native renderer session retains `fml::RefPtr<Element>` for session-created elements so detached elements (`create_element` before `append_child`, or after `remove_node`) remain alive until `destroy_node` or `destroy_renderer`.
 - `LynxHost`, `LynxRenderer`, `LynxListener`, and `LynxStyleSheet` remain opaque, non-zero generational handles.
-- `acquire` returns both `renderer` and the session's immutable `root` sign (`LynxSession`).
+- `create_renderer` allocates `LynxRenderer` synchronously and dispatches `on_mount` onto the TASM thread in FIFO order before any subsequent `post()`. If `destroy_renderer` runs before `on_mount`, `on_mount` is called once with `LYNX_STATUS_INVALID_SESSION` to free `init_userdata`.
 - `destroy_node(renderer, sign)` detaches `sign` if attached and recursively destroys its subtree and all listeners attached to elements in that subtree; all destroyed signs and listener handles immediately become invalid. Destroying `root` returns `LYNX_STATUS_INVALID_OPERATION`.
-- `release(renderer)` is infallible on a live renderer on the owner thread. It tears down all session-owned elements, listeners, and stylesheets and guarantees that no further `on_event` callbacks run after `release` returns. Repeated or stale `release` returns `LYNX_STATUS_INVALID_SESSION`.
+- `destroy_renderer(renderer)` is thread-safe, marks the session inactive, cancels pending tasks, and runs `on_unmount(app_state)` + native teardown on the TASM thread. Repeated or stale `destroy_renderer` returns `LYNX_STATUS_INVALID_SESSION`.
 
-### 2.4 Exactly-Once Ownership for `post`
-`post(renderer, fn, task_userdata)` is the **only thread-safe function** in `LynxRendererApi`:
-- If `post` returns a non-`OK` status (e.g. `LYNX_STATUS_INVALID_SESSION`), `fn` **will NOT be called**; the caller retains ownership of `task_userdata` and must free it immediately.
-- If `post` returns `LYNX_STATUS_OK`, the host guarantees `fn` is called **EXACTLY ONCE**:
-  - **Live delivery** (on owner thread): `fn(session_userdata, renderer, task_userdata, LYNX_STATUS_OK)`.
-  - **Cancelled / torn down** (renderer released or task runner destroyed before execution): `fn(NULL, 0, task_userdata, LYNX_STATUS_INVALID_SESSION)`. In this case `fn` MUST NOT touch `session_userdata` and MUST only free `task_userdata`.
-
-This guarantees zero memory leaks and zero use-after-free when posting boxed Rust closures across threads.
+### 2.4 Exactly-Once Ownership for `on_mount` and `post`
+Both `create_renderer` (`on_mount`) and `post` (`LynxTaskFn`) obey the same exactly-once ownership contract:
+- If the call returns a non-`OK` status, the callback **will NOT be called**; the caller retains ownership of its userdata and frees it immediately.
+- If the call returns `LYNX_STATUS_OK`, the host guarantees the callback is called **EXACTLY ONCE**:
+  - **Live delivery** (on TASM thread): `status == LYNX_STATUS_OK`.
+  - **Cancelled / torn down**: `status == LYNX_STATUS_INVALID_SESSION` (`app_state == NULL`, `renderer == 0`). The callback MUST only free its boxed closure and MUST NOT touch session state.
 
 ---
 
@@ -80,7 +80,7 @@ This guarantees zero memory leaks and zero use-after-free when posting boxed Rus
 
 | Group | Functions |
 | --- | --- |
-| Lifecycle & Extensions (3) | `acquire`, `release`, `get_extension` |
+| Lifecycle & Extensions (3) | `create_renderer`, `destroy_renderer`, `get_extension` |
 | Tree & Topology SSOT (8) | `create_element`, `create_raw_text`, `set_raw_text`, `append_child`, `insert_before`, `remove_node`, `destroy_node`, `get_related_node` |
 | Attributes & Inline Styles (2) | `set_attribute`, `set_style` |
 | StyleSheets (2) | `add_style_sheet`, `remove_style_sheet` |
@@ -147,22 +147,20 @@ Framework-agnostic, zero-shadow-DOM, safe Rust API:
 - **Handler**:
   ```rust
   pub trait Handler: 'static {
-      fn on_event(&mut self, ctx: &mut Context<'_>, event: Event<'_>) -> Result<(), Error>;
+      fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error>;
   }
   ```
-  Blanket-implemented for `F: FnMut(&mut Context<'_>, Event<'_>) -> Result<(), Error> + 'static`, so both closures and stateful framework runtimes work seamlessly.
-- **Renderer (`!Send`, `!Sync`)**:
-  Heap-pins `Box<SessionInner<H>>` so moving `Renderer<H>` never invalidates the C++ `userdata` pointer.
-  - `root(&self) -> SignId` (infallible)
-  - `dispatcher(&self) -> Dispatcher<H>` (`Clone + Send + Sync`)
-  - `with<R>(&mut self, f: impl FnOnce(&mut Context<'_>, &mut H) -> R) -> Result<R, Error>`
-  - `release(self) -> Result<H, ReleaseError<H>>`
-  - Safe `Drop` guarantees `alive = false` -> `api.release(renderer)` -> drop `H`.
-- **Context (`!Send`, `!Sync`)**:
-  Direct zero-allocation wrappers over all 19 owner-thread primitives, plus ergonomic helpers (`parent`, `first_child`, `last_child`, `prev_sibling`, `next_sibling`, `child_at`, `insert_after`, `remove_attr`, `reset_style`, `extension::<E>()`, `element_query()`).
+  Blanket-implemented for `F: FnMut(&mut Context, Event<'_>) -> Result<(), Error> + 'static`, so both closures and stateful framework runtimes work seamlessly.
+- **Renderer (`Send + Sync`, exclusive owner)**:
+  Created from any thread via `api.create_renderer(host, move |ctx, dispatcher| -> Result<H, Error> { ... })`. `init` is `Send + 'static`, while the constructed `H` may be `!Send + !Sync` (created, mutated, and dropped strictly on the TASM thread).
+  - `post(&self, f: impl FnOnce(&mut Context, &mut H) -> Result<(), Error> + Send + 'static) -> Result<(), Error>`
+  - `dispatcher(&self) -> Dispatcher<H>` (`Clone + Send + Sync` non-owning weak handle for background threads / inside `H`)
+  - `destroy(self) -> Result<(), Error>` (and `Drop` calls `destroy_renderer` cleanly from any thread)
+- **Context (`!Send`, `!Sync`, short-lived TASM-thread borrow)**:
+  Only obtainable as `&mut Context` inside `init`, `Handler::on_event`, and `post` closures — compile-time enforcement that DOM APIs are never called off the TASM thread.
 - **Read-Only Element Query (`ElementQuery`)**:
   Implements `Extension` (`"lynx.element_query"` v1) with safe, strongly typed methods (`is_alive`, `identity`, `children`, `find_by_id`, `position_info`, `attribute`, `with_attribute`, `attributes_json`, `dataset_json`, `to_json`) using `SignId` directly.
 - **Dispatcher (`Clone + Send + Sync`)**:
-  `dispatcher.post(move |ctx, handler| { ... })` safely hops from any background/Tokio thread onto the owner thread with full mutable access to `(&mut Context<'_>, &mut H)`, backed by the C ABI's exactly-once cancellation contract.
+  Non-owning weak counterpart of `Renderer<H>` exposing `post(move |ctx, handler| { ... })`. Safely hops from any background/Tokio thread onto the TASM thread, backed by the C ABI's exactly-once cancellation contract.
 - **Testing (`mock` module)**:
   Pure-Rust in-memory `MockHost` implementing the exact `include/lynx_renderer.h` C ABI function table AND the `"lynx.element_query"` v1 extension (monotonic `SignId`s, topology SSOT, listeners, dynamic `stop_propagation`, `invoke`, thread checks, `post` queue + cancel-on-release, and `set_position_info` test hook).

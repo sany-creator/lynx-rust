@@ -173,47 +173,79 @@ typedef struct LynxEvent {
 } LynxEvent;
 
 /*
- * Host -> guest event callback. Always called synchronously on the owner
- * thread, NEVER reentrantly from inside an API call, and NEVER after release().
- * Unknown event kinds must be ignored and return LYNX_STATUS_OK.
+ * Host -> guest mount callback passed to create_renderer().
+ * If create_renderer() returns LYNX_STATUS_OK, this callback is guaranteed to
+ * run EXACTLY ONCE:
+ *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, renderer != 0,
+ *     root >= 0, out_app_state != NULL. Guest initializes its UI tree and
+ *     stores its opaque TASM-thread state pointer in *out_app_state. Returning
+ *     non-OK aborts mounting and tears down the session without calling
+ *     on_unmount.
+ *   - Cancelled before mount (destroy_renderer() or host teardown happened
+ *     before mount ran): status == LYNX_STATUS_INVALID_SESSION, renderer == 0,
+ *     root == LYNX_INVALID_SIGN, out_app_state == NULL. Guest MUST only free
+ *     init_userdata.
+ */
+typedef LynxStatus (*LynxOnMount)(
+    void* init_userdata,
+    LynxRenderer renderer,
+    LynxSign root,
+    LynxStatus status,
+    void** out_app_state);
+
+/*
+ * Host -> guest event callback. Always called synchronously on the TASM/owner
+ * thread, NEVER reentrantly from inside an API call, and NEVER after
+ * on_unmount(). Unknown event kinds must be ignored and return LYNX_STATUS_OK.
  */
 typedef LynxStatus (*LynxOnEvent)(
-    void* userdata,
+    void* app_state,
     LynxRenderer renderer,
     const LynxEvent* event);
 
 /*
+ * Host -> guest unmount callback. Always called on the TASM/owner thread if
+ * and only if on_mount() returned LYNX_STATUS_OK with a non-NULL app_state.
+ * Host guarantees all pending post() tasks are cancelled before on_unmount()
+ * and no further on_event() callbacks run afterwards.
+ */
+typedef void (*LynxOnUnmount)(void* app_state);
+
+/*
  * Cross-thread task callback passed to post().
  * If post() returns LYNX_STATUS_OK, this callback is guaranteed to run EXACTLY
- * ONCE:
- *   - Live on owner thread: status == LYNX_STATUS_OK, session_userdata and
+ * ONCE (and in FIFO order after on_mount()):
+ *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, app_state and
  *     renderer are live.
- *   - Cancelled (renderer released or task runner torn down before execution):
- *     status == LYNX_STATUS_INVALID_SESSION, session_userdata == NULL,
+ *   - Cancelled (renderer destroyed, on_mount failed, or host torn down before
+ *     execution): status == LYNX_STATUS_INVALID_SESSION, app_state == NULL,
  *     renderer == 0. The callback MUST only free task_userdata and MUST NOT
- *     touch session_userdata.
+ *     touch app_state.
  */
 typedef void (*LynxTaskFn)(
-    void* session_userdata,
+    void* app_state,
     LynxRenderer renderer,
     void* task_userdata,
     LynxStatus status);
 
-typedef struct LynxSessionConfig {
-  uint32_t struct_size; /* sizeof(LynxSessionConfig) */
+typedef struct LynxRendererConfig {
+  uint32_t struct_size; /* sizeof(LynxRendererConfig) */
   uint32_t flags;       /* reserved, must be 0 */
-  void* userdata;
-  LynxOnEvent on_event; /* required */
-} LynxSessionConfig;
-
-typedef struct LynxSession {
-  LynxRenderer renderer;
-  LynxSign root;
-  uint32_t reserved; /* 0 */
-} LynxSession;
+  void* init_userdata;
+  LynxOnMount on_mount;     /* required */
+  LynxOnEvent on_event;     /* required */
+  LynxOnUnmount on_unmount; /* required */
+} LynxRendererConfig;
 
 /* ============================================================================
  * 6. Core Function Table (20 orthogonal primitives)
+ *
+ * Threading contract:
+ *   - THREAD-SAFE (callable from ANY thread):
+ *       create_renderer, destroy_renderer, post
+ *   - TASM / OWNER-THREAD ONLY (callable only inside on_mount / on_event /
+ *     post callbacks on the host's TASM thread):
+ *       all other 17 functions and session extensions
  * ========================================================================== */
 typedef struct LynxRendererApi {
   uint32_t abi_version;  /* == LYNX_RENDERER_ABI_VERSION */
@@ -222,14 +254,16 @@ typedef struct LynxRendererApi {
   uint64_t capabilities; /* bitmask of LYNX_CAP_* */
 
   /* --- 1. Lifecycle & Extensions (3) --- */
-  LynxStatus (*acquire)(
+  /* THREAD-SAFE. Reserves host, allocates *out_renderer, and dispatches
+   * config->on_mount onto the host's TASM thread (FIFO before any post()). */
+  LynxStatus (*create_renderer)(
       LynxHost host,
-      const LynxSessionConfig* config,
-      LynxSession* out_session);
+      const LynxRendererConfig* config,
+      LynxRenderer* out_renderer);
 
-  /* Infallible on a live renderer on owner thread. Tears down all owned nodes,
-   * listeners, and stylesheets; guarantees no further on_event callbacks. */
-  LynxStatus (*release)(LynxRenderer renderer);
+  /* THREAD-SAFE. Marks session inactive, cancels pending tasks, and runs
+   * config->on_unmount + native teardown on the host's TASM thread. */
+  LynxStatus (*destroy_renderer)(LynxRenderer renderer);
 
   /* Queries an optional named, versioned extension table. Returns NULL if
    * unsupported. renderer == 0 queries host-global extensions. */
@@ -340,9 +374,9 @@ typedef struct LynxRendererApi {
   /* --- 7. Commit & Cross-Thread Dispatch (2) --- */
   LynxStatus (*flush)(LynxRenderer renderer);
 
-  /* THREAD-SAFE (the ONLY function in this table safe to call from any thread).
-   * Schedules fn(session_userdata, renderer, task_userdata, status) on the
-   * owner thread with exactly-once ownership semantics. */
+  /* THREAD-SAFE. Schedules fn(app_state, renderer, task_userdata, status) on
+   * the TASM/owner thread (in FIFO order after on_mount) with exactly-once
+   * ownership semantics. */
   LynxStatus (*post)(
       LynxRenderer renderer,
       LynxTaskFn fn,

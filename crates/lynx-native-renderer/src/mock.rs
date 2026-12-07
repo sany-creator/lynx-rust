@@ -183,11 +183,24 @@ struct PendingTask {
     task_userdata: usize,
 }
 
+struct PendingMount {
+    on_mount: sys::LynxOnMountFn,
+    init_userdata: usize,
+}
+
+struct PendingUnmount {
+    on_unmount: sys::LynxOnUnmountFn,
+    app_state: usize,
+}
+
 struct MockSession {
     host: sys::LynxHost,
     owner: ThreadId,
-    userdata: usize,
+    app_state: usize,
+    mounted: bool,
+    pending_mount: Option<PendingMount>,
     on_event: sys::LynxOnEventFn,
+    on_unmount: sys::LynxOnUnmountFn,
     root: sys::LynxSign,
     next_sign: sys::LynxSign,
     nodes: HashMap<sys::LynxSign, MockNode>,
@@ -223,8 +236,10 @@ impl MockSession {
 
 struct MockHostSlot {
     owner: ThreadId,
+    defer_mount: bool,
     active_renderer: Option<sys::LynxRenderer>,
     extensions: HashMap<(String, u32), usize>,
+    pending_unmounts: VecDeque<PendingUnmount>,
 }
 
 struct MockRegistry {
@@ -260,6 +275,16 @@ pub struct MockHost {
 
 impl MockHost {
     pub fn new() -> Self {
+        Self::create_with_mode(false)
+    }
+
+    /// Creates a mock host that queues `on_mount` onto the TASM task queue (simulating
+    /// `MOST_ON_TASM` / `MULTI_THREADS` deferred mount until [`Self::drain_posted_tasks`]).
+    pub fn with_deferred_mount() -> Self {
+        Self::create_with_mode(true)
+    }
+
+    fn create_with_mode(defer_mount: bool) -> Self {
         let mut reg = registry();
         let raw = reg.next_host;
         reg.next_host += 1;
@@ -267,8 +292,10 @@ impl MockHost {
             raw,
             MockHostSlot {
                 owner: thread::current().id(),
+                defer_mount,
                 active_renderer: None,
                 extensions: HashMap::new(),
+                pending_unmounts: VecDeque::new(),
             },
         );
         Self {
@@ -464,7 +491,7 @@ impl MockHost {
                     }
                 }
             }
-            (renderer, session.userdata, session.on_event, plan)
+            (renderer, session.app_state, session.on_event, plan)
         };
 
         let mut report = DispatchReport {
@@ -566,7 +593,7 @@ impl MockHost {
             let Some(l) = session.listeners.get(listener.get()) else {
                 return Status::InvalidHandle;
             };
-            (renderer, session.userdata, session.on_event, l.sign, l.tag)
+            (renderer, session.app_state, session.on_event, l.sign, l.tag)
         };
         let mut actions = 0u32;
         let raw_event = sys::LynxEvent {
@@ -612,7 +639,7 @@ impl MockHost {
             let Some(session) = reg.sessions.get(&renderer) else {
                 return Status::InvalidSession;
             };
-            (renderer, session.userdata, session.on_event)
+            (renderer, session.app_state, session.on_event)
         };
         let raw_event = sys::LynxEvent {
             kind: sys::LYNX_EVENT_INVOKE_RESULT,
@@ -646,7 +673,7 @@ impl MockHost {
             let Some(session) = reg.sessions.get(&renderer) else {
                 return Status::InvalidSession;
             };
-            (renderer, session.userdata, session.on_event)
+            (renderer, session.app_state, session.on_event)
         };
         let raw_event = sys::LynxEvent {
             kind,
@@ -672,11 +699,26 @@ impl MockHost {
         Status::from_raw(status)
     }
 
-    /// Drains all tasks previously queued via `post()` on the current (owner) thread.
+    /// Drains pending mounts, `post()` tasks, and cross-thread unmounts on the host's TASM thread.
     pub fn drain_posted_tasks(&self) -> usize {
         let mut count = 0;
         loop {
-            let next = {
+            // 1. Drain any pending cross-thread unmounts first.
+            let pending_unmount = {
+                let mut reg = registry();
+                reg.hosts
+                    .get_mut(&self.id.get())
+                    .filter(|h| h.owner == thread::current().id())
+                    .and_then(|h| h.pending_unmounts.pop_front())
+            };
+            if let Some(u) = pending_unmount {
+                unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
+                count += 1;
+                continue;
+            }
+
+            // 2. Run pending mount (FIFO before any posted tasks).
+            let pending_mount = {
                 let mut reg = registry();
                 let Some(renderer) = reg
                     .hosts
@@ -692,16 +734,43 @@ impl MockHost {
                     break;
                 }
                 session
+                    .pending_mount
+                    .take()
+                    .map(|m| (renderer, session.root, m))
+            };
+            if let Some((renderer, root, mount)) = pending_mount {
+                run_mount_on_owner_thread(renderer, root, mount);
+                count += 1;
+                continue;
+            }
+
+            // 3. Run next posted task if mounted.
+            let next = {
+                let mut reg = registry();
+                let Some(renderer) = reg
+                    .hosts
+                    .get(&self.id.get())
+                    .and_then(|h| h.active_renderer)
+                else {
+                    break;
+                };
+                let Some(session) = reg.sessions.get_mut(&renderer) else {
+                    break;
+                };
+                if session.owner != thread::current().id() || !session.mounted {
+                    break;
+                }
+                session
                     .pending_tasks
                     .pop_front()
-                    .map(|task| (session.userdata, renderer, task))
+                    .map(|task| (session.app_state, renderer, task))
             };
-            let Some((userdata, renderer, task)) = next else {
+            let Some((app_state, renderer, task)) = next else {
                 break;
             };
             unsafe {
                 (task.task_fn)(
-                    userdata as *mut c_void,
+                    app_state as *mut c_void,
                     renderer,
                     task.task_userdata as *mut c_void,
                     sys::LYNX_STATUS_OK,
@@ -721,18 +790,96 @@ impl Default for MockHost {
 
 impl Drop for MockHost {
     fn drop(&mut self) {
-        let cancelled = {
+        let (pending_mount, cancelled, unmount, extra_unmounts) = {
             let mut reg = registry();
             if let Some(host) = reg.hosts.remove(&self.id.get()) {
-                host.active_renderer
-                    .and_then(|r| reg.sessions.remove(&r))
-                    .map(|s| s.pending_tasks)
-                    .unwrap_or_default()
+                let session = host.active_renderer.and_then(|r| reg.sessions.remove(&r));
+                if let Some(s) = session {
+                    let u = if s.mounted && s.app_state != 0 {
+                        Some(PendingUnmount {
+                            on_unmount: s.on_unmount,
+                            app_state: s.app_state,
+                        })
+                    } else {
+                        None
+                    };
+                    (s.pending_mount, s.pending_tasks, u, host.pending_unmounts)
+                } else {
+                    (None, VecDeque::new(), None, host.pending_unmounts)
+                }
             } else {
-                VecDeque::new()
+                (None, VecDeque::new(), None, VecDeque::new())
             }
         };
+        if let Some(m) = pending_mount {
+            cancel_mount(m);
+        }
         cancel_tasks(cancelled);
+        if let Some(u) = unmount {
+            unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
+        }
+        for u in extra_unmounts {
+            unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
+        }
+    }
+}
+
+fn cancel_mount(mount: PendingMount) {
+    unsafe {
+        let _ = (mount.on_mount)(
+            mount.init_userdata as *mut c_void,
+            0,
+            sys::LYNX_INVALID_SIGN,
+            sys::LYNX_STATUS_INVALID_SESSION,
+            ptr::null_mut(),
+        );
+    }
+}
+
+fn run_mount_on_owner_thread(
+    renderer: sys::LynxRenderer,
+    root: sys::LynxSign,
+    mount: PendingMount,
+) {
+    let mut app_state: *mut c_void = ptr::null_mut();
+    let status = unsafe {
+        (mount.on_mount)(
+            mount.init_userdata as *mut c_void,
+            renderer,
+            root,
+            sys::LYNX_STATUS_OK,
+            ptr::addr_of_mut!(app_state),
+        )
+    };
+    let (cancelled, late_unmount) = {
+        let mut reg = registry();
+        if status == sys::LYNX_STATUS_OK {
+            if let Some(session) = reg.sessions.get_mut(&renderer) {
+                session.app_state = app_state as usize;
+                session.mounted = true;
+                (VecDeque::new(), None)
+            } else {
+                // Destroyed while mounting; clean up returned state immediately.
+                (VecDeque::new(), None)
+            }
+        } else {
+            // Mount failed: tear down session and cancel any queued post() tasks.
+            let cancelled = if let Some(session) = reg.sessions.remove(&renderer) {
+                if let Some(host) = reg.hosts.get_mut(&session.host) {
+                    if host.active_renderer == Some(renderer) {
+                        host.active_renderer = None;
+                    }
+                }
+                session.pending_tasks
+            } else {
+                VecDeque::new()
+            };
+            (cancelled, None::<PendingUnmount>)
+        }
+    };
+    cancel_tasks(cancelled);
+    if let Some(u) = late_unmount {
+        unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
     }
 }
 
@@ -991,89 +1138,124 @@ fn is_ancestor(
     }
 }
 
-unsafe extern "C" fn mock_acquire(
+unsafe extern "C" fn mock_create_renderer(
     host: sys::LynxHost,
-    config: *const sys::LynxSessionConfig,
-    out_session: *mut sys::LynxSession,
+    config: *const sys::LynxRendererConfig,
+    out_renderer: *mut sys::LynxRenderer,
 ) -> sys::LynxStatus {
-    if host == 0 || config.is_null() || out_session.is_null() {
+    if host == 0 || config.is_null() || out_renderer.is_null() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
     let cfg = unsafe { &*config };
-    if (cfg.struct_size as usize) < mem::size_of::<sys::LynxSessionConfig>() || cfg.flags != 0 {
+    if (cfg.struct_size as usize) < mem::size_of::<sys::LynxRendererConfig>() || cfg.flags != 0 {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    let Some(on_event) = cfg.on_event else {
+    let (Some(on_mount), Some(on_event), Some(on_unmount)) =
+        (cfg.on_mount, cfg.on_event, cfg.on_unmount)
+    else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
 
-    let mut reg = registry();
-    let Some(host_slot) = reg.hosts.get_mut(&host) else {
-        return sys::LYNX_STATUS_INVALID_SESSION;
-    };
-    if host_slot.owner != thread::current().id() {
-        return sys::LYNX_STATUS_WRONG_THREAD;
-    }
-    if host_slot.active_renderer.is_some() {
-        return sys::LYNX_STATUS_INVALID_OPERATION;
-    }
-
-    let root = INITIAL_SIGN_ID;
-    let mut nodes = HashMap::new();
-    nodes.insert(root, MockNode::new(MockNodeKind::Root));
-
-    let renderer = reg.next_renderer;
-    reg.next_renderer += 1;
-    reg.hosts
-        .get_mut(&host)
-        .expect("checked host")
-        .active_renderer = Some(renderer);
-    reg.sessions.insert(
-        renderer,
-        MockSession {
-            host,
-            owner: thread::current().id(),
-            userdata: cfg.userdata as usize,
-            on_event,
-            root,
-            next_sign: INITIAL_SIGN_ID + 1,
-            nodes,
-            listeners: GenTable::default(),
-            listener_order: Vec::new(),
-            stylesheets: GenTable::default(),
-            invokes: Vec::new(),
-            flushes: 0,
-            pending_tasks: VecDeque::new(),
-        },
-    );
-
-    unsafe {
-        *out_session = sys::LynxSession {
-            renderer,
-            root,
-            reserved: 0,
+    let (renderer, root, inline_mount) = {
+        let mut reg = registry();
+        let Some(host_slot) = reg.hosts.get_mut(&host) else {
+            return sys::LYNX_STATUS_INVALID_SESSION;
         };
+        if host_slot.active_renderer.is_some() {
+            return sys::LYNX_STATUS_INVALID_OPERATION;
+        }
+        let owner = host_slot.owner;
+        let run_inline = !host_slot.defer_mount && owner == thread::current().id();
+
+        let root = INITIAL_SIGN_ID;
+        let mut nodes = HashMap::new();
+        nodes.insert(root, MockNode::new(MockNodeKind::Root));
+
+        let renderer = reg.next_renderer;
+        reg.next_renderer += 1;
+        reg.hosts
+            .get_mut(&host)
+            .expect("checked host")
+            .active_renderer = Some(renderer);
+
+        let mount = PendingMount {
+            on_mount,
+            init_userdata: cfg.init_userdata as usize,
+        };
+        let (pending_mount, inline) = if run_inline {
+            (None, Some(mount))
+        } else {
+            (Some(mount), None)
+        };
+
+        reg.sessions.insert(
+            renderer,
+            MockSession {
+                host,
+                owner,
+                app_state: 0,
+                mounted: false,
+                pending_mount,
+                on_event,
+                on_unmount,
+                root,
+                next_sign: INITIAL_SIGN_ID + 1,
+                nodes,
+                listeners: GenTable::default(),
+                listener_order: Vec::new(),
+                stylesheets: GenTable::default(),
+                invokes: Vec::new(),
+                flushes: 0,
+                pending_tasks: VecDeque::new(),
+            },
+        );
+        (renderer, root, inline)
+    };
+
+    unsafe { *out_renderer = renderer };
+    if let Some(mount) = inline_mount {
+        run_mount_on_owner_thread(renderer, root, mount);
     }
     sys::LYNX_STATUS_OK
 }
 
-unsafe extern "C" fn mock_release(renderer: sys::LynxRenderer) -> sys::LynxStatus {
-    let cancelled = {
+unsafe extern "C" fn mock_destroy_renderer(renderer: sys::LynxRenderer) -> sys::LynxStatus {
+    let (pending_mount, cancelled, inline_unmount) = {
         let mut reg = registry();
-        let Some(session) = reg.sessions.get(&renderer) else {
+        let Some(session) = reg.sessions.remove(&renderer) else {
             return sys::LYNX_STATUS_INVALID_SESSION;
         };
-        if session.owner != thread::current().id() {
-            return sys::LYNX_STATUS_WRONG_THREAD;
-        }
-        let session = reg.sessions.remove(&renderer).expect("checked session");
-        if let Some(host) = reg.hosts.get_mut(&session.host) {
-            host.active_renderer = None;
-        }
-        session.pending_tasks
+        let unmount = if session.mounted && session.app_state != 0 {
+            Some(PendingUnmount {
+                on_unmount: session.on_unmount,
+                app_state: session.app_state,
+            })
+        } else {
+            None
+        };
+        let inline_unmount = if session.owner == thread::current().id() {
+            if let Some(host) = reg.hosts.get_mut(&session.host) {
+                host.active_renderer = None;
+            }
+            unmount
+        } else {
+            if let Some(host) = reg.hosts.get_mut(&session.host) {
+                host.active_renderer = None;
+                if let Some(u) = unmount {
+                    host.pending_unmounts.push_back(u);
+                }
+            }
+            None
+        };
+        (session.pending_mount, session.pending_tasks, inline_unmount)
     };
-    // Cancel all unexecuted posted tasks cleanly outside the registry lock.
+    if let Some(m) = pending_mount {
+        cancel_mount(m);
+    }
     cancel_tasks(cancelled);
+    if let Some(u) = inline_unmount {
+        unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
+    }
     sys::LYNX_STATUS_OK
 }
 
@@ -1839,8 +2021,8 @@ static MOCK_API: sys::LynxRendererApi = sys::LynxRendererApi {
         | sys::LYNX_CAP_INVOKE
         | sys::LYNX_CAP_COMPILED_CSS
         | sys::LYNX_CAP_TEXT_CSS,
-    acquire: Some(mock_acquire),
-    release: Some(mock_release),
+    create_renderer: Some(mock_create_renderer),
+    destroy_renderer: Some(mock_destroy_renderer),
     get_extension: Some(mock_get_extension),
     create_element: Some(mock_create_element),
     create_raw_text: Some(mock_create_raw_text),
