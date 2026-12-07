@@ -1,0 +1,3689 @@
+diff --git a/core/event/event_listener.h b/core/event/event_listener.h
+index 03b068afc..978fc6fe2 100644
+--- a/core/event/event_listener.h
++++ b/core/event/event_listener.h
+@@ -41,7 +41,8 @@ class EventListener {
+   enum class Type {
+     kLepusClosureEventListener,
+     kJSClosureEventListener,
+-    kClosureEventListener
++    kClosureEventListener,
++    kNativeEventListener
+   };
+ 
+   struct Options {
+diff --git a/core/public/BUILD.gn b/core/public/BUILD.gn
+index 8ecfdecf4..666c7060c 100644
+--- a/core/public/BUILD.gn
++++ b/core/public/BUILD.gn
+@@ -31,6 +31,7 @@ lynx_core_source_set("public") {
+     "lynx_engine_proxy.h",
+     "lynx_extension_delegate.h",
+     "lynx_layout_proxy.h",
++    "lynx_renderer.h",
+     "lynx_resource_loader.h",
+     "lynx_runtime_proxy.h",
+     "page_options.h",
+diff --git a/core/public/lynx_renderer.h b/core/public/lynx_renderer.h
+new file mode 100644
+index 000000000..ef37de35b
+--- /dev/null
++++ b/core/public/lynx_renderer.h
+@@ -0,0 +1,487 @@
++#ifndef LYNX_RENDERER_H_
++#define LYNX_RENDERER_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define LYNX_RENDERER_ABI_VERSION 1u
++
++/* ============================================================================
++ * 1. Status Codes
++ * ========================================================================== */
++typedef uint32_t LynxStatus;
++
++enum {
++  LYNX_STATUS_OK                 = 0,
++  LYNX_STATUS_INVALID_ARGUMENT   = 1, /* malformed span/utf8, null out-ptr, bad flag */
++  LYNX_STATUS_INVALID_SESSION    = 2, /* stale/unknown/released host or renderer */
++  LYNX_STATUS_INVALID_HANDLE     = 3, /* stale/invalid/foreign sign, listener, or sheet */
++  LYNX_STATUS_INVALID_OPERATION  = 4, /* cycle, destroy root, host already acquired */
++  LYNX_STATUS_WRONG_THREAD       = 5, /* owner-thread API called off owner thread */
++  LYNX_STATUS_REENTRANT          = 6, /* disallowed synchronous callback re-entry */
++  LYNX_STATUS_UNSUPPORTED        = 7, /* unsupported capability/format/extension */
++  LYNX_STATUS_RESOURCE_EXHAUSTED = 8, /* handle table exhausted or OOM */
++  LYNX_STATUS_HOST_ERROR         = 9, /* underlying Lynx engine / platform failure */
++  LYNX_STATUS_PANIC              = 10,/* C++ exception or Rust unwind caught */
++  LYNX_STATUS_INTERNAL_ERROR     = 11,
++};
++
++/* ============================================================================
++ * 2. Identifiers & Handles
++ *
++ * - LynxSign: native Lynx Element sign ID (Element::impl_id()). Monotonically
++ *   assigned per ElementManager; matches LynxElementQuery::kInvalidSign (-1).
++ *   Valid signs are >= 0; LYNX_INVALID_SIGN (-1) denotes "no element".
++ * - LynxHost, LynxRenderer, LynxListener, LynxStyleSheet: opaque session-scoped
++ *   handles where 0 denotes invalid / none.
++ * ========================================================================== */
++typedef uint64_t LynxHost;
++typedef uint64_t LynxRenderer;
++typedef int32_t  LynxSign;
++typedef uint32_t LynxListener;
++typedef uint32_t LynxStyleSheet;
++
++#define LYNX_INVALID_SIGN ((LynxSign)-1)
++
++/* ============================================================================
++ * 3. Borrowed Spans & Typed Values (valid strictly for one call)
++ *
++ * Uniform span rule:
++ *   len == 0                -> valid empty span (data may be NULL)
++ *   len > 0 && data == NULL -> LYNX_STATUS_INVALID_ARGUMENT
++ * ========================================================================== */
++typedef struct LynxStr {
++  const char* data; /* valid UTF-8 */
++  size_t len;
++} LynxStr;
++
++typedef struct LynxBytes {
++  const uint8_t* data;
++  size_t len;
++} LynxBytes;
++
++typedef uint32_t LynxValueTag;
++
++enum {
++  LYNX_VALUE_NULL  = 0, /* removes attribute / resets style property */
++  LYNX_VALUE_BOOL  = 1,
++  LYNX_VALUE_I64   = 2,
++  LYNX_VALUE_F64   = 3,
++  LYNX_VALUE_STR   = 4, /* UTF-8 text */
++  LYNX_VALUE_BYTES = 5, /* raw binary */
++  LYNX_VALUE_JSON  = 6, /* UTF-8 JSON text for structured objects/arrays */
++};
++
++typedef struct LynxValue {
++  LynxValueTag tag;
++  uint32_t reserved; /* must be 0 */
++  union {
++    uint8_t boolean; /* 0 or 1 */
++    int64_t i64;
++    double f64;
++    LynxStr str;     /* used by STR and JSON */
++    LynxBytes bytes; /* used by BYTES */
++  } data;
++} LynxValue;
++
++/* ============================================================================
++ * 4. Relations, Flags, and Capabilities
++ * ========================================================================== */
++typedef uint32_t LynxNodeRelation;
++
++enum {
++  LYNX_NODE_PARENT       = 1,
++  LYNX_NODE_FIRST_CHILD  = 2,
++  LYNX_NODE_LAST_CHILD   = 3,
++  LYNX_NODE_PREV_SIBLING = 4,
++  LYNX_NODE_NEXT_SIBLING = 5,
++};
++
++typedef uint32_t LynxEventPhase;
++
++enum {
++  LYNX_EVENT_PHASE_NONE      = 0,
++  LYNX_EVENT_PHASE_CAPTURING = 1,
++  LYNX_EVENT_PHASE_AT_TARGET = 2,
++  LYNX_EVENT_PHASE_BUBBLING  = 3,
++};
++
++/* Event listener registration flags */
++enum {
++  LYNX_LISTENER_BUBBLE           = 0u,      /* default: Lynx bind* */
++  LYNX_LISTENER_STOP_PROPAGATION = 1u << 0, /* Lynx catch* */
++  LYNX_LISTENER_CAPTURE          = 1u << 1, /* Lynx capture-* */
++};
++
++/* Dynamic propagation actions writable into LynxDomEvent.out_actions */
++enum {
++  LYNX_EVENT_ACTION_STOP_PROPAGATION           = 1u << 0,
++  LYNX_EVENT_ACTION_STOP_IMMEDIATE_PROPAGATION = 1u << 1,
++};
++
++/* Capability bitmask advertised on LynxRendererApi.capabilities */
++enum {
++  LYNX_CAP_POST         = 1ull << 0, /* thread-safe post() */
++  LYNX_CAP_INLINE_STYLE = 1ull << 1, /* O(1) per-property set_style() */
++  LYNX_CAP_INVOKE       = 1ull << 2, /* invoke() UI methods / layout queries */
++  LYNX_CAP_COMPILED_CSS = 1ull << 3, /* application/vnd.lynx.css-fragment+v1 */
++  LYNX_CAP_TEXT_CSS     = 1ull << 4, /* text/css */
++};
++
++/* ============================================================================
++ * 5. Events & Callbacks
++ * ========================================================================== */
++typedef uint32_t LynxEventKind;
++
++enum {
++  LYNX_EVENT_DOM           = 1,
++  LYNX_EVENT_INVOKE_RESULT = 2,
++};
++
++typedef struct LynxDomEvent {
++  LynxSign target;          /* originating hit sign (LYNX_INVALID_SIGN if unknown) */
++  LynxSign current_target;  /* sign owning the listener */
++  LynxListener listener;
++  LynxEventPhase phase;
++  int64_t timestamp_ms;
++  uint64_t tag;             /* guest cookie passed to add_event_listener */
++  LynxStr name;             /* e.g. "tap", "scroll", "input" */
++  LynxStr content_type;     /* e.g. "application/json", or empty */
++  LynxBytes payload;
++  uint32_t* out_actions;    /* optional writable bitmask of LYNX_EVENT_ACTION_* */
++} LynxDomEvent;
++
++typedef struct LynxInvokeResultEvent {
++  uint64_t tag;             /* guest cookie passed to invoke */
++  LynxStatus call_status;   /* OK or method-level failure */
++  uint32_t reserved;
++  LynxStr content_type;     /* e.g. "application/json", or empty */
++  LynxBytes payload;
++} LynxInvokeResultEvent;
++
++typedef struct LynxEvent {
++  LynxEventKind kind;
++  uint32_t struct_size;
++  union {
++    LynxDomEvent dom;
++    LynxInvokeResultEvent invoke_result;
++  } data;
++} LynxEvent;
++
++/*
++ * Host -> guest event callback. Always called synchronously on the owner
++ * thread, NEVER reentrantly from inside an API call, and NEVER after release().
++ * Unknown event kinds must be ignored and return LYNX_STATUS_OK.
++ */
++typedef LynxStatus (*LynxOnEvent)(
++    void* userdata,
++    LynxRenderer renderer,
++    const LynxEvent* event);
++
++/*
++ * Cross-thread task callback passed to post().
++ * If post() returns LYNX_STATUS_OK, this callback is guaranteed to run EXACTLY
++ * ONCE:
++ *   - Live on owner thread: status == LYNX_STATUS_OK, session_userdata and
++ *     renderer are live.
++ *   - Cancelled (renderer released or task runner torn down before execution):
++ *     status == LYNX_STATUS_INVALID_SESSION, session_userdata == NULL,
++ *     renderer == 0. The callback MUST only free task_userdata and MUST NOT
++ *     touch session_userdata.
++ */
++typedef void (*LynxTaskFn)(
++    void* session_userdata,
++    LynxRenderer renderer,
++    void* task_userdata,
++    LynxStatus status);
++
++typedef struct LynxSessionConfig {
++  uint32_t struct_size; /* sizeof(LynxSessionConfig) */
++  uint32_t flags;       /* reserved, must be 0 */
++  void* userdata;
++  LynxOnEvent on_event; /* required */
++} LynxSessionConfig;
++
++typedef struct LynxSession {
++  LynxRenderer renderer;
++  LynxSign root;
++  uint32_t reserved; /* 0 */
++} LynxSession;
++
++/* ============================================================================
++ * 6. Core Function Table (20 orthogonal primitives)
++ * ========================================================================== */
++typedef struct LynxRendererApi {
++  uint32_t abi_version;  /* == LYNX_RENDERER_ABI_VERSION */
++  uint32_t reserved;     /* == 0 */
++  size_t struct_size;    /* >= sizeof(LynxRendererApi) */
++  uint64_t capabilities; /* bitmask of LYNX_CAP_* */
++
++  /* --- 1. Lifecycle & Extensions (3) --- */
++  LynxStatus (*acquire)(
++      LynxHost host,
++      const LynxSessionConfig* config,
++      LynxSession* out_session);
++
++  /* Infallible on a live renderer on owner thread. Tears down all owned nodes,
++   * listeners, and stylesheets; guarantees no further on_event callbacks. */
++  LynxStatus (*release)(LynxRenderer renderer);
++
++  /* Queries an optional named, versioned extension table. Returns NULL if
++   * unsupported. renderer == 0 queries host-global extensions. */
++  const void* (*get_extension)(
++      LynxRenderer renderer,
++      LynxStr name,
++      uint32_t min_version);
++
++  /* --- 2. Tree & Topology — C++ Single Source of Truth (8) --- */
++  LynxStatus (*create_element)(
++      LynxRenderer renderer,
++      LynxStr tag,
++      LynxSign* out_sign);
++
++  LynxStatus (*create_raw_text)(
++      LynxRenderer renderer,
++      LynxStr text,
++      LynxSign* out_sign);
++
++  LynxStatus (*set_raw_text)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr text);
++
++  /* Appends child to parent. Moves child atomically if already attached. */
++  LynxStatus (*append_child)(
++      LynxRenderer renderer,
++      LynxSign parent,
++      LynxSign child);
++
++  /* Inserts child immediately before anchor in anchor's parent. Moves child
++   * atomically if already attached. Rejects detached anchor. */
++  LynxStatus (*insert_before)(
++      LynxRenderer renderer,
++      LynxSign anchor,
++      LynxSign child);
++
++  /* Detaches element from its current parent (no-op if already detached). */
++  LynxStatus (*remove_node)(
++      LynxRenderer renderer,
++      LynxSign sign);
++
++  /* Detaches (if attached) and recursively destroys element, all descendants,
++   * and all listeners in the subtree. Rejects root with INVALID_OPERATION. */
++  LynxStatus (*destroy_node)(
++      LynxRenderer renderer,
++      LynxSign sign);
++
++  /* O(1) topology query. Sets *out_sign = LYNX_INVALID_SIGN when none exists. */
++  LynxStatus (*get_related_node)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxNodeRelation relation,
++      LynxSign* out_sign);
++
++  /* --- 3. Attributes & Inline Styles (2) --- */
++  /* NULL value pointer or LYNX_VALUE_NULL removes the attribute.
++   * Handles id, class, data-*, raw style string, and typed component props. */
++  LynxStatus (*set_attribute)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr name,
++      const LynxValue* value);
++
++  /* O(1) single CSS property update (e.g. "width", "opacity", "color").
++   * NULL value pointer or LYNX_VALUE_NULL resets the property. */
++  LynxStatus (*set_style)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr property,
++      const LynxValue* value);
++
++  /* --- 4. StyleSheets (2) --- */
++  /* content_type e.g. "application/vnd.lynx.css-fragment+v1" or "text/css". */
++  LynxStatus (*add_style_sheet)(
++      LynxRenderer renderer,
++      LynxStr content_type,
++      LynxBytes data,
++      LynxStyleSheet* out_sheet);
++
++  LynxStatus (*remove_style_sheet)(
++      LynxRenderer renderer,
++      LynxStyleSheet sheet);
++
++  /* --- 5. Events (2) --- */
++  LynxStatus (*add_event_listener)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr name,
++      uint32_t flags,
++      uint64_t tag,
++      LynxListener* out_listener);
++
++  LynxStatus (*remove_event_listener)(
++      LynxRenderer renderer,
++      LynxListener listener);
++
++  /* --- 6. Native UI Methods & Layout Queries (1) --- */
++  /* params may be NULL. tag == 0 is fire-and-forget; nonzero delivers
++   * LYNX_EVENT_INVOKE_RESULT asynchronously on the owner thread. */
++  LynxStatus (*invoke)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr method,
++      const LynxValue* params,
++      uint64_t tag);
++
++  /* --- 7. Commit & Cross-Thread Dispatch (2) --- */
++  LynxStatus (*flush)(LynxRenderer renderer);
++
++  /* THREAD-SAFE (the ONLY function in this table safe to call from any thread).
++   * Schedules fn(session_userdata, renderer, task_userdata, status) on the
++   * owner thread with exactly-once ownership semantics. */
++  LynxStatus (*post)(
++      LynxRenderer renderer,
++      LynxTaskFn fn,
++      void* task_userdata);
++} LynxRendererApi;
++
++/* ============================================================================
++ * 7. Standard Extension: "lynx.element_query" v1 (Read-Only Element Query)
++ *
++ * Mirrors upstream Lynx `LynxElementQuery` keyed directly by `LynxSign`.
++ * Obtained via `api->get_extension(renderer, "lynx.element_query", 1)`.
++ * All visitor callbacks run synchronously on the owner thread with borrowed
++ * spans/pointers valid strictly for the duration of the visitor invocation.
++ * ========================================================================== */
++#define LYNX_EXT_ELEMENT_QUERY_NAME "lynx.element_query"
++#define LYNX_EXT_ELEMENT_QUERY_VERSION 1u
++
++typedef struct LynxElementPositionInfo {
++  float left;
++  float top;
++  float width;
++  float height;
++  float padding_left;
++  float padding_top;
++  float padding_right;
++  float padding_bottom;
++  float margin_left;
++  float margin_top;
++  float margin_right;
++  float margin_bottom;
++  float border_left_width;
++  float border_top_width;
++  float border_right_width;
++  float border_bottom_width;
++} LynxElementPositionInfo;
++
++typedef struct LynxElementIdentity {
++  LynxSign sign;
++  uint32_t reserved; /* 0 */
++  LynxStr tag;
++  LynxStr id;
++} LynxElementIdentity;
++
++typedef void (*LynxIdentityVisitor)(
++    void* userdata,
++    const LynxElementIdentity* identity);
++
++typedef void (*LynxSignListVisitor)(
++    void* userdata,
++    const LynxSign* signs,
++    size_t count);
++
++typedef void (*LynxValueVisitor)(
++    void* userdata,
++    const LynxValue* value);
++
++typedef void (*LynxStrVisitor)(
++    void* userdata,
++    LynxStr text);
++
++typedef struct LynxElementQueryExtV1 {
++  uint32_t version;     /* == LYNX_EXT_ELEMENT_QUERY_VERSION (1) */
++  uint32_t reserved;    /* == 0 */
++  size_t struct_size;   /* >= sizeof(LynxElementQueryExtV1) */
++
++  /* Sets *out_alive to 1 if `sign` refers to a live element, 0 otherwise. */
++  LynxStatus (*is_alive)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      uint8_t* out_alive);
++
++  /* Delivers { sign, tag, id } synchronously to `visitor`. */
++  LynxStatus (*get_identity)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxIdentityVisitor visitor,
++      void* userdata);
++
++  /* Delivers direct child signs in tree order synchronously to `visitor`. */
++  LynxStatus (*get_children)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxSignListVisitor visitor,
++      void* userdata);
++
++  /* Searches subtree rooted at `root_sign` by id selector.
++   * Sets *out_sign = LYNX_INVALID_SIGN when not found. */
++  LynxStatus (*find_by_id)(
++      LynxRenderer renderer,
++      LynxSign root_sign,
++      LynxStr id,
++      LynxSign* out_sign);
++
++  /* Copies layout box metrics (16 floats) into `*out_info`. */
++  LynxStatus (*get_position_info)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxElementPositionInfo* out_info);
++
++  /* Delivers a single attribute's typed LynxValue (LYNX_VALUE_NULL if absent). */
++  LynxStatus (*get_attribute)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStr name,
++      LynxValueVisitor visitor,
++      void* userdata);
++
++  /* Delivers all exposed attributes as a UTF-8 JSON object string. */
++  LynxStatus (*get_attributes_json)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStrVisitor visitor,
++      void* userdata);
++
++  /* Delivers dataset (data-*) as a UTF-8 JSON object string. */
++  LynxStatus (*get_dataset_json)(
++      LynxRenderer renderer,
++      LynxSign sign,
++      LynxStrVisitor visitor,
++      void* userdata);
++
++  /* Delivers subtree debug snapshot as UTF-8 JSON (LynxElementQuery::ToJSONString). */
++  LynxStatus (*to_json)(
++      LynxRenderer renderer,
++      LynxSign root_sign,
++      LynxStrVisitor visitor,
++      void* userdata);
++} LynxElementQueryExtV1;
++
++/*
++ * Single exported symbol. Tables have static lifetime.
++ * Consumers validate abi_version and struct_size before reading fields.
++ * Compatible fields may only be appended at the tail.
++ * Returns NULL for unsupported versions.
++ */
++const void* lynx_renderer_get_api(uint32_t abi_version);
++
++#ifdef __cplusplus
++} /* extern "C" */
++#endif
++
++#endif /* LYNX_RENDERER_H_ */
+diff --git a/core/renderer/BUILD.gn b/core/renderer/BUILD.gn
+index fc956d89e..fc0697717 100644
+--- a/core/renderer/BUILD.gn
++++ b/core/renderer/BUILD.gn
+@@ -36,6 +36,7 @@ lynx_core_source_set("tasm") {
+   public_deps = [
+     "../animation",
+     "../base",
++    "../public",
+     "../runtime/lepus:lepus",
+     "../runtime/lepus/bindings:bindings",
+     "../services/event_report",
+diff --git a/core/renderer/build.gni b/core/renderer/build.gni
+index e190021f2..5254a14ed 100644
+--- a/core/renderer/build.gni
++++ b/core/renderer/build.gni
+@@ -21,6 +21,8 @@ lynx_tasm_shared_sources = [
+                              "lynx_env_config.h",
+                              "lynx_global_pool.cc",
+                              "lynx_global_pool.h",
++                             "native_renderer.cc",
++                             "native_renderer.h",
+                              "page_proxy.cc",
+                              "page_proxy.h",
+                              "tasm/config.cc",
+diff --git a/core/renderer/css/css_fragment_decorator.cc b/core/renderer/css/css_fragment_decorator.cc
+index 76d94de2a..6b031d70c 100644
+--- a/core/renderer/css/css_fragment_decorator.cc
++++ b/core/renderer/css/css_fragment_decorator.cc
+@@ -231,24 +231,33 @@ GET_PARSER_TOKEN_STYLE(Universal)
+ #undef GET_PARSER_TOKEN_STYLE
+ 
+ bool CSSFragmentDecorator::enable_css_selector() {
+-  return intrinsic_style_sheets_ &&
+-         intrinsic_style_sheets_->enable_css_selector();
++  return (intrinsic_style_sheets_ &&
++          intrinsic_style_sheets_->enable_css_selector()) ||
++         HasInAdopted([](CSSFragment& fragment) {
++           return fragment.enable_css_selector();
++         });
+ }
+ 
+ bool CSSFragmentDecorator::enable_css_invalidation() {
+-  return intrinsic_style_sheets_ &&
+-         intrinsic_style_sheets_->enable_css_invalidation();
++  return (intrinsic_style_sheets_ &&
++          intrinsic_style_sheets_->enable_css_invalidation()) ||
++         HasInAdopted([](CSSFragment& fragment) {
++           return fragment.enable_css_invalidation();
++         });
+ }
+ 
+ bool CSSFragmentDecorator::enable_css_rule() {
+-  return intrinsic_style_sheets_ && intrinsic_style_sheets_->enable_css_rule();
++  return (intrinsic_style_sheets_ &&
++          intrinsic_style_sheets_->enable_css_rule()) ||
++         HasInAdopted(
++             [](CSSFragment& fragment) { return fragment.enable_css_rule(); });
+ }
+ 
+ template <typename Predicate>
+ bool CSSFragmentDecorator::HasInAdopted(Predicate pred) {
+   bool found = false;
+   ForEachAdoptedFragment([&found, &pred](CSSFragment& fragment) {
+-    if (fragment.enable_css_selector() && pred(fragment)) {
++    if (pred(fragment)) {
+       found = true;
+       return false;
+     }
+diff --git a/core/renderer/dom/BUILD.gn b/core/renderer/dom/BUILD.gn
+index e648157b9..845cee9f2 100644
+--- a/core/renderer/dom/BUILD.gn
++++ b/core/renderer/dom/BUILD.gn
+@@ -85,6 +85,7 @@ unittest_set("dom_testset") {
+   sources = [
+     "../css/layout_node_unittest.cc",
+     "../css/select_element_token_unittest.cc",
++    "../native_renderer_unittest.cc",
+     "../ui_wrapper/layout/textra/text_layout_textra_unittest.cc",
+     "../ui_wrapper/painting/platform_renderer_impl_unittest.cc",
+     "../utils/base/element_template_info_unittest.cc",
+@@ -134,6 +135,7 @@ unittest_set("dom_testset") {
+     "../../../gfx:path_test_utils",
+     "../../runtime/lepus/tasks:tasks_testset",
+     "../../shell/testing:mock_tasm_delegate_testset",
++    "../../template_bundle/template_codec/binary_encoder:binary_encoder",
+     "../../template_bundle/template_codec/binary_encoder/css_encoder:css_encoder",
+   ]
+   public_deps = [ ":dom" ]
+diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
+new file mode 100644
+index 000000000..44c64b96b
+--- /dev/null
++++ b/core/renderer/native_renderer.cc
+@@ -0,0 +1,2185 @@
++// Copyright 2026 The Lynx Authors. All rights reserved.
++// Licensed under the Apache License Version 2.0 that can be found in the
++// LICENSE file in the root directory of this source tree.
++
++#include "core/renderer/native_renderer.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++#include <memory>
++#include <mutex>
++#include <new>
++#include <optional>
++#include <string>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <utility>
++#include <vector>
++
++#include "base/include/fml/memory/ref_ptr.h"
++#include "base/include/fml/task_runner.h"
++#include "base/include/value/base_value.h"
++#include "base/include/value/byte_array.h"
++#include "core/base/lynx_export.h"
++#include "core/event/event.h"
++#include "core/event/event_listener.h"
++#include "core/public/pipeline_option.h"
++#include "core/renderer/css/css_property.h"
++#include "core/renderer/dom/element.h"
++#include "core/renderer/dom/element_manager.h"
++#include "core/renderer/dom/fiber/page_element.h"
++#include "core/renderer/dom/fiber/raw_text_element.h"
++#include "core/renderer/dom/lynx_element_query.h"
++#include "core/renderer/events/events.h"
++#include "core/renderer/page_proxy.h"
++#include "core/renderer/pipeline/pipeline_scope.h"
++#include "core/renderer/tasm/config.h"
++#include "core/renderer/template_assembler.h"
++#include "core/runtime/lepus/binary_input_stream.h"
++#include "core/runtime/lepus/bindings/style/runtime_css_reader.h"
++#include "core/runtime/lepus/bindings/style/shared_css_fragment_wrapper.h"
++#include "core/runtime/lepus/json_parser.h"
++#include "core/template_bundle/template_codec/binary_decoder/page_config.h"
++#include "core/template_bundle/template_codec/compile_options.h"
++#include "core/value_wrapper/value_impl_lepus.h"
++#include "core/value_wrapper/value_wrapper_utils.h"
++#include "third_party/rapidjson/document.h"
++
++namespace lynx {
++namespace tasm {
++namespace {
++
++using Status = LynxStatus;
++
++constexpr Status kOk = LYNX_STATUS_OK;
++constexpr Status kInvalidArgument = LYNX_STATUS_INVALID_ARGUMENT;
++constexpr Status kInvalidSession = LYNX_STATUS_INVALID_SESSION;
++constexpr Status kInvalidHandle = LYNX_STATUS_INVALID_HANDLE;
++constexpr Status kInvalidOperation = LYNX_STATUS_INVALID_OPERATION;
++constexpr Status kWrongThread = LYNX_STATUS_WRONG_THREAD;
++constexpr Status kUnsupported = LYNX_STATUS_UNSUPPORTED;
++constexpr Status kResourceExhausted = LYNX_STATUS_RESOURCE_EXHAUSTED;
++constexpr Status kHostError = LYNX_STATUS_HOST_ERROR;
++constexpr Status kInternalError = LYNX_STATUS_INTERNAL_ERROR;
++#if defined(__cpp_exceptions)
++constexpr Status kPanic = LYNX_STATUS_PANIC;
++#endif
++
++constexpr const char* kCompiledCssContentType =
++    "application/vnd.lynx.css-fragment+v1";
++
++template <typename F>
++Status Protect(F&& fn) {
++#if defined(__cpp_exceptions)
++  try {
++    return fn();
++  } catch (const std::bad_alloc&) {
++    return kResourceExhausted;
++  } catch (...) {
++    return kPanic;
++  }
++#else
++  return fn();
++#endif
++}
++
++bool IsValidUtf8(LynxStr value) {
++  if (value.len == 0) {
++    return true;
++  }
++  if (value.data == nullptr) {
++    return false;
++  }
++  const auto* bytes = reinterpret_cast<const uint8_t*>(value.data);
++  size_t index = 0;
++  while (index < value.len) {
++    const uint8_t first = bytes[index++];
++    if (first <= 0x7f) {
++      continue;
++    }
++    uint32_t code_point = 0;
++    size_t cont = 0;
++    if (first >= 0xc2 && first <= 0xdf) {
++      code_point = first & 0x1f;
++      cont = 1;
++    } else if (first >= 0xe0 && first <= 0xef) {
++      code_point = first & 0x0f;
++      cont = 2;
++    } else if (first >= 0xf0 && first <= 0xf4) {
++      code_point = first & 0x07;
++      cont = 3;
++    } else {
++      return false;
++    }
++    if (cont > value.len - index) {
++      return false;
++    }
++    for (size_t i = 0; i < cont; ++i) {
++      const uint8_t c = bytes[index++];
++      if ((c & 0xc0) != 0x80) {
++        return false;
++      }
++      code_point = (code_point << 6) | (c & 0x3f);
++    }
++    if ((cont == 2 && code_point < 0x800) ||
++        (cont == 3 && code_point < 0x10000) ||
++        (code_point >= 0xd800 && code_point <= 0xdfff) ||
++        code_point > 0x10ffff) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool IsValidBytes(LynxBytes value) {
++  return value.len == 0 || value.data != nullptr;
++}
++
++std::string ToString(LynxStr value) {
++  if (value.len == 0) {
++    return std::string();
++  }
++  return std::string(value.data, value.len);
++}
++
++bool IsAsciiWhitespace(char ch) {
++  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f';
++}
++
++Status DecodeValue(const LynxValue* raw, lepus::Value* out, bool* is_null) {
++  if (raw == nullptr || raw->tag == LYNX_VALUE_NULL) {
++    *is_null = true;
++    *out = lepus::Value();
++    return kOk;
++  }
++  if (raw->reserved != 0) {
++    return kInvalidArgument;
++  }
++  *is_null = false;
++  switch (raw->tag) {
++    case LYNX_VALUE_BOOL:
++      if (raw->data.boolean > 1) {
++        return kInvalidArgument;
++      }
++      *out = lepus::Value(raw->data.boolean != 0);
++      return kOk;
++    case LYNX_VALUE_I64:
++      *out = lepus::Value(static_cast<int64_t>(raw->data.i64));
++      return kOk;
++    case LYNX_VALUE_F64:
++      *out = lepus::Value(raw->data.f64);
++      return kOk;
++    case LYNX_VALUE_STR:
++      if (!IsValidUtf8(raw->data.str)) {
++        return kInvalidArgument;
++      }
++      *out = lepus::Value(base::String(ToString(raw->data.str)));
++      return kOk;
++    case LYNX_VALUE_BYTES: {
++      if (!IsValidBytes(raw->data.bytes)) {
++        return kInvalidArgument;
++      }
++      std::unique_ptr<uint8_t[]> buf;
++      if (raw->data.bytes.len > 0) {
++        buf = std::make_unique<uint8_t[]>(raw->data.bytes.len);
++        std::memcpy(buf.get(), raw->data.bytes.data, raw->data.bytes.len);
++      }
++      *out = lepus::Value(
++          lepus::ByteArray::Create(std::move(buf), raw->data.bytes.len));
++      return kOk;
++    }
++    case LYNX_VALUE_JSON: {
++      if (!IsValidUtf8(raw->data.str) || raw->data.str.len == 0) {
++        return kInvalidArgument;
++      }
++      rapidjson::Document doc;
++      doc.Parse(raw->data.str.data, raw->data.str.len);
++      if (doc.HasParseError()) {
++        return kInvalidArgument;
++      }
++      *out = lepus::jsonValueTolepusValue(doc);
++      return kOk;
++    }
++    default:
++      return kInvalidArgument;
++  }
++}
++
++uint32_t NextGeneration(uint32_t generation) {
++  ++generation;
++  return generation == 0 ? 1 : generation;
++}
++
++uint32_t AllocateHandle32() {
++  static std::atomic<uint32_t> next_handle{1};
++  uint32_t current = next_handle.load(std::memory_order_relaxed);
++  while (current != 0) {
++    const uint32_t following =
++        current == std::numeric_limits<uint32_t>::max() ? 0 : current + 1;
++    if (next_handle.compare_exchange_weak(current, following,
++                                          std::memory_order_relaxed)) {
++      return current;
++    }
++  }
++  return 0;
++}
++
++template <typename T>
++class HandleTable {
++ public:
++  Status Insert(T value, uint32_t* out_handle) {
++    const uint32_t handle = AllocateHandle32();
++    if (handle == 0) {
++      return kResourceExhausted;
++    }
++    if (!entries_.emplace(handle, std::move(value)).second) {
++      return kInternalError;
++    }
++    *out_handle = handle;
++    return kOk;
++  }
++
++  T* Get(uint32_t handle) {
++    auto it = entries_.find(handle);
++    return it == entries_.end() ? nullptr : &it->second;
++  }
++
++  std::optional<T> Take(uint32_t handle) {
++    auto it = entries_.find(handle);
++    if (it == entries_.end()) {
++      return std::nullopt;
++    }
++    std::optional<T> out(std::move(it->second));
++    entries_.erase(it);
++    return out;
++  }
++
++  std::vector<T> TakeAll() {
++    std::vector<T> out;
++    out.reserve(entries_.size());
++    for (auto& pair : entries_) {
++      out.emplace_back(std::move(pair.second));
++    }
++    entries_.clear();
++    return out;
++  }
++
++  auto begin() { return entries_.begin(); }
++  auto end() { return entries_.end(); }
++  auto erase(typename std::unordered_map<uint32_t, T>::iterator it) {
++    return entries_.erase(it);
++  }
++  bool empty() const { return entries_.empty(); }
++  void clear() { entries_.clear(); }
++
++ private:
++  std::unordered_map<uint32_t, T> entries_;
++};
++
++class HostRegistry {
++ public:
++  LynxHost Register(TemplateAssembler* tasm) {
++    if (tasm == nullptr) {
++      return 0;
++    }
++    std::lock_guard<std::mutex> lock(mutex_);
++    for (size_t i = 0; i < slots_.size(); ++i) {
++      if (slots_[i].tasm == nullptr) {
++        slots_[i].tasm = tasm;
++        slots_[i].owner = std::this_thread::get_id();
++        slots_[i].acquired = false;
++        return Encode(i, slots_[i].generation);
++      }
++    }
++    if (slots_.size() >= std::numeric_limits<uint32_t>::max()) {
++      return 0;
++    }
++    slots_.push_back({1, tasm, std::this_thread::get_id(), false});
++    return Encode(slots_.size() - 1, slots_.back().generation);
++  }
++
++  bool Owns(LynxHost handle, TemplateAssembler* expected) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    return slot != nullptr && slot->tasm == expected &&
++           slot->owner == std::this_thread::get_id();
++  }
++
++  bool Unregister(LynxHost handle) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    if (slot == nullptr || slot->acquired ||
++        slot->owner != std::this_thread::get_id()) {
++      return false;
++    }
++    slot->tasm = nullptr;
++    slot->owner = std::thread::id();
++    slot->generation = NextGeneration(slot->generation);
++    return true;
++  }
++
++  Status Reserve(LynxHost handle, TemplateAssembler** out_tasm) {
++    if (handle == 0) {
++      return kInvalidArgument;
++    }
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    if (slot == nullptr) {
++      return kInvalidSession;
++    }
++    if (slot->owner != std::this_thread::get_id()) {
++      return kWrongThread;
++    }
++    if (slot->acquired) {
++      return kInvalidOperation;
++    }
++    slot->acquired = true;
++    *out_tasm = slot->tasm;
++    return kOk;
++  }
++
++  void Release(LynxHost handle) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    if (slot != nullptr) {
++      slot->acquired = false;
++    }
++  }
++
++ private:
++  struct Slot {
++    uint32_t generation{1};
++    TemplateAssembler* tasm{nullptr};
++    std::thread::id owner;
++    bool acquired{false};
++  };
++
++  static LynxHost Encode(size_t idx, uint32_t generation) {
++    return (static_cast<uint64_t>(generation) << 32) |
++           static_cast<uint64_t>(idx + 1);
++  }
++
++  Slot* GetLocked(LynxHost handle) {
++    const uint32_t encoded_idx = static_cast<uint32_t>(handle);
++    const uint32_t generation = static_cast<uint32_t>(handle >> 32);
++    if (encoded_idx == 0 || generation == 0) {
++      return nullptr;
++    }
++    const size_t idx = static_cast<size_t>(encoded_idx - 1);
++    if (idx >= slots_.size()) {
++      return nullptr;
++    }
++    Slot& slot = slots_[idx];
++    if (slot.generation != generation || slot.tasm == nullptr) {
++      return nullptr;
++    }
++    return &slot;
++  }
++
++  std::mutex mutex_;
++  std::vector<Slot> slots_;
++};
++
++HostRegistry& Hosts() {
++  static HostRegistry registry;
++  return registry;
++}
++
++class Session;
++
++class RendererRegistry {
++ public:
++  LynxRenderer Insert(LynxHost host, std::shared_ptr<Session> session) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    for (size_t i = 0; i < slots_.size(); ++i) {
++      if (slots_[i].session == nullptr) {
++        slots_[i].host = host;
++        slots_[i].session = std::move(session);
++        return Encode(i, slots_[i].generation);
++      }
++    }
++    if (slots_.size() >= std::numeric_limits<uint32_t>::max()) {
++      return 0;
++    }
++    slots_.push_back({1, host, std::move(session)});
++    return Encode(slots_.size() - 1, slots_.back().generation);
++  }
++
++  std::shared_ptr<Session> Get(LynxRenderer handle) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    return slot == nullptr ? nullptr : slot->session;
++  }
++
++  std::vector<std::shared_ptr<Session>> GetForHost(LynxHost host) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    std::vector<std::shared_ptr<Session>> result;
++    for (const Slot& slot : slots_) {
++      if (slot.host == host && slot.session != nullptr) {
++        result.push_back(slot.session);
++      }
++    }
++    return result;
++  }
++
++  bool Remove(LynxRenderer handle, const std::shared_ptr<Session>& expected) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    Slot* slot = GetLocked(handle);
++    if (slot == nullptr || slot->session != expected) {
++      return false;
++    }
++    slot->host = 0;
++    slot->session.reset();
++    slot->generation = NextGeneration(slot->generation);
++    return true;
++  }
++
++ private:
++  struct Slot {
++    uint32_t generation{1};
++    LynxHost host{0};
++    std::shared_ptr<Session> session;
++  };
++
++  static LynxRenderer Encode(size_t idx, uint32_t generation) {
++    return (static_cast<uint64_t>(generation) << 32) |
++           static_cast<uint64_t>(idx + 1);
++  }
++
++  Slot* GetLocked(LynxRenderer handle) {
++    const uint32_t encoded_idx = static_cast<uint32_t>(handle);
++    const uint32_t generation = static_cast<uint32_t>(handle >> 32);
++    if (encoded_idx == 0 || generation == 0) {
++      return nullptr;
++    }
++    const size_t idx = static_cast<size_t>(encoded_idx - 1);
++    if (idx >= slots_.size()) {
++      return nullptr;
++    }
++    Slot& slot = slots_[idx];
++    if (slot.generation != generation || slot.session == nullptr) {
++      return nullptr;
++    }
++    return &slot;
++  }
++
++  std::mutex mutex_;
++  std::vector<Slot> slots_;
++};
++
++RendererRegistry& Renderers() {
++  static RendererRegistry registry;
++  return registry;
++}
++
++class NativeEventListener final : public event::EventListener {
++ public:
++  NativeEventListener(std::weak_ptr<Session> session, LynxListener handle,
++                      const Options& options)
++      : EventListener(Type::kNativeEventListener, options),
++        session_(std::move(session)),
++        handle_(handle) {}
++
++  void Invoke(fml::RefPtr<event::Event> event) override;
++  bool Matches(EventListener* listener) override { return listener == this; }
++
++ private:
++  std::weak_ptr<Session> session_;
++  LynxListener handle_;
++};
++
++// RAII wrapper enforcing exactly-once invocation of LynxTaskFn.
++struct PendingTask {
++  LynxTaskFn fn{nullptr};
++  void* task_userdata{nullptr};
++  std::atomic<bool> invoked{false};
++
++  PendingTask(LynxTaskFn f, void* data) : fn(f), task_userdata(data) {}
++
++  void RunLive(void* session_userdata, LynxRenderer renderer) noexcept {
++    if (invoked.exchange(true, std::memory_order_acq_rel) || fn == nullptr) {
++      return;
++    }
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      fn(session_userdata, renderer, task_userdata, kOk);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++    }
++#endif
++  }
++
++  void Cancel() noexcept {
++    if (invoked.exchange(true, std::memory_order_acq_rel) || fn == nullptr) {
++      return;
++    }
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      fn(nullptr, 0, task_userdata, kInvalidSession);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++    }
++#endif
++  }
++
++  ~PendingTask() { Cancel(); }
++};
++
++class Session final : public std::enable_shared_from_this<Session> {
++ public:
++  Session(LynxHost host, TemplateAssembler* tasm, void* userdata,
++          LynxOnEvent on_event)
++      : host_(host),
++        tasm_(tasm),
++        userdata_(userdata),
++        on_event_(on_event),
++        owner_(std::this_thread::get_id()) {}
++
++  Status Initialize(LynxSign* out_root) {
++    if (tasm_ == nullptr || tasm_->page_proxy() == nullptr) {
++      return kHostError;
++    }
++    manager_ = tasm_->page_proxy()->element_manager().get();
++    if (manager_ == nullptr || manager_->root() != nullptr ||
++        manager_->GetPageElement() != nullptr) {
++      return kHostError;
++    }
++    owner_runner_ = tasm_->GetLepusTimedTaskRunner();
++    release_options_ = std::make_shared<PipelineOptions>();
++    release_options_->pipeline_origin = "native_renderer_release";
++
++    previous_page_config_ = tasm_->GetPageConfig();
++    auto config = std::make_shared<PageConfig>();
++    config->SetTargetSDKVersion(Config::GetCurrentLynxVersion());
++    config->SetEnableFiberArch(true);
++    config->SetEnableEventHandleRefactor(true);
++    config->SetEnableCSSParser(true);
++    config->SetEnableStandardCSSSelector(true);
++    config->SetEnableCSSInvalidation(true);
++    config->SetEnableCSSRule(true);
++    page_config_replaced_ = true;
++    tasm_->SetPageConfig(config);
++    tasm_->SetPageConfigClient();
++
++    root_ = manager_->CreateFiberPage(base::String("native-renderer"), 0);
++    if (root_ == nullptr || root_->impl_id() < 0) {
++      RollbackInitialize();
++      return kHostError;
++    }
++    root_sign_ = root_->impl_id();
++
++    if (!tasm_->BeginNativeRendererSession()) {
++      RollbackInitialize();
++      return kHostError;
++    }
++    template_lifecycle_started_ = true;
++    *out_root = root_sign_;
++    return kOk;
++  }
++
++  void set_renderer_handle(LynxRenderer renderer) { renderer_ = renderer; }
++  LynxRenderer renderer_handle() const { return renderer_; }
++  fml::RefPtr<fml::TaskRunner> owner_runner() const { return owner_runner_; }
++
++  Status CheckThread() const {
++    return owner_ == std::this_thread::get_id() ? kOk : kWrongThread;
++  }
++
++  Status CreateElement(LynxStr tag, LynxSign* out_sign) {
++    Status status = CheckCall(out_sign);
++    if (status != kOk) {
++      return status;
++    }
++    *out_sign = LYNX_INVALID_SIGN;
++    if (!IsValidUtf8(tag) || tag.len == 0) {
++      return kInvalidArgument;
++    }
++    std::string tag_str = ToString(tag);
++    if (tag_str == "page" || tag_str == "raw-text") {
++      return kInvalidArgument;
++    }
++    fml::RefPtr<Element> el =
++        manager_->CreateFiberElement(base::String(tag_str));
++    if (el == nullptr || el->impl_id() < 0) {
++      return kHostError;
++    }
++    const LynxSign sign = el->impl_id();
++    owned_elements_.emplace(sign, std::move(el));
++    *out_sign = sign;
++    return kOk;
++  }
++
++  Status CreateRawText(LynxStr text, LynxSign* out_sign) {
++    Status status = CheckCall(out_sign);
++    if (status != kOk) {
++      return status;
++    }
++    *out_sign = LYNX_INVALID_SIGN;
++    if (!IsValidUtf8(text)) {
++      return kInvalidArgument;
++    }
++    fml::RefPtr<RawTextElement> raw_text = manager_->CreateFiberRawText();
++    if (raw_text == nullptr || raw_text->impl_id() < 0) {
++      return kHostError;
++    }
++    raw_text->SetText(lepus::Value(base::String(ToString(text))));
++    const LynxSign sign = raw_text->impl_id();
++    owned_elements_.emplace(sign, fml::RefPtr<Element>(std::move(raw_text)));
++    *out_sign = sign;
++    return kOk;
++  }
++
++  Status SetRawText(LynxSign sign, LynxStr text) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (!IsValidUtf8(text)) {
++      return kInvalidArgument;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (!el->is_raw_text()) {
++      return kInvalidOperation;
++    }
++    static_cast<RawTextElement*>(el)->SetText(
++        lepus::Value(base::String(ToString(text))));
++    return kOk;
++  }
++
++  Status AppendChild(LynxSign parent_sign, LynxSign child_sign) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    Element* parent = ResolveElement(parent_sign);
++    Element* child = ResolveElement(child_sign);
++    if (parent == nullptr || child == nullptr) {
++      return kInvalidHandle;
++    }
++    if (child_sign == root_sign_ || parent == child || parent->is_raw_text()) {
++      return kInvalidOperation;
++    }
++    if (child->is_raw_text() && !parent->is_text()) {
++      return kInvalidOperation;
++    }
++    if (IsAncestor(parent, child)) {
++      return kInvalidOperation;
++    }
++    fml::RefPtr<Element> child_ref(child);
++    if (child_ref->parent() != nullptr) {
++      child_ref->parent()->RemoveNode(child_ref, false);
++    }
++    parent->InsertNode(child_ref);
++    return kOk;
++  }
++
++  Status InsertBefore(LynxSign anchor_sign, LynxSign child_sign) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    Element* anchor = ResolveElement(anchor_sign);
++    Element* child = ResolveElement(child_sign);
++    if (anchor == nullptr || child == nullptr) {
++      return kInvalidHandle;
++    }
++    Element* parent = anchor->parent();
++    if (parent == nullptr || child_sign == root_sign_ || anchor == child) {
++      return kInvalidOperation;
++    }
++    if (child->is_raw_text() && !parent->is_text()) {
++      return kInvalidOperation;
++    }
++    if (IsAncestor(parent, child)) {
++      return kInvalidOperation;
++    }
++    fml::RefPtr<Element> child_ref(child);
++    fml::RefPtr<Element> anchor_ref(anchor);
++    if (child_ref->parent() != nullptr) {
++      child_ref->parent()->RemoveNode(child_ref, false);
++    }
++    parent->InsertNodeBefore(child_ref, anchor_ref);
++    return kOk;
++  }
++
++  Status RemoveNode(LynxSign sign) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (sign == root_sign_) {
++      return kInvalidOperation;
++    }
++    if (el->parent() != nullptr) {
++      el->parent()->RemoveNode(fml::RefPtr<Element>(el), false);
++    }
++    return kOk;
++  }
++
++  Status DestroyNode(LynxSign sign) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    Element* target = ResolveElement(sign);
++    if (target == nullptr) {
++      return kInvalidHandle;
++    }
++    if (sign == root_sign_) {
++      return kInvalidOperation;
++    }
++    fml::RefPtr<Element> keep(target);
++    if (target->parent() != nullptr) {
++      target->parent()->RemoveNode(keep, false);
++    }
++
++    // Collect full subtree in O(subtree_size).
++    std::unordered_set<Element*> subtree;
++    std::vector<Element*> stack{target};
++    while (!stack.empty()) {
++      Element* el = stack.back();
++      stack.pop_back();
++      if (!subtree.insert(el).second) {
++        continue;
++      }
++      for (size_t i = 0; i < el->GetChildCount(); ++i) {
++        stack.push_back(el->GetChildAt(i));
++      }
++    }
++
++    // Remove all listeners attached to any node in the subtree.
++    for (auto it = listeners_.begin(); it != listeners_.end();) {
++      ListenerEntry& entry = it->second;
++      if (subtree.count(entry.node.get()) == 0) {
++        ++it;
++        continue;
++      }
++      entry.listener->set_removed(true);
++      entry.node->RemoveEventListener(entry.name, entry.listener);
++      it = listeners_.erase(it);
++    }
++
++    // Release session-owned RefPtrs for the entire subtree and mark signs
++    // destroyed immediately (even if a flushed parent holds a pending
++    // RemoveNode RefPtr until the next Flush()).
++    std::vector<fml::RefPtr<Element>> destroyed;
++    destroyed.reserve(subtree.size() + 1);
++    destroyed.emplace_back(std::move(keep));
++    for (Element* el : subtree) {
++      const LynxSign el_sign = el->impl_id();
++      destroyed_signs_.insert(el_sign);
++      auto it = owned_elements_.find(el_sign);
++      if (it != owned_elements_.end()) {
++        destroyed.emplace_back(std::move(it->second));
++        owned_elements_.erase(it);
++      }
++    }
++
++    if (dispatch_depth_ != 0) {
++      deferred_nodes_.insert(deferred_nodes_.end(),
++                             std::make_move_iterator(destroyed.begin()),
++                             std::make_move_iterator(destroyed.end()));
++      ScheduleCleanup();
++    }
++    return kOk;
++  }
++
++  Status GetRelatedNode(LynxSign sign, LynxNodeRelation relation,
++                        LynxSign* out_sign) {
++    Status status = CheckCall(out_sign);
++    if (status != kOk) {
++      return status;
++    }
++    *out_sign = LYNX_INVALID_SIGN;
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    Element* related = nullptr;
++    switch (relation) {
++      case LYNX_NODE_PARENT:
++        related = el->parent();
++        break;
++      case LYNX_NODE_FIRST_CHILD:
++        related = el->first_child();
++        break;
++      case LYNX_NODE_LAST_CHILD:
++        related = el->last_child();
++        break;
++      case LYNX_NODE_PREV_SIBLING:
++        related = el->previous_sibling();
++        break;
++      case LYNX_NODE_NEXT_SIBLING:
++        related = el->next_sibling();
++        break;
++      default:
++        return kInvalidArgument;
++    }
++    if (related != nullptr &&
++        destroyed_signs_.count(related->impl_id()) == 0) {
++      *out_sign = related->impl_id();
++    }
++    return kOk;
++  }
++
++  Status SetAttribute(LynxSign sign, LynxStr name, const LynxValue* value) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (!IsValidUtf8(name) || name.len == 0) {
++      return kInvalidArgument;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (el->is_raw_text()) {
++      return kInvalidOperation;
++    }
++
++    lepus::Value decoded;
++    bool is_null = false;
++    status = DecodeValue(value, &decoded, &is_null);
++    if (status != kOk) {
++      return status;
++    }
++
++    const std::string name_str = ToString(name);
++    if (name_str == "id") {
++      if (!is_null && !decoded.IsString()) {
++        return kInvalidArgument;
++      }
++      el->SetIdSelector(is_null ? base::String() : decoded.String());
++    } else if (name_str == "class") {
++      if (!is_null && !decoded.IsString()) {
++        return kInvalidArgument;
++      }
++      ClassList old_classes = el->ReleaseClasses();
++      el->RemoveAllClass();
++      if (!is_null) {
++        const std::string& class_str = decoded.StdString();
++        ClassList classes;
++        size_t begin = 0;
++        while (begin < class_str.size()) {
++          while (begin < class_str.size() &&
++                 IsAsciiWhitespace(class_str[begin])) {
++            ++begin;
++          }
++          size_t end = begin;
++          while (end < class_str.size() && !IsAsciiWhitespace(class_str[end])) {
++            ++end;
++          }
++          if (end > begin) {
++            classes.emplace_back(class_str.substr(begin, end - begin));
++          }
++          begin = end;
++        }
++        if (!classes.empty()) {
++          el->SetClasses(std::move(classes));
++        }
++      }
++      el->OnClassChanged(old_classes, el->classes());
++    } else if (name_str == "style") {
++      if (!is_null && !decoded.IsString()) {
++        return kInvalidArgument;
++      }
++      el->RemoveAllInlineStyles();
++      if (!is_null) {
++        el->SetRawInlineStyles(decoded.String());
++      }
++    } else if (name_str.size() > 5 && name_str.compare(0, 5, "data-") == 0) {
++      const base::String key(name_str.substr(5));
++      if (is_null) {
++        el->RemoveDataset(key);
++      } else {
++        el->AddDataset(key, decoded);
++      }
++    } else {
++      el->SetAttribute(base::String(name_str),
++                       is_null ? lepus::Value() : decoded);
++    }
++    return kOk;
++  }
++
++  Status SetStyle(LynxSign sign, LynxStr property, const LynxValue* value) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (!IsValidUtf8(property) || property.len == 0) {
++      return kInvalidArgument;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (el->is_raw_text()) {
++      return kInvalidOperation;
++    }
++
++    const std::string prop_str = ToString(property);
++    const CSSPropertyID prop_id = CSSProperty::GetPropertyID(prop_str);
++    if (!CSSProperty::IsPropertyValid(prop_id)) {
++      return kInvalidArgument;
++    }
++
++    lepus::Value decoded;
++    bool is_null = false;
++    status = DecodeValue(value, &decoded, &is_null);
++    if (status != kOk) {
++      return status;
++    }
++    el->SetStyle(prop_id, is_null ? lepus::Value() : decoded);
++    return kOk;
++  }
++
++  Status AddStyleSheet(LynxStr content_type, LynxBytes data,
++                       LynxStyleSheet* out_sheet) {
++    Status status = CheckCall(out_sheet);
++    if (status != kOk) {
++      return status;
++    }
++    *out_sheet = 0;
++    if (!IsValidUtf8(content_type) || !IsValidBytes(data) || data.len == 0) {
++      return kInvalidArgument;
++    }
++    const std::string ct = ToString(content_type);
++    if (ct != kCompiledCssContentType) {
++      return kUnsupported;
++    }
++
++    CompileOptions options = CreateNativeCSSCompileOptions();
++    std::vector<uint8_t> bytes(data.data, data.data + data.len);
++    auto input = std::make_unique<lepus::ByteArrayInputStream>(std::move(bytes));
++    RuntimeCSSReader reader(std::move(input), options,
++                            kNativeCSSInlineVariablesEnabled);
++    auto fragment = std::make_unique<SharedCSSFragment>();
++    if (!reader.DecodeCSSFragment(fragment.get(), data.len) ||
++        reader.DecodedCSSFragmentEnd() != data.len) {
++      return kInvalidArgument;
++    }
++
++    auto wrapper =
++        fml::MakeRefCounted<SharedCSSFragmentWrapper>(std::move(fragment));
++    status = stylesheets_.Insert(wrapper, out_sheet);
++    if (status != kOk) {
++      return status;
++    }
++    manager_->AdoptStyleSheet(wrapper);
++    MarkSubtreeStyleDirty();
++    return kOk;
++  }
++
++  Status RemoveStyleSheet(LynxStyleSheet sheet_handle) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    auto wrapper = stylesheets_.Take(sheet_handle);
++    if (!wrapper.has_value()) {
++      return kInvalidHandle;
++    }
++    manager_->RemoveStyleSheet(*wrapper);
++    MarkSubtreeStyleDirty();
++    return kOk;
++  }
++
++  Status AddEventListener(LynxSign sign, LynxStr name, uint32_t flags,
++                          uint64_t tag, LynxListener* out_listener) {
++    Status status = CheckCall(out_listener);
++    if (status != kOk) {
++      return status;
++    }
++    *out_listener = 0;
++    constexpr uint32_t kValidFlags =
++        LYNX_LISTENER_STOP_PROPAGATION | LYNX_LISTENER_CAPTURE;
++    if ((flags & ~kValidFlags) != 0 || !IsValidUtf8(name) || name.len == 0) {
++      return kInvalidArgument;
++    }
++    if (on_event_ == nullptr || owner_runner_ == nullptr ||
++        !manager_->EnableEventHandleRefactor()) {
++      return kUnsupported;
++    }
++    if (!owner_runner_->RunsTasksOnCurrentThread()) {
++      return kWrongThread;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (el->is_raw_text()) {
++      return kInvalidOperation;
++    }
++
++    const bool is_capture = (flags & LYNX_LISTENER_CAPTURE) != 0;
++    const bool is_catch = (flags & LYNX_LISTENER_STOP_PROPAGATION) != 0;
++    event::EventListener::Options options(is_capture, false, false, false,
++                                          is_catch, false);
++    std::string event_name = ToString(name);
++
++    LynxListener handle = 0;
++    status = listeners_.Insert(
++        ListenerEntry{fml::RefPtr<Element>(el), 0, flags, tag, event_name,
++                      nullptr},
++        &handle);
++    if (status != kOk) {
++      return status;
++    }
++    ListenerEntry* entry = listeners_.Get(handle);
++    entry->handle = handle;
++    entry->listener = std::make_shared<NativeEventListener>(
++        weak_from_this(), handle, options);
++
++    if (!el->AddEventListener(event_name, entry->listener)) {
++      listeners_.Take(handle);
++      return kHostError;
++    }
++    RebuildPlatformEventSubscriptions(el);
++    *out_listener = handle;
++    return kOk;
++  }
++
++  Status RemoveEventListener(LynxListener listener_handle) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    auto entry = listeners_.Take(listener_handle);
++    if (!entry.has_value()) {
++      return kInvalidHandle;
++    }
++    entry->listener->set_removed(true);
++    entry->node->RemoveEventListener(entry->name, entry->listener);
++    RebuildPlatformEventSubscriptions(entry->node.get());
++    return kOk;
++  }
++
++  Status Invoke(LynxSign sign, LynxStr method, const LynxValue* params,
++                uint64_t tag) {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (!IsValidUtf8(method) || method.len == 0) {
++      return kInvalidArgument;
++    }
++    Element* el = ResolveElement(sign);
++    if (el == nullptr) {
++      return kInvalidHandle;
++    }
++    if (el->is_raw_text()) {
++      return kInvalidOperation;
++    }
++
++    lepus::Value decoded_params;
++    bool is_null = false;
++    status = DecodeValue(params, &decoded_params, &is_null);
++    if (status != kOk) {
++      return status;
++    }
++    if (is_null) {
++      decoded_params = lepus::Value(lepus::Dictionary::Create());
++    }
++
++    std::string method_str = ToString(method);
++    std::weak_ptr<Session> weak_session = weak_from_this();
++    auto runner = owner_runner_;
++    el->Invoke(
++        method_str, pub::ValueImplLepus(decoded_params),
++        [weak_session, runner, tag](int32_t code, const pub::Value& data) {
++          if (tag == 0 || runner == nullptr) {
++            return;
++          }
++          std::string content_type;
++          std::string payload;
++          lepus::Value lepus_data =
++              pub::ValueUtils::ConvertValueToLepusValue(data);
++          if (!lepus_data.IsEmpty()) {
++            content_type = "application/json";
++            payload = lepus::lepusValueToJSONString(lepus_data);
++          }
++          Status call_status = code == 0 ? kOk : kHostError;
++          runner->PostTask(
++              [weak_session, tag, call_status,
++               content_type = std::move(content_type),
++               payload = std::move(payload)]() {
++                if (auto session = weak_session.lock()) {
++                  session->DispatchInvokeResult(tag, call_status, content_type,
++                                                payload);
++                }
++              });
++        });
++    return kOk;
++  }
++
++  Status Flush() {
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (manager_->root() != root_.get()) {
++      return kHostError;
++    }
++    auto options = std::make_shared<PipelineOptions>();
++    options->pipeline_origin = "native_renderer";
++    PipelineScope pipeline_scope(tasm_, options);
++    manager_->SetNeedsLayout();
++    manager_->RequestResolve(options);
++    PruneDestroyedSigns();
++    return kOk;
++  }
++
++  // THREAD-SAFE: may be called from any thread.
++  Status Post(LynxTaskFn fn, void* task_userdata) {
++    if (fn == nullptr) {
++      return kInvalidArgument;
++    }
++    if (owner_runner_ == nullptr) {
++      return kUnsupported;
++    }
++    std::shared_ptr<PendingTask> pending;
++    {
++      std::lock_guard<std::mutex> lock(post_mutex_);
++      if (!active_.load(std::memory_order_acquire)) {
++        return kInvalidSession;
++      }
++      pending = std::make_shared<PendingTask>(fn, task_userdata);
++      if (pending_tasks_.size() >= 64) {
++        pending_tasks_.erase(
++            std::remove_if(pending_tasks_.begin(), pending_tasks_.end(),
++                           [](const std::weak_ptr<PendingTask>& w) {
++                             return w.expired();
++                           }),
++            pending_tasks_.end());
++      }
++      pending_tasks_.push_back(pending);
++    }
++    std::weak_ptr<Session> weak_session = weak_from_this();
++    owner_runner_->PostTask([weak_session, pending = std::move(pending)]() {
++      if (auto session = weak_session.lock()) {
++        session->ExecutePostedTask(pending);
++      } else {
++        pending->Cancel();
++      }
++    });
++    return kOk;
++  }
++
++  Status BeginRelease() {
++    Status status = CheckThread();
++    if (status != kOk) {
++      return status;
++    }
++    std::vector<std::weak_ptr<PendingTask>> to_cancel;
++    {
++      std::lock_guard<std::mutex> lock(post_mutex_);
++      if (!active_.exchange(false, std::memory_order_acq_rel)) {
++        return kInvalidSession;
++      }
++      to_cancel.swap(pending_tasks_);
++    }
++    on_event_ = nullptr;
++    userdata_ = nullptr;
++    for (auto& weak_task : to_cancel) {
++      if (auto task = weak_task.lock()) {
++        task->Cancel();
++      }
++    }
++    for (auto& pair : listeners_) {
++      pair.second.listener->set_removed(true);
++    }
++    if (dispatch_depth_ != 0) {
++      ScheduleCleanup();
++    } else {
++      FinalizeRelease();
++    }
++    return kOk;
++  }
++
++  void DispatchDomEvent(LynxListener listener_handle,
++                        const fml::RefPtr<event::Event>& event) {
++    if (!active_.load(std::memory_order_acquire) ||
++        owner_ != std::this_thread::get_id() || on_event_ == nullptr) {
++      return;
++    }
++    ListenerEntry* stored = listeners_.Get(listener_handle);
++    if (stored == nullptr || stored->listener->removed()) {
++      return;
++    }
++    const ListenerEntry entry = *stored;
++    const LynxOnEvent callback = on_event_;
++    void* userdata = userdata_;
++
++    LynxSign target_sign = LYNX_INVALID_SIGN;
++    if (auto target = event->target()) {
++      Element* target_el = static_cast<Element*>(target.get());
++      if (target_el != nullptr &&
++          destroyed_signs_.count(target_el->impl_id()) == 0) {
++        target_sign = target_el->impl_id();
++      }
++    }
++    LynxSign current_sign =
++        entry.node != nullptr ? entry.node->impl_id() : LYNX_INVALID_SIGN;
++
++    LynxEventPhase phase = LYNX_EVENT_PHASE_NONE;
++    switch (event->event_phase()) {
++      case event::Event::PhaseType::kCapturingPhase:
++        phase = LYNX_EVENT_PHASE_CAPTURING;
++        break;
++      case event::Event::PhaseType::kAtTarget:
++        phase = LYNX_EVENT_PHASE_AT_TARGET;
++        break;
++      case event::Event::PhaseType::kBubblingPhase:
++        phase = LYNX_EVENT_PHASE_BUBBLING;
++        break;
++      default:
++        break;
++    }
++
++    std::string event_name = event->type();
++    std::string content_type;
++    std::string payload;
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      if (!event->detail().IsEmpty()) {
++        content_type = "application/json";
++        payload = lepus::lepusValueToJSONString(event->detail());
++      }
++#if defined(__cpp_exceptions)
++    } catch (...) {
++      return;
++    }
++#endif
++
++    uint32_t actions = 0;
++    LynxEvent raw_event{};
++    raw_event.kind = LYNX_EVENT_DOM;
++    raw_event.struct_size = static_cast<uint32_t>(sizeof(LynxEvent));
++    raw_event.data.dom.target = target_sign;
++    raw_event.data.dom.current_target = current_sign;
++    raw_event.data.dom.listener = entry.handle;
++    raw_event.data.dom.phase = phase;
++    raw_event.data.dom.timestamp_ms = event->time_stamp();
++    raw_event.data.dom.tag = entry.tag;
++    raw_event.data.dom.name = {
++        event_name.empty() ? nullptr : event_name.data(), event_name.size()};
++    raw_event.data.dom.content_type = {
++        content_type.empty() ? nullptr : content_type.data(),
++        content_type.size()};
++    raw_event.data.dom.payload = {
++        payload.empty() ? nullptr
++                        : reinterpret_cast<const uint8_t*>(payload.data()),
++        payload.size()};
++    raw_event.data.dom.out_actions = &actions;
++
++    ++dispatch_depth_;
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      callback(userdata, renderer_, &raw_event);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++    }
++#endif
++    --dispatch_depth_;
++
++    if ((actions & LYNX_EVENT_ACTION_STOP_IMMEDIATE_PROPAGATION) != 0) {
++      event->set_is_stop_immediate_propagation(true);
++      event->set_is_stop_propagation(true);
++    } else if ((actions & LYNX_EVENT_ACTION_STOP_PROPAGATION) != 0) {
++      event->set_is_stop_propagation(true);
++    }
++  }
++
++  void DispatchInvokeResult(uint64_t tag, Status call_status,
++                            const std::string& content_type,
++                            const std::string& payload) {
++    if (!active_.load(std::memory_order_acquire) ||
++        owner_ != std::this_thread::get_id() || on_event_ == nullptr) {
++      return;
++    }
++    const LynxOnEvent callback = on_event_;
++    void* userdata = userdata_;
++
++    LynxEvent raw_event{};
++    raw_event.kind = LYNX_EVENT_INVOKE_RESULT;
++    raw_event.struct_size = static_cast<uint32_t>(sizeof(LynxEvent));
++    raw_event.data.invoke_result.tag = tag;
++    raw_event.data.invoke_result.call_status = call_status;
++    raw_event.data.invoke_result.reserved = 0;
++    raw_event.data.invoke_result.content_type = {
++        content_type.empty() ? nullptr : content_type.data(),
++        content_type.size()};
++    raw_event.data.invoke_result.payload = {
++        payload.empty() ? nullptr
++                        : reinterpret_cast<const uint8_t*>(payload.data()),
++        payload.size()};
++
++    ++dispatch_depth_;
++#if defined(__cpp_exceptions)
++    try {
++#endif
++      callback(userdata, renderer_, &raw_event);
++#if defined(__cpp_exceptions)
++    } catch (...) {
++    }
++#endif
++    --dispatch_depth_;
++  }
++
++  void ExecutePostedTask(const std::shared_ptr<PendingTask>& pending) {
++    if (!active_.load(std::memory_order_acquire) ||
++        owner_ != std::this_thread::get_id()) {
++      pending->Cancel();
++      return;
++    }
++    ++dispatch_depth_;
++    pending->RunLive(userdata_, renderer_);
++    --dispatch_depth_;
++  }
++
++  // ---- "lynx.element_query" v1 Read-Only Queries ----
++
++  Status QueryIsAlive(LynxSign sign, uint8_t* out_alive) {
++    Status status = CheckCall(out_alive);
++    if (status != kOk) {
++      return status;
++    }
++    *out_alive = (ResolveElement(sign) != nullptr &&
++                  LynxElementQuery::IsAlive(manager_, sign))
++                     ? 1
++                     : 0;
++    return kOk;
++  }
++
++  Status QueryGetIdentity(LynxSign sign, LynxIdentityVisitor visitor,
++                          void* userdata) {
++    if (visitor == nullptr) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    lynx::tasm::LynxElementIdentity ident;
++    if (!LynxElementQuery::GetIdentity(manager_, sign, ident)) {
++      return kInvalidHandle;
++    }
++    ::LynxElementIdentity raw{};
++    raw.sign = ident.sign;
++    raw.reserved = 0;
++    raw.tag = {ident.tag.empty() ? nullptr : ident.tag.data(),
++               ident.tag.size()};
++    raw.id = {ident.id.empty() ? nullptr : ident.id.data(), ident.id.size()};
++    visitor(userdata, &raw);
++    return kOk;
++  }
++
++  Status QueryGetChildren(LynxSign sign, LynxSignListVisitor visitor,
++                          void* userdata) {
++    if (visitor == nullptr) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    std::vector<int32_t> children;
++    if (!LynxElementQuery::GetChildrenSigns(manager_, sign, children)) {
++      return kInvalidHandle;
++    }
++    if (!destroyed_signs_.empty()) {
++      children.erase(
++          std::remove_if(children.begin(), children.end(),
++                         [this](int32_t child_sign) {
++                           return destroyed_signs_.count(child_sign) != 0;
++                         }),
++          children.end());
++    }
++    visitor(userdata, children.empty() ? nullptr : children.data(),
++            children.size());
++    return kOk;
++  }
++
++  Status QueryFindById(LynxSign root_sign, LynxStr id, LynxSign* out_sign) {
++    Status status = CheckCall(out_sign);
++    if (status != kOk) {
++      return status;
++    }
++    *out_sign = LYNX_INVALID_SIGN;
++    if (!IsValidUtf8(id)) {
++      return kInvalidArgument;
++    }
++    if (ResolveElement(root_sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    int32_t found = LynxElementQuery::FindById(manager_, root_sign, ToString(id));
++    if (found >= 0 && destroyed_signs_.count(found) == 0) {
++      *out_sign = found;
++    }
++    return kOk;
++  }
++
++  Status QueryGetPositionInfo(LynxSign sign,
++                              ::LynxElementPositionInfo* out_info) {
++    Status status = CheckCall(out_info);
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    lynx::tasm::LynxElementPositionInfo info;
++    if (!LynxElementQuery::GetPositionInfo(manager_, sign, info)) {
++      return kInvalidHandle;
++    }
++    out_info->left = info.left;
++    out_info->top = info.top;
++    out_info->width = info.width;
++    out_info->height = info.height;
++    out_info->padding_left = info.padding_left;
++    out_info->padding_top = info.padding_top;
++    out_info->padding_right = info.padding_right;
++    out_info->padding_bottom = info.padding_bottom;
++    out_info->margin_left = info.margin_left;
++    out_info->margin_top = info.margin_top;
++    out_info->margin_right = info.margin_right;
++    out_info->margin_bottom = info.margin_bottom;
++    out_info->border_left_width = info.border_left_width;
++    out_info->border_top_width = info.border_top_width;
++    out_info->border_right_width = info.border_right_width;
++    out_info->border_bottom_width = info.border_bottom_width;
++    return kOk;
++  }
++
++  Status QueryGetAttribute(LynxSign sign, LynxStr name,
++                           LynxValueVisitor visitor, void* userdata) {
++    if (visitor == nullptr || !IsValidUtf8(name)) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    lepus::Value val =
++        LynxElementQuery::GetAttribute(manager_, sign, ToString(name));
++    LynxValue raw{};
++    std::string str_backing;
++    if (val.IsNil() || val.IsUndefined()) {
++      raw.tag = LYNX_VALUE_NULL;
++    } else if (val.IsBool()) {
++      raw.tag = LYNX_VALUE_BOOL;
++      raw.data.boolean = val.Bool() ? 1 : 0;
++    } else if (val.IsInt32()) {
++      raw.tag = LYNX_VALUE_I64;
++      raw.data.i64 = val.Int32();
++    } else if (val.IsInt64()) {
++      raw.tag = LYNX_VALUE_I64;
++      raw.data.i64 = val.Int64();
++    } else if (val.IsUInt32()) {
++      raw.tag = LYNX_VALUE_I64;
++      raw.data.i64 = static_cast<int64_t>(val.UInt32());
++    } else if (val.IsUInt64()) {
++      raw.tag = LYNX_VALUE_I64;
++      raw.data.i64 = static_cast<int64_t>(val.UInt64());
++    } else if (val.IsNumber()) {
++      raw.tag = LYNX_VALUE_F64;
++      raw.data.f64 = val.Number();
++    } else if (val.IsString()) {
++      str_backing = val.StdString();
++      raw.tag = LYNX_VALUE_STR;
++      raw.data.str = {str_backing.empty() ? nullptr : str_backing.data(),
++                      str_backing.size()};
++    } else if (val.IsByteArray()) {
++      auto bytes = val.ByteArray();
++      raw.tag = LYNX_VALUE_BYTES;
++      raw.data.bytes = {bytes->GetLength() == 0 ? nullptr : bytes->GetPtr(),
++                        bytes->GetLength()};
++    } else if (val.IsArray() || val.IsTable()) {
++      str_backing = lepus::lepusValueToJSONString(val);
++      raw.tag = LYNX_VALUE_JSON;
++      raw.data.str = {str_backing.empty() ? nullptr : str_backing.data(),
++                      str_backing.size()};
++    } else {
++      raw.tag = LYNX_VALUE_NULL;
++    }
++    visitor(userdata, &raw);
++    return kOk;
++  }
++
++  Status QueryGetAttributesJson(LynxSign sign, LynxStrVisitor visitor,
++                                void* userdata) {
++    if (visitor == nullptr) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    lepus::Value attrs = LynxElementQuery::GetAttributes(manager_, sign);
++    std::string json = attrs.IsTable() ? lepus::lepusValueToJSONString(attrs)
++                                       : std::string("{}");
++    visitor(userdata, {json.empty() ? nullptr : json.data(), json.size()});
++    return kOk;
++  }
++
++  Status QueryGetDatasetJson(LynxSign sign, LynxStrVisitor visitor,
++                             void* userdata) {
++    if (visitor == nullptr) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    lepus::Value dataset = LynxElementQuery::GetDataset(manager_, sign);
++    std::string json = dataset.IsTable()
++                           ? lepus::lepusValueToJSONString(dataset)
++                           : std::string("{}");
++    visitor(userdata, {json.empty() ? nullptr : json.data(), json.size()});
++    return kOk;
++  }
++
++  Status QueryToJson(LynxSign root_sign, LynxStrVisitor visitor,
++                     void* userdata) {
++    if (visitor == nullptr) {
++      return kInvalidArgument;
++    }
++    Status status = CheckCall();
++    if (status != kOk) {
++      return status;
++    }
++    if (ResolveElement(root_sign) == nullptr) {
++      return kInvalidHandle;
++    }
++    std::string json = LynxElementQuery::ToJSONString(manager_, root_sign);
++    visitor(userdata, {json.empty() ? nullptr : json.data(), json.size()});
++    return kOk;
++  }
++
++ private:
++  struct ListenerEntry {
++    fml::RefPtr<Element> node;
++    LynxListener handle;
++    uint32_t flags;
++    uint64_t tag;
++    std::string name;
++    std::shared_ptr<NativeEventListener> listener;
++  };
++
++  Element* ResolveElement(LynxSign sign) const {
++    if (sign < 0 || manager_ == nullptr || destroyed_signs_.count(sign) != 0) {
++      return nullptr;
++    }
++    if (root_ != nullptr && root_->impl_id() == sign) {
++      return root_.get();
++    }
++    if (auto* node_manager = manager_->node_manager()) {
++      return node_manager->Get(sign);
++    }
++    return nullptr;
++  }
++
++  void PruneDestroyedSigns() {
++    if (destroyed_signs_.empty() || manager_ == nullptr ||
++        manager_->node_manager() == nullptr) {
++      return;
++    }
++    auto* node_manager = manager_->node_manager();
++    for (auto it = destroyed_signs_.begin(); it != destroyed_signs_.end();) {
++      if (node_manager->Get(*it) == nullptr) {
++        it = destroyed_signs_.erase(it);
++      } else {
++        ++it;
++      }
++    }
++  }
++
++  static bool IsAncestor(Element* node, Element* candidate) {
++    for (Element* curr = node; curr != nullptr; curr = curr->parent()) {
++      if (curr == candidate) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  Status CheckCall() const {
++    Status status = CheckThread();
++    if (status != kOk) {
++      return status;
++    }
++    return active_.load(std::memory_order_acquire) ? kOk : kInvalidSession;
++  }
++
++  template <typename T>
++  Status CheckCall(T* out) const {
++    if (out == nullptr) {
++      return kInvalidArgument;
++    }
++    return CheckCall();
++  }
++
++  void MarkSubtreeStyleDirty() {
++    if (root_ != nullptr) {
++      root_->ApplyFunctionRecursive(
++          [](auto element) { element->MarkStyleDirty(false); });
++    }
++  }
++
++  void RebuildPlatformEventSubscriptions(Element* node) {
++    node->ResetEventHandlers();
++    struct SubKey {
++      std::string type;
++      std::string name;
++      bool operator==(const SubKey& o) const {
++        return type == o.type && name == o.name;
++      }
++    };
++    std::vector<SubKey> registered;
++    for (const auto& pair : listeners_) {
++      const ListenerEntry& entry = pair.second;
++      if (entry.node.get() != node) {
++        continue;
++      }
++      const bool is_capture = (entry.flags & LYNX_LISTENER_CAPTURE) != 0;
++      const bool is_catch = (entry.flags & LYNX_LISTENER_STOP_PROPAGATION) != 0;
++      const char* bind_type =
++          is_capture ? (is_catch ? kEventCaptureCatch : kEventCaptureBind)
++                     : (is_catch ? kEventCatchEvent : kEventBindEvent);
++      SubKey key{bind_type, entry.name};
++      if (std::find(registered.begin(), registered.end(), key) ==
++          registered.end()) {
++        registered.push_back(key);
++        EventHandler handler(base::String(bind_type), base::String(entry.name),
++                             base::String());
++        node->SetEventHandler(base::String(entry.name), &handler);
++      }
++    }
++    node->MarkPropsDirty();
++  }
++
++  void ScheduleCleanup() {
++    if (cleanup_scheduled_ || owner_runner_ == nullptr) {
++      return;
++    }
++    cleanup_scheduled_ = true;
++    auto self = shared_from_this();
++    owner_runner_->PostTask([self]() { self->RunCleanup(); });
++  }
++
++  void RunCleanup() {
++    cleanup_scheduled_ = false;
++    if (dispatch_depth_ != 0) {
++      ScheduleCleanup();
++      return;
++    }
++    deferred_nodes_.clear();
++    PruneDestroyedSigns();
++    if (!active_.load(std::memory_order_acquire)) {
++      FinalizeRelease();
++    }
++  }
++
++  void ClearRootState(bool flush_cleanup) noexcept {
++    auto sheets = stylesheets_.TakeAll();
++    if (manager_ != nullptr) {
++      for (const auto& sheet : sheets) {
++        manager_->RemoveStyleSheet(sheet);
++      }
++    }
++    if (root_ != nullptr) {
++      while (root_->GetChildCount() > 0) {
++        Element* child = root_->GetChildAt(root_->GetChildCount() - 1);
++        root_->RemoveNode(fml::RefPtr<Element>(child), false);
++      }
++      if (flush_cleanup && manager_ != nullptr &&
++          manager_->root() == root_.get() && release_options_ != nullptr) {
++        PipelineScope scope(tasm_, release_options_);
++        manager_->SetNeedsLayout();
++        manager_->RequestResolve(release_options_);
++      }
++    }
++    if (manager_ != nullptr && manager_->root() == root_.get()) {
++      manager_->SetRoot(nullptr);
++      manager_->SetRootOnLayout(-1);
++    }
++    if (manager_ != nullptr && manager_->GetPageElement() == root_.get()) {
++      manager_->SetFiberPageElement(nullptr);
++    }
++    owned_elements_.clear();
++    destroyed_signs_.clear();
++    root_ = nullptr;
++    root_sign_ = LYNX_INVALID_SIGN;
++  }
++
++  void RestorePageConfig() noexcept {
++    if (page_config_replaced_ && tasm_ != nullptr) {
++      tasm_->SetPageConfig(previous_page_config_);
++      tasm_->SetPageConfigClient();
++      page_config_replaced_ = false;
++    }
++  }
++
++  void RollbackInitialize() noexcept {
++    if (template_lifecycle_started_ && tasm_ != nullptr) {
++      tasm_->EndNativeRendererSession();
++      template_lifecycle_started_ = false;
++    }
++    ClearRootState(false);
++    RestorePageConfig();
++  }
++
++  void FinalizeRelease() noexcept {
++    if (finalized_) {
++      return;
++    }
++    finalized_ = true;
++    for (auto& pair : listeners_) {
++      pair.second.listener->set_removed(true);
++      pair.second.node->RemoveEventListener(pair.second.name,
++                                            pair.second.listener);
++    }
++    listeners_.clear();
++    deferred_nodes_.clear();
++    destroyed_signs_.clear();
++    if (template_lifecycle_started_ && tasm_ != nullptr) {
++      tasm_->EndNativeRendererSession();
++      template_lifecycle_started_ = false;
++    }
++    ClearRootState(true);
++    RestorePageConfig();
++    Hosts().Release(host_);
++  }
++
++  LynxHost host_{0};
++  LynxRenderer renderer_{0};
++  TemplateAssembler* tasm_{nullptr};
++  ElementManager* manager_{nullptr};
++  fml::RefPtr<fml::TaskRunner> owner_runner_;
++  std::shared_ptr<PageConfig> previous_page_config_;
++  std::shared_ptr<PipelineOptions> release_options_;
++  void* userdata_{nullptr};
++  LynxOnEvent on_event_{nullptr};
++  std::thread::id owner_;
++  fml::RefPtr<PageElement> root_;
++  LynxSign root_sign_{LYNX_INVALID_SIGN};
++  std::unordered_map<LynxSign, fml::RefPtr<Element>> owned_elements_;
++  std::unordered_set<LynxSign> destroyed_signs_;
++  HandleTable<ListenerEntry> listeners_;
++  HandleTable<fml::RefPtr<SharedCSSFragmentWrapper>> stylesheets_;
++  std::vector<fml::RefPtr<Element>> deferred_nodes_;
++  std::mutex post_mutex_;
++  std::vector<std::weak_ptr<PendingTask>> pending_tasks_;
++  size_t dispatch_depth_{0};
++  std::atomic<bool> active_{true};
++  bool page_config_replaced_{false};
++  bool template_lifecycle_started_{false};
++  bool cleanup_scheduled_{false};
++  bool finalized_{false};
++};
++
++void NativeEventListener::Invoke(fml::RefPtr<event::Event> event) {
++  if (removed() || event == nullptr) {
++    return;
++  }
++  if (auto session = session_.lock()) {
++    session->DispatchDomEvent(handle_, event);
++  }
++}
++
++// ---- C API Trampolines ----
++
++template <typename Fn>
++Status WithSession(LynxRenderer renderer, Fn&& fn) {
++  return Protect([&]() -> Status {
++    auto session = Renderers().Get(renderer);
++    if (session == nullptr) {
++      return kInvalidSession;
++    }
++    return fn(*session);
++  });
++}
++
++// ---- "lynx.element_query" v1 Extension Trampolines ----
++
++Status ApiQueryIsAlive(LynxRenderer renderer, LynxSign sign,
++                       uint8_t* out_alive) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryIsAlive(sign, out_alive);
++  });
++}
++
++Status ApiQueryGetIdentity(LynxRenderer renderer, LynxSign sign,
++                           LynxIdentityVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetIdentity(sign, visitor, userdata);
++  });
++}
++
++Status ApiQueryGetChildren(LynxRenderer renderer, LynxSign sign,
++                           LynxSignListVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetChildren(sign, visitor, userdata);
++  });
++}
++
++Status ApiQueryFindById(LynxRenderer renderer, LynxSign root_sign, LynxStr id,
++                        LynxSign* out_sign) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryFindById(root_sign, id, out_sign);
++  });
++}
++
++Status ApiQueryGetPositionInfo(LynxRenderer renderer, LynxSign sign,
++                               ::LynxElementPositionInfo* out_info) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetPositionInfo(sign, out_info);
++  });
++}
++
++Status ApiQueryGetAttribute(LynxRenderer renderer, LynxSign sign, LynxStr name,
++                            LynxValueVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetAttribute(sign, name, visitor, userdata);
++  });
++}
++
++Status ApiQueryGetAttributesJson(LynxRenderer renderer, LynxSign sign,
++                                 LynxStrVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetAttributesJson(sign, visitor, userdata);
++  });
++}
++
++Status ApiQueryGetDatasetJson(LynxRenderer renderer, LynxSign sign,
++                              LynxStrVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryGetDatasetJson(sign, visitor, userdata);
++  });
++}
++
++Status ApiQueryToJson(LynxRenderer renderer, LynxSign root_sign,
++                      LynxStrVisitor visitor, void* userdata) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.QueryToJson(root_sign, visitor, userdata);
++  });
++}
++
++constexpr LynxElementQueryExtV1 kElementQueryExtV1 = {
++    /* version */ LYNX_EXT_ELEMENT_QUERY_VERSION,
++    /* reserved */ 0,
++    /* struct_size */ sizeof(LynxElementQueryExtV1),
++    /* is_alive */ &ApiQueryIsAlive,
++    /* get_identity */ &ApiQueryGetIdentity,
++    /* get_children */ &ApiQueryGetChildren,
++    /* find_by_id */ &ApiQueryFindById,
++    /* get_position_info */ &ApiQueryGetPositionInfo,
++    /* get_attribute */ &ApiQueryGetAttribute,
++    /* get_attributes_json */ &ApiQueryGetAttributesJson,
++    /* get_dataset_json */ &ApiQueryGetDatasetJson,
++    /* to_json */ &ApiQueryToJson,
++};
++
++Status ApiAcquire(LynxHost host, const LynxSessionConfig* config,
++                  LynxSession* out_session) {
++  return Protect([&]() -> Status {
++    if (out_session == nullptr) {
++      return kInvalidArgument;
++    }
++    *out_session = {0, LYNX_INVALID_SIGN, 0};
++    if (host == 0 || config == nullptr ||
++        config->struct_size < sizeof(LynxSessionConfig) ||
++        config->flags != 0 || config->on_event == nullptr) {
++      return kInvalidArgument;
++    }
++
++    TemplateAssembler* tasm = nullptr;
++    Status status = Hosts().Reserve(host, &tasm);
++    if (status != kOk) {
++      return status;
++    }
++
++    auto session = std::make_shared<Session>(host, tasm, config->userdata,
++                                             config->on_event);
++    LynxSign root = LYNX_INVALID_SIGN;
++    status = session->Initialize(&root);
++    if (status != kOk) {
++      Hosts().Release(host);
++      return status;
++    }
++
++    LynxRenderer handle = Renderers().Insert(host, session);
++    if (handle == 0) {
++      session->BeginRelease();
++      return kResourceExhausted;
++    }
++    session->set_renderer_handle(handle);
++    *out_session = {handle, root, 0};
++    return kOk;
++  });
++}
++
++Status ApiRelease(LynxRenderer renderer) {
++  return Protect([&]() -> Status {
++    auto session = Renderers().Get(renderer);
++    if (session == nullptr) {
++      return kInvalidSession;
++    }
++    Status status = session->BeginRelease();
++    if (status != kOk) {
++      return status;
++    }
++    Renderers().Remove(renderer, session);
++    return kOk;
++  });
++}
++
++const void* ApiGetExtension(LynxRenderer renderer, LynxStr name,
++                            uint32_t min_version) {
++  if (!IsValidUtf8(name)) {
++    return nullptr;
++  }
++  const std::string ext_name = ToString(name);
++  if (ext_name == LYNX_EXT_ELEMENT_QUERY_NAME &&
++      min_version <= LYNX_EXT_ELEMENT_QUERY_VERSION) {
++    if (renderer == 0) {
++      return &kElementQueryExtV1;
++    }
++    auto session = Renderers().Get(renderer);
++    if (session == nullptr || session->CheckThread() != kOk) {
++      return nullptr;
++    }
++    return &kElementQueryExtV1;
++  }
++  return nullptr;
++}
++
++Status ApiCreateElement(LynxRenderer renderer, LynxStr tag,
++                        LynxSign* out_sign) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.CreateElement(tag, out_sign); });
++}
++
++Status ApiCreateRawText(LynxRenderer renderer, LynxStr text,
++                        LynxSign* out_sign) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.CreateRawText(text, out_sign);
++  });
++}
++
++Status ApiSetRawText(LynxRenderer renderer, LynxSign sign, LynxStr text) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.SetRawText(sign, text); });
++}
++
++Status ApiAppendChild(LynxRenderer renderer, LynxSign parent, LynxSign child) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.AppendChild(parent, child); });
++}
++
++Status ApiInsertBefore(LynxRenderer renderer, LynxSign anchor, LynxSign child) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.InsertBefore(anchor, child); });
++}
++
++Status ApiRemoveNode(LynxRenderer renderer, LynxSign sign) {
++  return WithSession(renderer, [&](Session& s) { return s.RemoveNode(sign); });
++}
++
++Status ApiDestroyNode(LynxRenderer renderer, LynxSign sign) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.DestroyNode(sign); });
++}
++
++Status ApiGetRelatedNode(LynxRenderer renderer, LynxSign sign,
++                         LynxNodeRelation relation, LynxSign* out_sign) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.GetRelatedNode(sign, relation, out_sign);
++  });
++}
++
++Status ApiSetAttribute(LynxRenderer renderer, LynxSign sign, LynxStr name,
++                       const LynxValue* value) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.SetAttribute(sign, name, value);
++  });
++}
++
++Status ApiSetStyle(LynxRenderer renderer, LynxSign sign, LynxStr property,
++                   const LynxValue* value) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.SetStyle(sign, property, value);
++  });
++}
++
++Status ApiAddStyleSheet(LynxRenderer renderer, LynxStr content_type,
++                        LynxBytes data, LynxStyleSheet* out_sheet) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.AddStyleSheet(content_type, data, out_sheet);
++  });
++}
++
++Status ApiRemoveStyleSheet(LynxRenderer renderer, LynxStyleSheet sheet) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.RemoveStyleSheet(sheet); });
++}
++
++Status ApiAddEventListener(LynxRenderer renderer, LynxSign sign, LynxStr name,
++                           uint32_t flags, uint64_t tag,
++                           LynxListener* out_listener) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.AddEventListener(sign, name, flags, tag, out_listener);
++  });
++}
++
++Status ApiRemoveEventListener(LynxRenderer renderer, LynxListener listener) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.RemoveEventListener(listener);
++  });
++}
++
++Status ApiInvoke(LynxRenderer renderer, LynxSign sign, LynxStr method,
++                 const LynxValue* params, uint64_t tag) {
++  return WithSession(renderer, [&](Session& s) {
++    return s.Invoke(sign, method, params, tag);
++  });
++}
++
++Status ApiFlush(LynxRenderer renderer) {
++  return WithSession(renderer, [&](Session& s) { return s.Flush(); });
++}
++
++Status ApiPost(LynxRenderer renderer, LynxTaskFn fn, void* task_userdata) {
++  return WithSession(renderer,
++                     [&](Session& s) { return s.Post(fn, task_userdata); });
++}
++
++constexpr LynxRendererApi kApiV1 = {
++    /* abi_version */ LYNX_RENDERER_ABI_VERSION,
++    /* reserved */ 0,
++    /* struct_size */ sizeof(LynxRendererApi),
++    /* capabilities */ LYNX_CAP_POST | LYNX_CAP_INLINE_STYLE | LYNX_CAP_INVOKE |
++        LYNX_CAP_COMPILED_CSS,
++    /* acquire */ &ApiAcquire,
++    /* release */ &ApiRelease,
++    /* get_extension */ &ApiGetExtension,
++    /* create_element */ &ApiCreateElement,
++    /* create_raw_text */ &ApiCreateRawText,
++    /* set_raw_text */ &ApiSetRawText,
++    /* append_child */ &ApiAppendChild,
++    /* insert_before */ &ApiInsertBefore,
++    /* remove_node */ &ApiRemoveNode,
++    /* destroy_node */ &ApiDestroyNode,
++    /* get_related_node */ &ApiGetRelatedNode,
++    /* set_attribute */ &ApiSetAttribute,
++    /* set_style */ &ApiSetStyle,
++    /* add_style_sheet */ &ApiAddStyleSheet,
++    /* remove_style_sheet */ &ApiRemoveStyleSheet,
++    /* add_event_listener */ &ApiAddEventListener,
++    /* remove_event_listener */ &ApiRemoveEventListener,
++    /* invoke */ &ApiInvoke,
++    /* flush */ &ApiFlush,
++    /* post */ &ApiPost,
++};
++
++}  // namespace
++
++LynxHost RegisterNativeRendererHost(TemplateAssembler* tasm) {
++#if defined(__cpp_exceptions)
++  try {
++#endif
++    return Hosts().Register(tasm);
++#if defined(__cpp_exceptions)
++  } catch (...) {
++    return 0;
++  }
++#endif
++}
++
++bool UnregisterNativeRendererHost(LynxHost host) {
++#if defined(__cpp_exceptions)
++  try {
++#endif
++    return Hosts().Unregister(host);
++#if defined(__cpp_exceptions)
++  } catch (...) {
++    return false;
++  }
++#endif
++}
++
++bool UnregisterNativeRendererHost(LynxHost host,
++                                  TemplateAssembler* expected_tasm) {
++#if defined(__cpp_exceptions)
++  try {
++#endif
++    return Hosts().Owns(host, expected_tasm) && Hosts().Unregister(host);
++#if defined(__cpp_exceptions)
++  } catch (...) {
++    return false;
++  }
++#endif
++}
++
++bool DestroyNativeRendererHost(LynxHost host,
++                               TemplateAssembler* expected_tasm) {
++#if defined(__cpp_exceptions)
++  try {
++#endif
++    if (!Hosts().Owns(host, expected_tasm)) {
++      return false;
++    }
++    for (const auto& session : Renderers().GetForHost(host)) {
++      if (session->BeginRelease() != kOk) {
++        return false;
++      }
++      Renderers().Remove(session->renderer_handle(), session);
++    }
++    return Hosts().Unregister(host);
++#if defined(__cpp_exceptions)
++  } catch (...) {
++    return false;
++  }
++#endif
++}
++
++}  // namespace tasm
++}  // namespace lynx
++
++extern "C" LYNX_EXPORT const void* lynx_renderer_get_api(uint32_t abi_version) {
++  if (abi_version == LYNX_RENDERER_ABI_VERSION) {
++    return &lynx::tasm::kApiV1;
++  }
++  return nullptr;
++}
+diff --git a/core/renderer/native_renderer.h b/core/renderer/native_renderer.h
+new file mode 100644
+index 000000000..12fc9b968
+--- /dev/null
++++ b/core/renderer/native_renderer.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Lynx Authors. All rights reserved.
++// Licensed under the Apache License Version 2.0 that can be found in the
++// LICENSE file in the root directory of this source tree.
++
++#ifndef CORE_RENDERER_NATIVE_RENDERER_H_
++#define CORE_RENDERER_NATIVE_RENDERER_H_
++
++#include "core/public/lynx_renderer.h"
++
++namespace lynx {
++namespace tasm {
++
++class TemplateAssembler;
++
++// Registers a TemplateAssembler instance on its owner thread and returns a
++// nonzero opaque host handle (0 on failure).
++LynxHost RegisterNativeRendererHost(TemplateAssembler* tasm);
++
++// Unregisters a host handle on its owner thread when no session is acquired.
++bool UnregisterNativeRendererHost(LynxHost host);
++bool UnregisterNativeRendererHost(LynxHost host,
++                                  TemplateAssembler* expected_tasm);
++
++// Releases any active session associated with `host` and unregisters `host` on
++// its owner thread (used during Android/platform host teardown).
++bool DestroyNativeRendererHost(LynxHost host, TemplateAssembler* expected_tasm);
++
++}  // namespace tasm
++}  // namespace lynx
++
++#endif  // CORE_RENDERER_NATIVE_RENDERER_H_
+diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
+new file mode 100644
+index 000000000..2933e76fe
+--- /dev/null
++++ b/core/renderer/native_renderer_unittest.cc
+@@ -0,0 +1,747 @@
++// Copyright 2026 The Lynx Authors. All rights reserved.
++// Licensed under the Apache License Version 2.0 that can be found in the
++// LICENSE file in the root directory of this source tree.
++
++#include "core/renderer/native_renderer.h"
++
++#include <atomic>
++#include <cstdlib>
++#include <fstream>
++#include <iterator>
++#include <memory>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "base/include/fml/message_loop.h"
++#include "core/event/event.h"
++#include "core/event/event_dispatcher.h"
++#include "core/renderer/css/css_decoder.h"
++#include "core/renderer/dom/fiber/raw_text_element.h"
++#include "core/renderer/dom/testing/fiber_element_test.h"
++#include "core/renderer/tasm/react/testing/mock_painting_context.h"
++#include "core/runtime/lepus/bindings/style/shared_css_fragment_wrapper.h"
++#include "core/shell/testing/mock_tasm_delegate.h"
++#include "core/template_bundle/template_codec/binary_encoder/css_encoder/css_parser.h"
++#include "core/template_bundle/template_codec/binary_encoder/template_binary_writer.h"
++#include "core/template_bundle/template_codec/compile_options.h"
++#include "third_party/googletest/googletest/include/gtest/gtest.h"
++#include "third_party/rapidjson/document.h"
++
++namespace lynx {
++namespace tasm {
++namespace testing {
++namespace {
++
++LynxStr Str(const char* s) { return {s, std::char_traits<char>::length(s)}; }
++
++LynxValue StrVal(const char* s) {
++  LynxValue v{};
++  v.tag = LYNX_VALUE_STR;
++  v.data.str = Str(s);
++  return v;
++}
++
++LynxValue BoolVal(bool b) {
++  LynxValue v{};
++  v.tag = LYNX_VALUE_BOOL;
++  v.data.boolean = b ? 1 : 0;
++  return v;
++}
++
++LynxValue I64Val(int64_t n) {
++  LynxValue v{};
++  v.tag = LYNX_VALUE_I64;
++  v.data.i64 = n;
++  return v;
++}
++
++LynxValue F64Val(double d) {
++  LynxValue v{};
++  v.tag = LYNX_VALUE_F64;
++  v.data.f64 = d;
++  return v;
++}
++
++LynxValue JsonVal(const char* j) {
++  LynxValue v{};
++  v.tag = LYNX_VALUE_JSON;
++  v.data.str = Str(j);
++  return v;
++}
++
++class CSSFragmentEncoder : public TemplateBinaryWriter {
++ public:
++  CSSFragmentEncoder(CSSParser* parser, const CompileOptions& options)
++      : TemplateBinaryWriter(nullptr, runtime::VMContextType, false, nullptr,
++                             parser, nullptr, nullptr, nullptr, nullptr, "", "",
++                             "", "", "", "", {}, options, lepus::Value(),
++                             lepus::Value(), {}, nullptr) {}
++
++  std::vector<uint8_t> Encode(encoder::SharedCSSFragment* fragment) {
++    return EncodeCSSFragmentToVector(fragment);
++  }
++};
++
++std::vector<uint8_t> EncodeClassStyleSheet() {
++  CompileOptions options = CreateNativeCSSCompileOptions();
++  CSSParser parser(options);
++  rapidjson::Document rules;
++  rules.Parse(R"([{
++    "type": "StyleRule",
++    "selectorText": {"value": ".compiled", "loc": {"line": 1, "column": 1}},
++    "style": [{"name": "width", "value": "123px", "keyLoc": {"line": 1, "column": 13}}],
++    "variables": {}
++  }])");
++  if (rules.HasParseError()) {
++    return {};
++  }
++  auto fragment = parser.ParseExternalFragment(rules, "/native.css");
++  if (fragment == nullptr) {
++    return {};
++  }
++  CSSFragmentEncoder encoder(&parser, options);
++  return encoder.Encode(fragment.get());
++}
++
++struct CallbackState {
++  const LynxRendererApi* api{nullptr};
++  int dom_count{0};
++  int invoke_count{0};
++  bool stop_propagation_on_tag{false};
++  uint64_t stop_tag{0};
++  std::vector<uint64_t> seen_tags;
++  LynxSign last_target{LYNX_INVALID_SIGN};
++  LynxSign last_current_target{LYNX_INVALID_SIGN};
++  LynxListener last_listener{0};
++  LynxEventPhase last_phase{LYNX_EVENT_PHASE_NONE};
++  std::string last_name;
++  std::string last_payload;
++};
++
++LynxStatus OnEvent(void* userdata, LynxRenderer /*renderer*/,
++                   const LynxEvent* event) {
++  auto* state = static_cast<CallbackState*>(userdata);
++  if (event->kind == LYNX_EVENT_DOM) {
++    const auto& dom = event->data.dom;
++    ++state->dom_count;
++    state->seen_tags.push_back(dom.tag);
++    state->last_target = dom.target;
++    state->last_current_target = dom.current_target;
++    state->last_listener = dom.listener;
++    state->last_phase = dom.phase;
++    state->last_name.assign(dom.name.data ? dom.name.data : "", dom.name.len);
++    state->last_payload.assign(
++        dom.payload.data ? reinterpret_cast<const char*>(dom.payload.data) : "",
++        dom.payload.len);
++    if (state->stop_propagation_on_tag && dom.tag == state->stop_tag &&
++        dom.out_actions != nullptr) {
++      *dom.out_actions |= LYNX_EVENT_ACTION_STOP_PROPAGATION;
++    }
++  } else if (event->kind == LYNX_EVENT_INVOKE_RESULT) {
++    ++state->invoke_count;
++  }
++  return LYNX_STATUS_OK;
++}
++
++class RunnerTasmDelegate : public test::MockTasmDelegate {
++ public:
++  explicit RunnerTasmDelegate(fml::RefPtr<fml::TaskRunner> runner)
++      : runner_(std::move(runner)) {}
++
++  fml::RefPtr<fml::TaskRunner> GetLepusTimedTaskRunner() override {
++    return runner_;
++  }
++
++ private:
++  fml::RefPtr<fml::TaskRunner> runner_;
++};
++
++class NativeRendererHarness {
++ public:
++  NativeRendererHarness()
++      : loop_(fml::MessageLoop::EnsureInitializedForCurrentThread()),
++        delegate_(loop_.GetTaskRunner()) {
++    LynxEnvConfig env(1080, 1920, 1.f, 1.f);
++    auto manager = std::make_unique<ElementManager>(
++        std::make_unique<MockPaintingContext>(), &delegate_, env);
++    manager_ = manager.get();
++    tasm_ = std::make_unique<TemplateAssembler>(delegate_, std::move(manager),
++                                                &delegate_, 0);
++  }
++
++  fml::MessageLoop& loop_;
++  RunnerTasmDelegate delegate_;
++  ElementManager* manager_{nullptr};
++  std::unique_ptr<TemplateAssembler> tasm_;
++};
++
++TEST(NativeRendererApiTest, NegotiatesV1TableAndCapabilities) {
++  EXPECT_EQ(lynx_renderer_get_api(0), nullptr);
++  EXPECT_EQ(lynx_renderer_get_api(2), nullptr);
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  ASSERT_NE(api, nullptr);
++  EXPECT_EQ(api->abi_version, LYNX_RENDERER_ABI_VERSION);
++  EXPECT_EQ(api->reserved, 0u);
++  EXPECT_EQ(api->struct_size, sizeof(LynxRendererApi));
++  EXPECT_NE(api->capabilities & LYNX_CAP_POST, 0u);
++  EXPECT_NE(api->capabilities & LYNX_CAP_INLINE_STYLE, 0u);
++  EXPECT_NE(api->capabilities & LYNX_CAP_INVOKE, 0u);
++  EXPECT_NE(api->capabilities & LYNX_CAP_COMPILED_CSS, 0u);
++  EXPECT_EQ(api->get_extension(0, Str("nonexistent"), 1), nullptr);
++  const auto* query_ext = static_cast<const LynxElementQueryExtV1*>(
++      api->get_extension(0, Str(LYNX_EXT_ELEMENT_QUERY_NAME),
++                         LYNX_EXT_ELEMENT_QUERY_VERSION));
++  ASSERT_NE(query_ext, nullptr);
++  EXPECT_EQ(query_ext->version, LYNX_EXT_ELEMENT_QUERY_VERSION);
++  EXPECT_EQ(query_ext->reserved, 0u);
++  EXPECT_EQ(query_ext->struct_size, sizeof(LynxElementQueryExtV1));
++  EXPECT_EQ(api->get_extension(0, Str(LYNX_EXT_ELEMENT_QUERY_NAME), 99),
++            nullptr);
++}
++
++TEST(NativeRendererApiTest, TreeTopologySsotAndRecursiveDestroy) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  ASSERT_NE(host, 0u);
++
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++  ASSERT_NE(session.renderer, 0u);
++  ASSERT_GE(session.root, 0);
++  EXPECT_EQ(session.root, harness.manager_->root()->impl_id());
++
++  LynxSign container = LYNX_INVALID_SIGN;
++  LynxSign a = LYNX_INVALID_SIGN;
++  LynxSign b = LYNX_INVALID_SIGN;
++  LynxSign text_el = LYNX_INVALID_SIGN;
++  LynxSign raw_text = LYNX_INVALID_SIGN;
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &container),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &a),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &b),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_element(session.renderer, Str("text"), &text_el),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_raw_text(session.renderer, Str("hello"), &raw_text),
++            LYNX_STATUS_OK);
++
++  ASSERT_EQ(api->append_child(session.renderer, session.root, container),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, container, a), LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, container, text_el),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->insert_before(session.renderer, text_el, b), LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, text_el, raw_text),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_raw_text(session.renderer, raw_text, Str("world")),
++            LYNX_STATUS_OK);
++
++  // Verify O(1) C++ SSOT topology queries: container -> [a, b, text_el]
++  LynxSign rel = LYNX_INVALID_SIGN;
++  ASSERT_EQ(api->get_related_node(session.renderer, container, LYNX_NODE_PARENT,
++                                  &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, session.root);
++  ASSERT_EQ(api->get_related_node(session.renderer, container,
++                                  LYNX_NODE_FIRST_CHILD, &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, a);
++  ASSERT_EQ(api->get_related_node(session.renderer, container,
++                                  LYNX_NODE_LAST_CHILD, &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, text_el);
++  ASSERT_EQ(api->get_related_node(session.renderer, a, LYNX_NODE_NEXT_SIBLING,
++                                  &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, b);
++  ASSERT_EQ(api->get_related_node(session.renderer, text_el,
++                                  LYNX_NODE_PREV_SIBLING, &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, b);
++
++  // Move `b` before `a` atomically -> [b, a, text_el]
++  ASSERT_EQ(api->insert_before(session.renderer, a, b), LYNX_STATUS_OK);
++  ASSERT_EQ(api->get_related_node(session.renderer, container,
++                                  LYNX_NODE_FIRST_CHILD, &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, b);
++
++  // Recursive destroy detaches `container` and invalidates descendants.
++  ASSERT_EQ(api->destroy_node(session.renderer, container), LYNX_STATUS_OK);
++  ASSERT_EQ(api->get_related_node(session.renderer, session.root,
++                                  LYNX_NODE_FIRST_CHILD, &rel),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(rel, LYNX_INVALID_SIGN);
++  EXPECT_EQ(api->get_related_node(session.renderer, b, LYNX_NODE_PARENT, &rel),
++            LYNX_STATUS_INVALID_HANDLE);
++  EXPECT_EQ(api->destroy_node(session.renderer, session.root),
++            LYNX_STATUS_INVALID_OPERATION);
++
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_INVALID_SESSION);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest, TypedAttributesAndInlineStyle) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  LynxSign view = LYNX_INVALID_SIGN;
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &view),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, session.root, view),
++            LYNX_STATUS_OK);
++
++  LynxValue id_val = StrVal("hero");
++  LynxValue cls_val = StrVal("a b");
++  LynxValue bool_val = BoolVal(true);
++  LynxValue i64_val = I64Val(42);
++  LynxValue f64_val = F64Val(0.5);
++  LynxValue json_val = JsonVal(R"({"x":1})");
++  LynxValue width_val = StrVal("200px");
++
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("id"), &id_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("class"), &cls_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("scroll-y"),
++                               &bool_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("count"), &i64_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("meta"), &json_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("data-id"),
++                               &id_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("data-id"), nullptr),
++            LYNX_STATUS_OK);
++
++  ASSERT_EQ(api->set_style(session.renderer, view, Str("width"), &width_val),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_style(session.renderer, view, Str("opacity"), &f64_val),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(
++      api->set_style(session.renderer, view, Str("not-a-css-prop"), &width_val),
++      LYNX_STATUS_INVALID_ARGUMENT);
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++
++  Element* el = harness.manager_->root()->GetChildAt(0);
++  ASSERT_NE(el, nullptr);
++  EXPECT_EQ(el->GetIdSelector().str(), "hero");
++  auto width = el->GetElementStyle(CSSPropertyID::kPropertyIDWidth);
++  ASSERT_TRUE(width.has_value());
++  EXPECT_EQ(CSSDecoder::CSSValueToString(CSSPropertyID::kPropertyIDWidth, *width),
++            "200px");
++
++  // Reset single inline style property without disturbing others.
++  ASSERT_EQ(api->set_style(session.renderer, view, Str("opacity"), nullptr),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++  EXPECT_TRUE(el->GetElementStyle(CSSPropertyID::kPropertyIDWidth).has_value());
++
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest, CompiledStyleSheetAddAndRemoveByHandle) {
++  NativeRendererHarness harness;
++  auto external_sheet = fml::MakeRefCounted<SharedCSSFragmentWrapper>(
++      std::make_unique<SharedCSSFragment>());
++  harness.manager_->AdoptStyleSheet(external_sheet);
++
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  std::vector<uint8_t> fragment;
++  if (const char* path = std::getenv("LYNX_CSSC_TEST_FRAGMENT")) {
++    std::ifstream input(path, std::ios::binary);
++    fragment.assign(std::istreambuf_iterator<char>(input),
++                    std::istreambuf_iterator<char>());
++  } else {
++    fragment = EncodeClassStyleSheet();
++  }
++  ASSERT_FALSE(fragment.empty());
++
++  LynxStyleSheet sheet = 0;
++  EXPECT_EQ(api->add_style_sheet(session.renderer, Str("text/css"),
++                                 {fragment.data(), fragment.size()}, &sheet),
++            LYNX_STATUS_UNSUPPORTED);
++  std::vector<uint8_t> trailing = fragment;
++  trailing.push_back(0);
++  EXPECT_EQ(api->add_style_sheet(session.renderer,
++                                 Str("application/vnd.lynx.css-fragment+v1"),
++                                 {trailing.data(), trailing.size()}, &sheet),
++            LYNX_STATUS_INVALID_ARGUMENT);
++
++  ASSERT_EQ(api->add_style_sheet(session.renderer,
++                                 Str("application/vnd.lynx.css-fragment+v1"),
++                                 {fragment.data(), fragment.size()}, &sheet),
++            LYNX_STATUS_OK);
++  ASSERT_NE(sheet, 0u);
++
++  LynxSign view = LYNX_INVALID_SIGN;
++  LynxValue cls = StrVal("compiled");
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &view),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, view, Str("class"), &cls),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, session.root, view),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++
++  Element* el = harness.manager_->root()->GetChildAt(0);
++  auto width = el->GetElementStyle(CSSPropertyID::kPropertyIDWidth);
++  ASSERT_TRUE(width.has_value());
++  EXPECT_EQ(CSSDecoder::CSSValueToString(CSSPropertyID::kPropertyIDWidth, *width),
++            "123px");
++
++  ASSERT_EQ(api->remove_style_sheet(session.renderer, sheet), LYNX_STATUS_OK);
++  EXPECT_EQ(api->remove_style_sheet(session.renderer, sheet),
++            LYNX_STATUS_INVALID_HANDLE);
++  EXPECT_EQ(harness.manager_->GetAdoptedStyleSheets().size(), 1u);
++
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest, DomEventTargetBubbleAndDynamicStopPropagation) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  LynxSign parent = LYNX_INVALID_SIGN;
++  LynxSign child = LYNX_INVALID_SIGN;
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &parent),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_element(session.renderer, Str("text"), &child),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, session.root, parent),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, parent, child), LYNX_STATUS_OK);
++
++  LynxListener l_child = 0;
++  LynxListener l_parent = 0;
++  ASSERT_EQ(api->add_event_listener(session.renderer, child, Str("tap"),
++                                    LYNX_LISTENER_BUBBLE, 100, &l_child),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->add_event_listener(session.renderer, parent, Str("tap"),
++                                    LYNX_LISTENER_BUBBLE, 200, &l_parent),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++
++  Element* target_el = harness.manager_->root()->GetChildAt(0)->GetChildAt(0);
++  harness.tasm_->SendTouchEvent(
++      "tap", EventInfo(target_el->impl_id(), 0, 0, 0, 0, 0, 0));
++  ASSERT_EQ(state.seen_tags.size(), 2u);
++  EXPECT_EQ(state.seen_tags[0], 100u);
++  EXPECT_EQ(state.seen_tags[1], 200u);
++  EXPECT_EQ(state.last_target, child);
++  EXPECT_EQ(state.last_current_target, parent);
++  EXPECT_EQ(state.last_phase, LYNX_EVENT_PHASE_BUBBLING);
++
++  // Dynamically stop propagation on child listener (tag 100): parent (200) must not run.
++  state.seen_tags.clear();
++  state.stop_propagation_on_tag = true;
++  state.stop_tag = 100;
++  harness.tasm_->SendTouchEvent(
++      "tap", EventInfo(target_el->impl_id(), 0, 0, 0, 0, 0, 0));
++  ASSERT_EQ(state.seen_tags.size(), 1u);
++  EXPECT_EQ(state.seen_tags[0], 100u);
++
++  ASSERT_EQ(api->remove_event_listener(session.renderer, l_child),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(api->remove_event_listener(session.renderer, l_child),
++            LYNX_STATUS_INVALID_HANDLE);
++
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++struct PostedCounter {
++  std::atomic<int> ok_calls{0};
++  std::atomic<int> cancel_calls{0};
++  void* seen_session_userdata{nullptr};
++  LynxRenderer seen_renderer{0};
++};
++
++void OnPostedTask(void* session_userdata, LynxRenderer renderer,
++                  void* task_userdata, LynxStatus status) {
++  auto* counter = static_cast<PostedCounter*>(task_userdata);
++  if (status == LYNX_STATUS_OK) {
++    counter->seen_session_userdata = session_userdata;
++    counter->seen_renderer = renderer;
++    counter->ok_calls.fetch_add(1);
++  } else if (status == LYNX_STATUS_INVALID_SESSION) {
++    counter->cancel_calls.fetch_add(1);
++  }
++}
++
++TEST(NativeRendererApiTest, CrossThreadPostRunsLiveAndCancelsAfterRelease) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  // 1. Live cross-thread post runs with session_userdata + renderer on owner thread.
++  PostedCounter live_counter;
++  LynxStatus post_status = LYNX_STATUS_INTERNAL_ERROR;
++  std::thread worker([&]() {
++    // Owner-thread calls must fail with WRONG_THREAD off owner thread.
++    EXPECT_EQ(api->flush(session.renderer), LYNX_STATUS_WRONG_THREAD);
++    post_status = api->post(session.renderer, &OnPostedTask, &live_counter);
++  });
++  worker.join();
++  ASSERT_EQ(post_status, LYNX_STATUS_OK);
++
++  harness.loop_.GetTaskRunner()->PostTask(
++      [&]() { harness.loop_.Terminate(); });
++  harness.loop_.Run();
++  EXPECT_EQ(live_counter.ok_calls.load(), 1);
++  EXPECT_EQ(live_counter.cancel_calls.load(), 0);
++  EXPECT_EQ(live_counter.seen_session_userdata, &state);
++  EXPECT_EQ(live_counter.seen_renderer, session.renderer);
++
++  // 2. Post a task, release before running -> task receives INVALID_SESSION exactly once.
++  PostedCounter cancel_counter;
++  ASSERT_EQ(api->post(session.renderer, &OnPostedTask, &cancel_counter),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++
++  harness.loop_.GetTaskRunner()->PostTask(
++      [&]() { harness.loop_.Terminate(); });
++  harness.loop_.Run();
++  EXPECT_EQ(cancel_counter.ok_calls.load(), 0);
++  EXPECT_EQ(cancel_counter.cancel_calls.load(), 1);
++
++  EXPECT_EQ(api->post(session.renderer, &OnPostedTask, &cancel_counter),
++            LYNX_STATUS_INVALID_SESSION);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest, HostDestructionInvalidatesOutstandingRenderer) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  ASSERT_NE(host, 0u);
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  EXPECT_TRUE(DestroyNativeRendererHost(host, harness.tasm_.get()));
++  EXPECT_EQ(api->flush(session.renderer), LYNX_STATUS_INVALID_SESSION);
++  EXPECT_FALSE(UnregisterNativeRendererHost(host));
++}
++
++TEST(NativeRendererApiTest, ElementQueryExtensionReadsLiveTree) {
++  NativeRendererHarness harness;
++  const auto* api =
++      static_cast<const LynxRendererApi*>(lynx_renderer_get_api(1));
++  CallbackState state{api};
++  LynxSessionConfig cfg{sizeof(LynxSessionConfig), 0, &state, &OnEvent};
++  LynxHost host = RegisterNativeRendererHost(harness.tasm_.get());
++  LynxSession session{};
++  ASSERT_EQ(api->acquire(host, &cfg, &session), LYNX_STATUS_OK);
++
++  const auto* query = static_cast<const LynxElementQueryExtV1*>(
++      api->get_extension(session.renderer, Str(LYNX_EXT_ELEMENT_QUERY_NAME),
++                         LYNX_EXT_ELEMENT_QUERY_VERSION));
++  ASSERT_NE(query, nullptr);
++
++  LynxSign container = LYNX_INVALID_SIGN;
++  LynxSign btn = LYNX_INVALID_SIGN;
++  ASSERT_EQ(api->create_element(session.renderer, Str("view"), &container),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->create_element(session.renderer, Str("text"), &btn),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, session.root, container),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->append_child(session.renderer, container, btn),
++            LYNX_STATUS_OK);
++
++  LynxValue card_id = StrVal("card");
++  LynxValue btn_id = StrVal("submit-btn");
++  LynxValue title = StrVal("Submit");
++  LynxValue count = I64Val(5);
++  LynxValue role = StrVal("primary");
++  ASSERT_EQ(api->set_attribute(session.renderer, container, Str("id"), &card_id),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, btn, Str("id"), &btn_id),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, btn, Str("title"), &title),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, btn, Str("count"), &count),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->set_attribute(session.renderer, btn, Str("data-role"), &role),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(api->flush(session.renderer), LYNX_STATUS_OK);
++
++  // 1. is_alive
++  uint8_t alive = 0;
++  ASSERT_EQ(query->is_alive(session.renderer, btn, &alive), LYNX_STATUS_OK);
++  EXPECT_EQ(alive, 1u);
++
++  // 2. get_identity
++  struct IdentOut {
++    LynxSign sign{LYNX_INVALID_SIGN};
++    std::string tag;
++    std::string id;
++  } ident_out;
++  ASSERT_EQ(query->get_identity(
++                session.renderer, btn,
++                [](void* ud, const ::LynxElementIdentity* ident) {
++                  auto* out = static_cast<IdentOut*>(ud);
++                  out->sign = ident->sign;
++                  out->tag.assign(ident->tag.data ? ident->tag.data : "",
++                                  ident->tag.len);
++                  out->id.assign(ident->id.data ? ident->id.data : "",
++                                 ident->id.len);
++                },
++                &ident_out),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(ident_out.sign, btn);
++  EXPECT_EQ(ident_out.tag, "text");
++  EXPECT_EQ(ident_out.id, "submit-btn");
++
++  // 3. get_children
++  std::vector<LynxSign> children;
++  ASSERT_EQ(query->get_children(
++                session.renderer, container,
++                [](void* ud, const LynxSign* signs, size_t n) {
++                  auto* out = static_cast<std::vector<LynxSign>*>(ud);
++                  out->assign(signs, signs + n);
++                },
++                &children),
++            LYNX_STATUS_OK);
++  ASSERT_EQ(children.size(), 1u);
++  EXPECT_EQ(children[0], btn);
++
++  // 4. find_by_id
++  LynxSign found = LYNX_INVALID_SIGN;
++  ASSERT_EQ(
++      query->find_by_id(session.renderer, session.root, Str("submit-btn"),
++                        &found),
++      LYNX_STATUS_OK);
++  EXPECT_EQ(found, btn);
++  ASSERT_EQ(
++      query->find_by_id(session.renderer, session.root, Str("missing"), &found),
++      LYNX_STATUS_OK);
++  EXPECT_EQ(found, LYNX_INVALID_SIGN);
++
++  // 5. get_position_info
++  Element* btn_el = harness.manager_->node_manager()->Get(btn);
++  ASSERT_NE(btn_el, nullptr);
++  btn_el->UpdateLayout(10.f, 20.f, 120.f, 40.f, {1.f, 2.f, 3.f, 4.f},
++                       {5.f, 6.f, 7.f, 8.f}, {9.f, 10.f, 11.f, 12.f}, nullptr,
++                       0.f);
++  ::LynxElementPositionInfo pos{};
++  ASSERT_EQ(query->get_position_info(session.renderer, btn, &pos),
++            LYNX_STATUS_OK);
++  EXPECT_FLOAT_EQ(pos.left, 10.f);
++  EXPECT_FLOAT_EQ(pos.top, 20.f);
++  EXPECT_FLOAT_EQ(pos.width, 120.f);
++  EXPECT_FLOAT_EQ(pos.height, 40.f);
++  EXPECT_FLOAT_EQ(pos.padding_left, 1.f);
++  EXPECT_FLOAT_EQ(pos.margin_left, 5.f);
++  EXPECT_FLOAT_EQ(pos.border_left_width, 9.f);
++
++  // 6. get_attribute (typed)
++  struct AttrOut {
++    LynxValueTag tag{LYNX_VALUE_NULL};
++    std::string str;
++    int64_t i64{0};
++  } attr_out;
++  auto visit_val = [](void* ud, const LynxValue* v) {
++    auto* out = static_cast<AttrOut*>(ud);
++    out->tag = v->tag;
++    out->str.clear();
++    out->i64 = 0;
++    if (v->tag == LYNX_VALUE_STR) {
++      out->str.assign(v->data.str.data ? v->data.str.data : "",
++                      v->data.str.len);
++    } else if (v->tag == LYNX_VALUE_I64) {
++      out->i64 = v->data.i64;
++    }
++  };
++  ASSERT_EQ(query->get_attribute(session.renderer, btn, Str("title"), visit_val,
++                                 &attr_out),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(attr_out.tag, LYNX_VALUE_STR);
++  EXPECT_EQ(attr_out.str, "Submit");
++  ASSERT_EQ(query->get_attribute(session.renderer, btn, Str("count"), visit_val,
++                                 &attr_out),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(attr_out.tag, LYNX_VALUE_I64);
++  EXPECT_EQ(attr_out.i64, 5);
++  ASSERT_EQ(query->get_attribute(session.renderer, btn, Str("absent"),
++                                 visit_val, &attr_out),
++            LYNX_STATUS_OK);
++  EXPECT_EQ(attr_out.tag, LYNX_VALUE_NULL);
++
++  // 7-9. JSON queries (attributes, dataset, subtree snapshot)
++  auto visit_str = [](void* ud, LynxStr s) {
++    static_cast<std::string*>(ud)->assign(s.data ? s.data : "", s.len);
++  };
++  std::string attrs_json;
++  ASSERT_EQ(query->get_attributes_json(session.renderer, btn, visit_str,
++                                       &attrs_json),
++            LYNX_STATUS_OK);
++  EXPECT_NE(attrs_json.find("\"title\":\"Submit\""), std::string::npos);
++
++  std::string dataset_json;
++  ASSERT_EQ(query->get_dataset_json(session.renderer, btn, visit_str,
++                                    &dataset_json),
++            LYNX_STATUS_OK);
++  EXPECT_NE(dataset_json.find("\"role\":\"primary\""), std::string::npos);
++
++  std::string tree_json;
++  ASSERT_EQ(query->to_json(session.renderer, container, visit_str, &tree_json),
++            LYNX_STATUS_OK);
++  EXPECT_NE(tree_json.find("\"tagName\":\"view\""), std::string::npos);
++  EXPECT_NE(tree_json.find("\"id\":\"submit-btn\""), std::string::npos);
++
++  // Destroy container -> signs become dead in LynxElementQuery.
++  ASSERT_EQ(api->destroy_node(session.renderer, container), LYNX_STATUS_OK);
++  ASSERT_EQ(query->is_alive(session.renderer, btn, &alive), LYNX_STATUS_OK);
++  EXPECT_EQ(alive, 0u);
++  EXPECT_EQ(query->get_position_info(session.renderer, btn, &pos),
++            LYNX_STATUS_INVALID_HANDLE);
++
++  EXPECT_EQ(api->release(session.renderer), LYNX_STATUS_OK);
++  EXPECT_TRUE(UnregisterNativeRendererHost(host));
++}
++
++}  // namespace
++}  // namespace testing
++}  // namespace tasm
++}  // namespace lynx
+diff --git a/core/renderer/template_assembler.cc b/core/renderer/template_assembler.cc
+index 22f7dd289..332338c54 100644
+--- a/core/renderer/template_assembler.cc
++++ b/core/renderer/template_assembler.cc
+@@ -836,6 +836,18 @@ void TemplateAssembler::DidRenderTemplate(
+   template_loaded_ = true;
+ }
+ 
++bool TemplateAssembler::BeginNativeRendererSession() {
++  if (template_loaded_ || destroyed()) {
++    return false;
++  }
++  template_loaded_ = true;
++  return true;
++}
++
++void TemplateAssembler::EndNativeRendererSession() {
++  template_loaded_ = false;
++}
++
+ void TemplateAssembler::DidLoadTemplate() {
+   // exec callback
+   // Pending post js when pre_painting_ is enabled
+diff --git a/core/renderer/template_assembler.h b/core/renderer/template_assembler.h
+index 8eb40638e..5a966651d 100644
+--- a/core/renderer/template_assembler.h
++++ b/core/renderer/template_assembler.h
+@@ -892,6 +892,9 @@ class TemplateAssembler final : public TemplateEntryHolder,
+                : false;
+   }
+ 
++  bool BeginNativeRendererSession();
++  void EndNativeRendererSession();
++
+  private:
+   void SyncRecordIdToElementManager();
+ 
+diff --git a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
+index bec999c18..9ffd5635b 100644
+--- a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
++++ b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
+@@ -260,11 +260,13 @@ bool LynxBinaryBaseCSSReader::DecodeCSSRules(SharedCSSFragment* fragment) {
+   }
+   fragment->SetEnableCSSSelector();
+   DECODE_COMPACT_U32(rules_size);
++  decoded_css_fragment_end_ = Offset();
+   for (size_t i = 0; i < rules_size; ++i) {
+     DECODE_U8(rule_type);
+     // Read the payload length so we can skip unknown rule types.
+     DECODE_U32(payload_size);
+     size_t next_rule_offset = Offset() + payload_size;
++    decoded_css_fragment_end_ = next_rule_offset;
+ 
+     switch (static_cast<CSSRuleType>(rule_type)) {
+       case CSSRuleType::kStyle:
+diff --git a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
+index 1ea0af0c8..743aafc66 100644
+--- a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
++++ b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
+@@ -51,6 +51,9 @@ class LynxBinaryBaseCSSReader : public lepus::BaseBinaryReader,
+   static bool EnableCssParser(const CompileOptions& options);
+   static bool EnableCssVariableMultiDefaultValue(const CompileOptions& options);
+ 
++  // Valid after DecodeCSSFragment when CSS rules are enabled.
++  size_t DecodedCSSFragmentEnd() const { return decoded_css_fragment_end_; }
++
+   bool DecodeStyleObject(StyleMap& attr, const CSSRange& range) override;
+ 
+   bool DecodeUtf8Str(base::String& result) override;
+@@ -126,6 +129,7 @@ class LynxBinaryBaseCSSReader : public lepus::BaseBinaryReader,
+   bool enable_pre_process_attributes_{false};
+   bool enable_css_inline_variables_{false};
+   bool decode_string_directly_{false};
++  size_t decoded_css_fragment_end_{0};
+ };
+ 
+ }  // namespace tasm
+diff --git a/core/template_bundle/template_codec/compile_options.h b/core/template_bundle/template_codec/compile_options.h
+index 7e4e015ed..231e4bc2e 100644
+--- a/core/template_bundle/template_codec/compile_options.h
++++ b/core/template_bundle/template_codec/compile_options.h
+@@ -114,6 +114,18 @@ struct CompileOptions {
+   bool enable_css_rule_{false};
+ };
+ 
++inline CompileOptions CreateNativeCSSCompileOptions() {
++  CompileOptions options;
++  options.target_sdk_version_ = Config::GetCurrentLynxVersion();
++  options.enable_css_parser_ = true;
++  options.enable_css_selector_ = true;
++  options.enable_css_invalidation_ = true;
++  options.enable_css_rule_ = true;
++  return options;
++}
++
++constexpr bool kNativeCSSInlineVariablesEnabled = false;
++
+ #define FOREACH_FIXED_LENGTH_FIELD(V)             \
+   V(UINT8, enable_css_parser_, 1);                \
+   V(UINT8, enable_css_external_class_, 2);        \

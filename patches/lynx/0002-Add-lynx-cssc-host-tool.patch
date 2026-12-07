@@ -1,14 +1,18 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 79647ff2226a462de56861a80af836687a4bc1bd Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
-Date: Mon, 31 Aug 2026 14:00:00 +0800
-Subject: [PATCH 18/18] Add lynx-cssc host tool
+Date: Mon, 7 Dec 2026 19:25:56 +0800
+Subject: [PATCH 2/3] Add lynx-cssc host tool
 
-Add a small host CLI that compiles ruleList JSON with Lynx's native CSS
-profile and emits exactly one raw fragment payload. Allow the native renderer
-test to consume the CLI output for end-to-end smoke coverage.
 ---
+ BUILD.gn                 |   9 ++++
+ tools/lynx-cssc/BUILD.gn |  28 ++++++++++
+ tools/lynx-cssc/main.cc  | 108 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 145 insertions(+)
+ create mode 100644 tools/lynx-cssc/BUILD.gn
+ create mode 100644 tools/lynx-cssc/main.cc
+
 diff --git a/BUILD.gn b/BUILD.gn
-index 9f367d399..224793709 100644
+index 16935e5e7..0e27e1c58 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -14,6 +14,15 @@ group("root") {
@@ -27,38 +31,9 @@ index 9f367d399..224793709 100644
  group("default") {
    testonly = true
    deps = [ "core:lynx_native" ]
-diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
-index 128725d87..3f7c031d8 100644
---- a/core/renderer/native_renderer_unittest.cc
-+++ b/core/renderer/native_renderer_unittest.cc
-@@ -5,7 +5,10 @@
- #include "core/renderer/native_renderer.h"
- 
- #include <any>
-+#include <cstdlib>
-+#include <fstream>
-+#include <iterator>
- #include <memory>
- #include <stdexcept>
- #include <string>
- #include <thread>
-@@ -216,5 +219,12 @@ TEST(NativeRendererApiTest, ImportsCompiledStyleSheetThroughFunctionTable) {
-   EXPECT_EQ(api->import_style_sheet(renderer, {nullptr, 0}),
-             LYNX_NATIVE_RENDERER_STATUS_INVALID_ARGUMENT);
- 
--  std::vector<uint8_t> fragment = EncodeClassStyleSheet();
-+  std::vector<uint8_t> fragment;
-+  if (const char* path = std::getenv("LYNX_CSSC_TEST_FRAGMENT")) {
-+    std::ifstream input(path, std::ios::binary);
-+    fragment.assign(std::istreambuf_iterator<char>(input),
-+                    std::istreambuf_iterator<char>());
-+  } else {
-+    fragment = EncodeClassStyleSheet();
-+  }
-   ASSERT_FALSE(fragment.empty());
 diff --git a/tools/lynx-cssc/BUILD.gn b/tools/lynx-cssc/BUILD.gn
 new file mode 100644
-index 000000000..f4ce84cb7
+index 000000000..0640d8739
 --- /dev/null
 +++ b/tools/lynx-cssc/BUILD.gn
 @@ -0,0 +1,28 @@
@@ -92,10 +67,10 @@ index 000000000..f4ce84cb7
 +}
 diff --git a/tools/lynx-cssc/main.cc b/tools/lynx-cssc/main.cc
 new file mode 100644
-index 000000000..95e7eef85
+index 000000000..53c03e4c0
 --- /dev/null
 +++ b/tools/lynx-cssc/main.cc
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,108 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -132,7 +107,8 @@ index 000000000..95e7eef85
 +  std::string input_path;
 +  std::string output_path;
 +  if (argc != 5) {
-+    std::cerr << "lynx-cssc: usage: lynx-cssc --input rules.json --output style.lynxcss\n";
++    std::cerr << "lynx-cssc: usage: lynx-cssc --input rules.json --output "
++                 "style.lynxcss\n";
 +    return 2;
 +  }
 +  for (int i = 1; i < argc; i += 2) {
@@ -165,51 +141,9 @@ index 000000000..95e7eef85
 +
 +  rapidjson::Document rules;
 +  rules.Parse(json.data(), json.size());
-+  if (rules.HasParseError()) {
-+    std::cerr << "lynx-cssc: invalid JSON\n";
++  if (rules.HasParseError() || !rules.IsArray() || rules.Empty()) {
++    std::cerr << "lynx-cssc: invalid or empty ruleList JSON\n";
 +    return 1;
-+  }
-+  if (!rules.IsArray()) {
-+    std::cerr << "lynx-cssc: input root must be a ruleList array\n";
-+    return 1;
-+  }
-+  if (rules.Empty()) {
-+    std::cerr << "lynx-cssc: ruleList must not be empty\n";
-+    return 1;
-+  }
-+  for (const auto& rule : rules.GetArray()) {
-+    if (!rule.IsObject() || !rule.HasMember("type") ||
-+        !rule["type"].IsString() ||
-+        std::string(rule["type"].GetString()) != "StyleRule" ||
-+        !rule.HasMember("selectorText") ||
-+        !rule["selectorText"].IsObject() ||
-+        !rule["selectorText"].HasMember("value") ||
-+        !rule["selectorText"]["value"].IsString() ||
-+        !rule.HasMember("style") || !rule["style"].IsArray() ||
-+        !rule.HasMember("variables") || !rule["variables"].IsObject()) {
-+      std::cerr << "lynx-cssc: unsupported or invalid ruleList\n";
-+      return 1;
-+    }
-+    for (const auto& declaration : rule["style"].GetArray()) {
-+      if (!declaration.IsObject() || !declaration.HasMember("name") ||
-+          !declaration["name"].IsString() ||
-+          !declaration.HasMember("value") ||
-+          !declaration["value"].IsString() ||
-+          (declaration.HasMember("type") &&
-+           !declaration["type"].IsString()) ||
-+          (declaration.HasMember("defaultValue") &&
-+           !declaration["defaultValue"].IsString())) {
-+        std::cerr << "lynx-cssc: unsupported or invalid ruleList\n";
-+        return 1;
-+      }
-+    }
-+    for (auto variable = rule["variables"].MemberBegin();
-+         variable != rule["variables"].MemberEnd(); ++variable) {
-+      if (!variable->value.IsString()) {
-+        std::cerr << "lynx-cssc: unsupported or invalid ruleList\n";
-+        return 1;
-+      }
-+    }
 +  }
 +
 +  CompileOptions options = CreateNativeCSSCompileOptions();
@@ -245,5 +179,3 @@ index 000000000..95e7eef85
 +}  // namespace lynx
 +
 +int main(int argc, char** argv) { return lynx::tasm::Run(argc, argv); }
--- 
-2.43.0
