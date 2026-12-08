@@ -1,6 +1,10 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use lynx_native_renderer::sys::LynxRendererGetApiFn;
 use lynx_native_renderer::{Error, Handler, HostId, Renderer, RendererApi};
@@ -23,6 +27,13 @@ unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
+    // macOS libSystem GCD main-queue dispatch
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(
+        queue: *const c_void,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
 }
 
 #[repr(C)]
@@ -34,6 +45,20 @@ struct LynxViewBuilderOpaque {
 struct LynxViewOpaque {
     _private: [u8; 0],
 }
+
+#[repr(C)]
+struct LynxViewClientOpaque {
+    _private: [u8; 0],
+}
+
+type OnFrameTimingFn = unsafe extern "C" fn(*mut LynxViewClientOpaque, i64, i64);
+type ViewClientCreateFn = unsafe extern "C" fn(*mut c_void) -> *mut LynxViewClientOpaque;
+type ViewClientGetUserDataFn = unsafe extern "C" fn(*mut LynxViewClientOpaque) -> *mut c_void;
+type ViewClientBindOnFrameTimingFn =
+    unsafe extern "C" fn(*mut LynxViewClientOpaque, OnFrameTimingFn);
+type ViewClientReleaseFn = unsafe extern "C" fn(*mut LynxViewClientOpaque);
+type ViewAddClientFn = unsafe extern "C" fn(*mut LynxViewOpaque, *mut LynxViewClientOpaque);
+type ViewRemoveClientFn = unsafe extern "C" fn(*mut LynxViewOpaque, *mut LynxViewClientOpaque);
 
 type ViewBuilderCreateFn = unsafe extern "C" fn() -> *mut LynxViewBuilderOpaque;
 type ViewBuilderReleaseFn = unsafe extern "C" fn(*mut LynxViewBuilderOpaque);
@@ -74,6 +99,12 @@ struct LynxDylib {
     view_update_screen_metrics_v2: ViewUpdateScreenMetricsV2Fn,
     view_register_native_renderer_host: ViewRegisterHostFn,
     view_unregister_native_renderer_host: ViewUnregisterHostFn,
+    view_client_create: Option<ViewClientCreateFn>,
+    view_client_get_user_data: Option<ViewClientGetUserDataFn>,
+    view_client_bind_on_frame_timing: Option<ViewClientBindOnFrameTimingFn>,
+    view_client_release: Option<ViewClientReleaseFn>,
+    view_add_client: Option<ViewAddClientFn>,
+    view_remove_client: Option<ViewRemoveClientFn>,
 }
 
 impl LynxDylib {
@@ -171,6 +202,21 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_view_unregister_native_renderer_host",
                 )?,
+                view_client_create: Self::try_load_symbol(loaded_handle, "lynx_view_client_create"),
+                view_client_get_user_data: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_view_client_get_user_data",
+                ),
+                view_client_bind_on_frame_timing: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_view_client_bind_on_frame_timing",
+                ),
+                view_client_release: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_view_client_release",
+                ),
+                view_add_client: Self::try_load_symbol(loaded_handle, "lynx_view_add_client"),
+                view_remove_client: Self::try_load_symbol(loaded_handle, "lynx_view_remove_client"),
             })
         }
     }
@@ -264,12 +310,67 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
 
 type BoxedMountFn = Box<dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn FnOnce()>, Error>>;
 
+static CLIENT_GET_USER_DATA: std::sync::OnceLock<ViewClientGetUserDataFn> =
+    std::sync::OnceLock::new();
+
+struct FirstFrameGate {
+    revealed: AtomicBool,
+    closed: AtomicBool,
+    delegate_ptr: usize,
+}
+
+impl FirstFrameGate {
+    fn trigger_reveal(self: &Arc<Self>) {
+        if self.revealed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let raw = Arc::into_raw(Arc::clone(self)) as *mut c_void;
+        unsafe {
+            dispatch_async_f(&_dispatch_main_q, raw, reveal_window_on_main);
+        }
+    }
+}
+
+unsafe extern "C" fn on_first_frame_timing(
+    client: *mut LynxViewClientOpaque,
+    _frame_start_ns: i64,
+    _frame_finish_ns: i64,
+) {
+    let Some(&get_ud) = CLIENT_GET_USER_DATA.get() else {
+        return;
+    };
+    let ud = unsafe { get_ud(client) };
+    if ud.is_null() {
+        return;
+    }
+    // Borrow the Arc owned by `DelegateInner` without decrementing its refcount.
+    unsafe {
+        Arc::increment_strong_count(ud.cast::<FirstFrameGate>());
+        let gate = Arc::from_raw(ud.cast::<FirstFrameGate>());
+        gate.trigger_reveal();
+    }
+}
+
+extern "C" fn reveal_window_on_main(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let gate = unsafe { Arc::from_raw(ctx.cast::<FirstFrameGate>()) };
+    if gate.closed.load(Ordering::Acquire) {
+        return;
+    }
+    let delegate = unsafe { &*(gate.delegate_ptr as *const LynxDesktopAppDelegate) };
+    delegate.reveal_window();
+}
+
 struct DelegateInner {
     config: WindowConfig,
     dylib: LynxDylib,
     mount: Option<BoxedMountFn>,
     window: Option<Retained<NSWindow>>,
     lynx_view: *mut LynxViewOpaque,
+    lynx_client: *mut LynxViewClientOpaque,
+    first_frame_gate: Option<Arc<FirstFrameGate>>,
     host_token: u64,
     destroy_renderer: Option<Box<dyn FnOnce()>>,
     scale: f64,
@@ -329,6 +430,8 @@ impl LynxDesktopAppDelegate {
                 mount: Some(mount),
                 window: None,
                 lynx_view: std::ptr::null_mut(),
+                lynx_client: std::ptr::null_mut(),
+                first_frame_gate: None,
                 host_token: 0,
                 destroy_renderer: None,
                 scale: 2.0,
@@ -480,12 +583,59 @@ impl LynxDesktopAppDelegate {
             }
         }
 
+        // Attach a Clay frame-timing client so we keep the window transparent until the first
+        // rasterized Metal frame is presented, eliminating the initial blank-frame flash.
+        let mut defer_reveal = false;
+        if let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
+            inner.dylib.view_client_create,
+            inner.dylib.view_client_get_user_data,
+            inner.dylib.view_client_bind_on_frame_timing,
+            inner.dylib.view_add_client,
+        ) {
+            let _ = CLIENT_GET_USER_DATA.set(get_ud);
+            let gate = Arc::new(FirstFrameGate {
+                revealed: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                delegate_ptr: (self as *const Self) as usize,
+            });
+            let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
+            let client = unsafe { client_create(gate_ptr) };
+            if !client.is_null() {
+                unsafe {
+                    bind_frame_timing(client, on_first_frame_timing);
+                    add_client(view, client);
+                }
+                inner.lynx_client = client;
+                let timeout_gate = Arc::clone(&gate);
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(250));
+                    timeout_gate.trigger_reveal();
+                });
+                inner.first_frame_gate = Some(gate);
+                defer_reveal = true;
+            }
+        }
+
+        if defer_reveal {
+            // Keep alpha=0 while ordering front so WindowServer + CAMetalLayer start the first
+            // rasterized VSync frame immediately without flashing an empty window.
+            window.setAlphaValue(0.0);
+        }
         window.makeKeyAndOrderFront(None);
         inner.window = Some(window);
         drop(inner);
 
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+    }
+
+    fn reveal_window(&self) {
+        let Ok(inner) = self.ivars().inner.try_borrow() else {
+            return;
+        };
+        if let Some(window) = inner.window.as_ref() {
+            window.setAlphaValue(1.0);
+        }
     }
 
     fn handle_resize(&self) {
@@ -530,9 +680,18 @@ impl LynxDesktopAppDelegate {
         let destroy = inner.destroy_renderer.take();
         let view = inner.lynx_view;
         inner.lynx_view = std::ptr::null_mut();
+        let client = inner.lynx_client;
+        inner.lynx_client = std::ptr::null_mut();
+        let first_frame_gate = inner.first_frame_gate.take();
+        if let Some(ref gate) = first_frame_gate {
+            gate.closed.store(true, Ordering::Release);
+            gate.revealed.store(true, Ordering::Release);
+        }
         let token = inner.host_token;
         inner.host_token = 0;
         let unregister = inner.dylib.view_unregister_native_renderer_host;
+        let remove_client = inner.dylib.view_remove_client;
+        let release_client = inner.dylib.view_client_release;
         let release = inner.dylib.view_release;
         let window = inner.window.take();
         drop(inner);
@@ -540,6 +699,17 @@ impl LynxDesktopAppDelegate {
         if let Some(destroy) = destroy {
             destroy();
         }
+        if !view.is_null() && !client.is_null() {
+            if let Some(remove) = remove_client {
+                unsafe { remove(view, client) };
+            }
+        }
+        if !client.is_null() {
+            if let Some(rel) = release_client {
+                unsafe { rel(client) };
+            }
+        }
+        drop(first_frame_gate);
         if !view.is_null() && token != 0 {
             unsafe {
                 let _ = unregister(view, token);
