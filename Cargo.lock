@@ -503,6 +503,21 @@ name = "lynx-renderer-sys"
 version = "0.1.0"
 
 [[package]]
+name = "lynx-wasm-host"
+version = "0.1.0"
+dependencies = [
+ "lynx-renderer",
+]
+
+[[package]]
+name = "lynx-wasm-runner"
+version = "0.1.0"
+dependencies = [
+ "lynx-desktop",
+ "lynx-wasm-host",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

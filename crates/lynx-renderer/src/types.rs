@@ -279,6 +279,7 @@ impl Value<'_> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn to_raw(self) -> sys::LynxValue {
         match self {
             Self::Null => sys::LynxValue {
@@ -375,6 +376,7 @@ impl<'a, T: Into<Value<'a>>> From<Option<T>> for Value<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn str_to_raw(s: &str) -> sys::LynxStr {
     sys::LynxStr {
         data: if s.is_empty() {
@@ -386,6 +388,7 @@ pub(crate) fn str_to_raw(s: &str) -> sys::LynxStr {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bytes_to_raw(b: &[u8]) -> sys::LynxBytes {
     sys::LynxBytes {
         data: if b.is_empty() {
@@ -414,6 +417,15 @@ impl EventPhase {
             sys::LYNX_EVENT_PHASE_AT_TARGET => Self::AtTarget,
             sys::LYNX_EVENT_PHASE_BUBBLING => Self::Bubbling,
             _ => Self::None,
+        }
+    }
+
+    pub const fn to_raw(self) -> sys::LynxEventPhase {
+        match self {
+            Self::None => sys::LYNX_EVENT_PHASE_NONE,
+            Self::Capturing => sys::LYNX_EVENT_PHASE_CAPTURING,
+            Self::AtTarget => sys::LYNX_EVENT_PHASE_AT_TARGET,
+            Self::Bubbling => sys::LYNX_EVENT_PHASE_BUBBLING,
         }
     }
 }

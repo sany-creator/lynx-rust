@@ -11,9 +11,9 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
-use lynx_renderer::{
-    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId, Value,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use lynx_renderer::{HostId, Renderer, RendererApi};
+use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, SignId, Value};
 
 use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};
@@ -325,6 +325,7 @@ impl Handler for DioxusHandler {
 /// Callable from **any thread**. The returned [`Renderer<DioxusHandler>`] is
 /// `Send + Sync`, while Dioxus's `!Send` `VirtualDom` lives and drops strictly on the host's
 /// TASM thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mount(
     api: &RendererApi,
     host: HostId,
@@ -334,6 +335,7 @@ pub fn mount(
 }
 
 /// Mounts a Dioxus root component with additional [`MountOptions`] (e.g. compiled stylesheets).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mount_with_options(
     api: &RendererApi,
     host: HostId,
@@ -343,4 +345,14 @@ pub fn mount_with_options(
     api.create_renderer(host, move |ctx, dispatcher| {
         DioxusHandler::mount_inner(ctx, dispatcher, root_component, options)
     })
+}
+
+#[doc(hidden)]
+pub fn mount_handler(
+    ctx: &mut Context,
+    dispatcher: Dispatcher<DioxusHandler>,
+    root_component: fn() -> Element,
+    options: MountOptions,
+) -> Result<DioxusHandler, Error> {
+    DioxusHandler::mount_inner(ctx, dispatcher, root_component, options)
 }

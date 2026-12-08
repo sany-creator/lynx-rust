@@ -2,6 +2,7 @@
 members = [
   "crates/lynx-renderer-sys",
   "crates/lynx-renderer",
+  "crates/lynx-wasm-host",
   "crates/lynx-desktop",
   "crates/lynx-dioxus",
   "crates/lynx-css-build",
@@ -9,6 +10,7 @@ members = [
   "examples/native-demo",
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",
+  "examples/wasm-runner",
 ]
 exclude = [".deps/yew"]
 resolver = "3"
@@ -24,6 +26,7 @@ publish = false
 [workspace.dependencies]
 lynx-renderer-sys = { path = "crates/lynx-renderer-sys" }
 lynx-renderer = { path = "crates/lynx-renderer" }
+lynx-wasm-host = { path = "crates/lynx-wasm-host" }
 lynx-desktop = { path = "crates/lynx-desktop" }
 lynx-dioxus = { path = "crates/lynx-dioxus" }
 lynx-css-build = { path = "crates/lynx-css-build" }
