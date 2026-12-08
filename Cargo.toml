@@ -2,6 +2,7 @@
 members = [
   "crates/lynx-native-renderer-sys",
   "crates/lynx-native-renderer",
+  "crates/lynx-dioxus",
   "crates/element-bridge-core",
   "crates/element-bridge-ffi",
   "crates/element-bridge-protocol",
@@ -18,6 +19,7 @@ members = [
   "tools/stylist-lynx-cssc",
   "examples/counter",
   "examples/dioxus-counter",
+  "examples/dioxus-native-demo",
   "examples/native-demo",
 ]
 exclude = [".deps/yew"]
@@ -34,6 +36,7 @@ publish = false
 [workspace.dependencies]
 lynx-native-renderer-sys = { path = "crates/lynx-native-renderer-sys" }
 lynx-native-renderer = { path = "crates/lynx-native-renderer" }
+lynx-dioxus = { path = "crates/lynx-dioxus" }
 dioxus-core = "=0.7.10"
 dioxus-core-macro = "=0.7.10"
 dioxus-signals = "=0.7.10"

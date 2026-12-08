@@ -1,0 +1,256 @@
+//! Model 2 `lynx_native_renderer::Handler` hosting a Dioxus `VirtualDom` on the TASM thread.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+
+use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
+use lynx_native_renderer::{
+    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
+};
+
+use crate::elements::LynxEventData;
+use crate::mutations::{BridgeState, MutationWriter};
+
+/// Options passed to [`mount_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct MountOptions {
+    /// Compiled Lynx CSS fragments (`application/vnd.lynx.css-fragment+v1`) to install on the
+    /// renderer before the initial `VirtualDom::rebuild`.
+    pub compiled_style_sheets: Vec<Vec<u8>>,
+    /// Plain CSS stylesheets (`text/css`, supported on hosts with `Capabilities::TEXT_CSS`).
+    pub text_style_sheets: Vec<String>,
+}
+
+/// Coalescing `std::task::Wake` that schedules a single `poll_and_render` pass onto the TASM
+/// thread via `Dispatcher<DioxusHandler>`.
+struct DioxusWaker {
+    dispatcher: Dispatcher<DioxusHandler>,
+    scheduled: AtomicBool,
+}
+
+impl DioxusWaker {
+    fn new(dispatcher: Dispatcher<DioxusHandler>) -> Arc<Self> {
+        Arc::new(Self {
+            dispatcher,
+            scheduled: AtomicBool::new(false),
+        })
+    }
+
+    fn schedule(&self) {
+        if !self.scheduled.swap(true, Ordering::AcqRel) {
+            let _ = self
+                .dispatcher
+                .post(|ctx, handler| handler.poll_and_render(ctx));
+        }
+    }
+}
+
+impl Wake for DioxusWaker {
+    fn wake(self: Arc<Self>) {
+        self.schedule();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.schedule();
+    }
+}
+
+/// Thread-safe handle provided into Dioxus root context (`use_context::<LynxBridge>()`) so
+/// components can run background work and hop back onto the TASM thread with full access to
+/// `(&mut Context, &mut DioxusHandler)` (e.g. `ElementQuery` or waking a re-render).
+#[derive(Clone)]
+pub struct LynxBridge {
+    dispatcher: Dispatcher<DioxusHandler>,
+}
+
+impl LynxBridge {
+    /// Schedules `task` to run on the TASM thread with access to `&mut Context` and
+    /// `&mut DioxusHandler`, followed by an automatic Dioxus re-render and `ctx.flush()`.
+    pub fn post_with_context<F>(&self, task: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut Context, &mut DioxusHandler) -> Result<(), Error> + Send + 'static,
+    {
+        self.dispatcher.post(move |ctx, handler| {
+            task(ctx, handler)?;
+            handler.poll_and_render(ctx)
+        })
+    }
+
+    /// Triggers a Dioxus poll + render + flush cycle on the TASM thread (useful after mutating a
+    /// `SyncSignal` from a background thread).
+    pub fn schedule_render(&self) -> Result<(), Error> {
+        self.dispatcher
+            .post(|ctx, handler| handler.poll_and_render(ctx))
+    }
+}
+
+/// Hook returning the current renderer's thread-safe [`LynxBridge`].
+pub fn use_lynx_bridge() -> LynxBridge {
+    dioxus_core::use_hook(dioxus_core::consume_context::<LynxBridge>)
+}
+
+/// TASM-thread-exclusive Dioxus host implementing [`lynx_native_renderer::Handler`].
+///
+/// `DioxusHandler` is intentionally `!Send + !Sync` (it owns `dioxus_core::VirtualDom`). Under
+/// Model 2, `lynx-native-renderer` guarantees `DioxusHandler` is created, accessed, and dropped
+/// strictly on the host's TASM thread while `Renderer<DioxusHandler>` remains `Send + Sync`.
+pub struct DioxusHandler {
+    vdom: VirtualDom,
+    bridge: BridgeState,
+    waker: Arc<DioxusWaker>,
+}
+
+impl DioxusHandler {
+    fn mount_inner(
+        ctx: &mut Context,
+        dispatcher: Dispatcher<Self>,
+        root_component: fn() -> Element,
+        options: MountOptions,
+    ) -> Result<Self, Error> {
+        for fragment in &options.compiled_style_sheets {
+            ctx.add_style_sheet("application/vnd.lynx.css-fragment+v1", fragment)?;
+        }
+        for css in &options.text_style_sheets {
+            ctx.add_style_sheet("text/css", css.as_bytes())?;
+        }
+
+        let mut vdom = VirtualDom::new(root_component);
+        let lynx_bridge = LynxBridge {
+            dispatcher: dispatcher.clone(),
+        };
+        vdom.in_scope(ScopeId::ROOT, || {
+            dioxus_core::provide_context(lynx_bridge);
+        });
+
+        let mut bridge = BridgeState::new(ctx.root());
+        {
+            let mut writer = MutationWriter::new(&mut bridge, ctx);
+            vdom.rebuild(&mut writer);
+            writer.finish()?;
+        }
+
+        let waker = DioxusWaker::new(dispatcher);
+        let mut handler = Self {
+            vdom,
+            bridge,
+            waker,
+        };
+        // Poll any immediately-ready futures (e.g. `use_future` / `spawn` created during mount)
+        // and arm our coalescing waker with the Dioxus runtime.
+        handler.drain_ready_work(ctx)?;
+        ctx.flush()?;
+        Ok(handler)
+    }
+
+    /// Returns the live Lynx [`SignId`] currently mapped to a Dioxus [`ElementId`], if any.
+    pub fn sign_for(&self, id: ElementId) -> Option<SignId> {
+        self.bridge.sign_for(id)
+    }
+
+    /// Runs a closure inside the Dioxus root scope (e.g. to read or mutate a signal captured
+    /// via `post_with_context`), then flushes any resulting mutations.
+    pub fn in_root_scope<R>(&mut self, f: impl FnOnce() -> R) -> R {
+        self.vdom.in_scope(ScopeId::ROOT, f)
+    }
+
+    /// Polls pending Dioxus async tasks / dirty scopes, applies mutations directly to `ctx`,
+    /// and flushes to Lynx if anything changed.
+    pub fn poll_and_render(&mut self, ctx: &mut Context) -> Result<(), Error> {
+        // Clear coalescing flag BEFORE polling so any wake arriving mid-poll schedules a follow-up.
+        self.waker.scheduled.store(false, Ordering::Release);
+        let did_render = self.drain_ready_work(ctx)?;
+        if did_render {
+            ctx.flush()?;
+        }
+        Ok(())
+    }
+
+    fn drain_ready_work(&mut self, ctx: &mut Context) -> Result<bool, Error> {
+        // First flush any synchronously dirtied scopes (e.g. from `on_event` or `SyncSignal`).
+        {
+            let mut writer = MutationWriter::new(&mut self.bridge, ctx);
+            self.vdom.render_immediate(&mut writer);
+            writer.finish()?;
+        }
+        let mut did_render = true;
+
+        // Poll `vdom.wait_for_work()` with our coalescing `Waker` so futures spawned inside
+        // Dioxus advance and register interest for future wakeups.
+        let std_waker = Waker::from(Arc::clone(&self.waker));
+        let mut task_cx = TaskContext::from_waker(&std_waker);
+
+        const MAX_POLL_STEPS: usize = 64;
+        for _ in 0..MAX_POLL_STEPS {
+            let poll = {
+                let fut = self.vdom.wait_for_work();
+                let mut pinned = std::pin::pin!(fut);
+                Pin::as_mut(&mut pinned).poll(&mut task_cx)
+            };
+            match poll {
+                Poll::Ready(()) => {
+                    let mut writer = MutationWriter::new(&mut self.bridge, ctx);
+                    self.vdom.render_immediate(&mut writer);
+                    writer.finish()?;
+                    did_render = true;
+                }
+                Poll::Pending => break,
+            }
+        }
+        Ok(did_render)
+    }
+}
+
+impl Handler for DioxusHandler {
+    fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
+        let Event::Dom(dom) = event else {
+            return Ok(());
+        };
+        let Some(binding) = self.bridge.resolve_tag(dom.tag) else {
+            return Ok(());
+        };
+
+        let payload = LynxEventData {
+            name: dom.name.to_owned(),
+            content_type: dom.payload.content_type.to_owned(),
+            payload: dom.payload.bytes.to_vec(),
+            timestamp_ms: dom.timestamp_ms,
+        };
+        let dx_event = DioxusEvent::new(Rc::new(payload), true);
+        self.vdom
+            .runtime()
+            .handle_event(binding.dioxus_name, dx_event.into_any(), binding.element);
+
+        self.drain_ready_work(ctx)?;
+        ctx.flush()?;
+        Ok(())
+    }
+}
+
+/// Mounts a Dioxus root component onto any Lynx [`HostId`] via [`RendererApi`].
+///
+/// Callable from **any thread** (Model 2). The returned [`Renderer<DioxusHandler>`] is
+/// `Send + Sync`, while Dioxus's `!Send` `VirtualDom` lives and drops strictly on the host's
+/// TASM thread.
+pub fn mount(
+    api: &RendererApi,
+    host: HostId,
+    root_component: fn() -> Element,
+) -> Result<Renderer<DioxusHandler>, Error> {
+    mount_with_options(api, host, root_component, MountOptions::default())
+}
+
+/// Mounts a Dioxus root component with additional [`MountOptions`] (e.g. compiled stylesheets).
+pub fn mount_with_options(
+    api: &RendererApi,
+    host: HostId,
+    root_component: fn() -> Element,
+    options: MountOptions,
+) -> Result<Renderer<DioxusHandler>, Error> {
+    api.create_renderer(host, move |ctx, dispatcher| {
+        DioxusHandler::mount_inner(ctx, dispatcher, root_component, options)
+    })
+}

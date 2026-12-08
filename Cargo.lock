@@ -896,6 +896,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-dioxus"
+version = "0.1.0"
+dependencies = [
+ "dioxus-core",
+ "dioxus-core-macro",
+ "dioxus-signals",
+ "lynx-native-renderer",
+]
+
+[[package]]
+name = "lynx-dioxus-native-demo"
+version = "0.1.0"
+dependencies = [
+ "lynx-dioxus",
+]
+
+[[package]]
 name = "lynx-dioxus-runtime"
 version = "0.1.0"
 dependencies = [

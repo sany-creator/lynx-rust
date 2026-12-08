@@ -1,0 +1,13 @@
+[package]
+name = "lynx-dioxus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dioxus-core.workspace = true
+dioxus-core-macro.workspace = true
+dioxus-signals.workspace = true
+lynx-native-renderer.workspace = true
