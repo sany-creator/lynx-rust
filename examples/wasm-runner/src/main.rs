@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use lynx_host::WindowConfig;
+use lynx_wasm_host::WasmApp;
 
 fn main() {
     let path = std::env::args()
@@ -31,10 +32,10 @@ fn main() {
             .unwrap_or("guest.wasm")
     );
 
-    lynx_host::run(
+    lynx_host::run_window(
         WindowConfig::default()
             .with_title(title)
             .with_size(320.0, 525.0),
-        move |api, host| lynx_wasm_host::mount(api, host, wasm_bytes),
+        WasmApp::new(wasm_bytes),
     );
 }

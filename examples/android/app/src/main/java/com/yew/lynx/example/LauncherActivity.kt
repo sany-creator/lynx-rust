@@ -1,7 +1,6 @@
 package com.yew.lynx.example
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
@@ -14,13 +13,18 @@ class LauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val directMode = intent.getStringExtra(MainActivity.EXTRA_MODE)
-        if (directMode != null) {
-            startActivity(
-                Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_MODE, directMode)
-            )
-            finish()
-            return
+        when (intent.getStringExtra(EXTRA_MODE)) {
+            MODE_NATIVE -> {
+                nativeOpenCalculator()
+                finish()
+                return
+            }
+            MODE_WASM -> {
+                val bytes = assets.open("calculator.wasm").use { it.readBytes() }
+                nativeOpenWasm(bytes)
+                finish()
+                return
+            }
         }
 
         val padding = (24 * resources.displayMetrics.density).toInt()
@@ -37,20 +41,13 @@ class LauncherActivity : Activity() {
             })
             addView(Button(this@LauncherActivity).apply {
                 text = "Open Static Calculator (Native)"
-                setOnClickListener {
-                    startActivity(
-                        Intent(this@LauncherActivity, MainActivity::class.java)
-                            .putExtra(MainActivity.EXTRA_MODE, MainActivity.MODE_NATIVE)
-                    )
-                }
+                setOnClickListener { nativeOpenCalculator() }
             }, buttonLayout(padding))
             addView(Button(this@LauncherActivity).apply {
                 text = "Open Dynamic Calculator (WAMR Wasm)"
                 setOnClickListener {
-                    startActivity(
-                        Intent(this@LauncherActivity, MainActivity::class.java)
-                            .putExtra(MainActivity.EXTRA_MODE, MainActivity.MODE_WASM)
-                    )
+                    val bytes = assets.open("calculator.wasm").use { it.readBytes() }
+                    nativeOpenWasm(bytes)
                 }
             }, buttonLayout(padding / 2))
         })
@@ -60,4 +57,16 @@ class LauncherActivity : Activity() {
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
     ).apply { this.topMargin = topMargin }
+
+    companion object {
+        const val EXTRA_MODE = "mode"
+        const val MODE_NATIVE = "native"
+        const val MODE_WASM = "wasm"
+
+        @JvmStatic
+        private external fun nativeOpenCalculator()
+
+        @JvmStatic
+        private external fun nativeOpenWasm(wasmBytes: ByteArray)
+    }
 }

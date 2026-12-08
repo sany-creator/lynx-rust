@@ -246,6 +246,27 @@ where
     }
 }
 
+/// Anything that can be mounted onto a Lynx [`HostId`] via [`RendererApi`] to produce a live
+/// [`Renderer`]. Implemented by static adapters (e.g. `DioxusApp`), dynamic runtimes (e.g.
+/// `WasmApp`), and raw mount closures.
+pub trait Mountable: Send + 'static {
+    type Handler: Handler;
+
+    fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error>;
+}
+
+impl<H, F> Mountable for F
+where
+    H: Handler,
+    F: FnOnce(&RendererApi, HostId) -> Result<Renderer<H>, Error> + Send + 'static,
+{
+    type Handler = H;
+
+    fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
+        self(api, host)
+    }
+}
+
 struct MountBox<H, F>
 where
     H: Handler,

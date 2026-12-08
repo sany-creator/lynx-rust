@@ -12,7 +12,7 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
 #[cfg(not(target_arch = "wasm32"))]
-use lynx_renderer::{HostId, Renderer, RendererApi};
+use lynx_renderer::{HostId, Mountable, Renderer, RendererApi};
 use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, SignId, Value};
 
 use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_converter};
@@ -317,6 +317,48 @@ impl Handler for DioxusHandler {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// Mountable static Dioxus application bundling a root component and [`MountOptions`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct DioxusApp {
+    root_component: fn() -> Element,
+    options: MountOptions,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DioxusApp {
+    pub fn new(root_component: fn() -> Element) -> Self {
+        Self {
+            root_component,
+            options: MountOptions::default(),
+        }
+    }
+
+    pub fn with_options(mut self, options: MountOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    pub fn with_css(mut self, css: impl Into<String>) -> Self {
+        self.options = self.options.with_css(css);
+        self
+    }
+
+    pub fn with_compiled_css(mut self, fragment: impl Into<Vec<u8>>) -> Self {
+        self.options = self.options.with_compiled_css(fragment);
+        self
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Mountable for DioxusApp {
+    type Handler = DioxusHandler;
+
+    fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
+        mount_with_options(api, host, self.root_component, self.options)
     }
 }
 

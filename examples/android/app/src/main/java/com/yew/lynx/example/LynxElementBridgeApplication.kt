@@ -2,6 +2,7 @@ package com.yew.lynx.example
 
 import android.app.Application
 import android.util.Log
+import com.lynx.host.LynxHostRuntime
 import com.lynx.tasm.INativeLibraryLoader
 import com.lynx.tasm.LynxEnv
 
@@ -10,7 +11,6 @@ class LynxElementBridgeApplication : Application() {
         super.onCreate()
         val loader = INativeLibraryLoader { name ->
             try {
-                Log.i("LynxHostAndroid", "loadLibrary($name)")
                 System.loadLibrary(name)
             } catch (err: UnsatisfiedLinkError) {
                 Log.e("LynxHostAndroid", "loadLibrary($name) failed: ${err.message}", err)
@@ -21,6 +21,7 @@ class LynxElementBridgeApplication : Application() {
         check(LynxEnv.inst().isInitCompleted) {
             "LynxEnv initialization failed; verify the pinned arm64 native libraries"
         }
-        Log.i("LynxHostAndroid", "LynxEnv initialized")
+        LynxHostRuntime.init(this, "lynx_android_bridge")
+        Log.i("LynxHostAndroid", "LynxEnv + LynxHostRuntime initialized")
     }
 }

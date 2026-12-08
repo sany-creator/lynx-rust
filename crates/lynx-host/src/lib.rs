@@ -1,29 +1,26 @@
-//! Cross-platform host runtime for `lynx-renderer`.
+//! Cross-platform host runtime for `lynx-renderer` (macOS desktop + Android).
 //!
-//! Provides the platform host layer that obtains `(RendererApi, HostId)` and mounts any
-//! `lynx_renderer::Handler` (static `lynx_dioxus::mount` or dynamic `lynx_wasm_host::mount`):
-//! - **macOS desktop** ([`run`]): creates a native Clay `LynxView` window directly from `fn main()`.
-//! - **Android** ([`android`]): resolves `liblynx.so`'s `lynx_renderer_get_api` and mounts onto
-//!   an Android `LynxView`'s registered `host_token`.
+//! Unifies PC windows (`NSWindow` + Clay `LynxView`) and mobile activities (`LynxHostActivity` +
+//! Android `LynxView`) behind one platform-independent API:
+//! - [`HostApp::open`]: opens a window/activity and mounts any [`Mountable`] page
+//!   (static `DioxusApp`, dynamic `WasmApp`, or a raw mount closure).
+//! - [`WindowHandle::replace`] / [`WindowHandle::close`]: hot-replaces the page inside the same
+//!   window/activity or closes it.
+//! - [`Host::attach`]: attaches directly to an externally managed `LynxView` (`host_token`) when
+//!   embedding into an existing native app.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use lynx_renderer::{Error, Handler, HostId, Renderer, RendererApi};
+use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
 
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(target_os = "macos")]
 mod macos;
 
-/// Type-erased owning handle to any mounted [`Renderer<H>`] (`Send + Sync`).
-///
-/// Allows multi-mode shells (e.g. Android JNI hosting both static Dioxus and dynamic Wasm pages)
-/// to store and destroy any mounted renderer uniformly.
-pub struct MountedHost {
-    inner: Option<Box<dyn ErasedRenderer>>,
-}
-
-trait ErasedRenderer: Send + Sync {
+pub(crate) trait ErasedRenderer: Send + Sync {
     fn destroy_boxed(self: Box<Self>) -> Result<(), Error>;
 }
 
@@ -33,53 +30,34 @@ impl<H: Handler> ErasedRenderer for Renderer<H> {
     }
 }
 
-impl MountedHost {
-    pub fn new<H: Handler>(renderer: Renderer<H>) -> Self {
-        Self {
-            inner: Some(Box::new(renderer)),
-        }
-    }
+pub(crate) type BoxedMountable =
+    Box<dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn ErasedRenderer>, Error> + Send + 'static>;
 
-    pub fn destroy(mut self) -> Result<(), Error> {
-        if let Some(inner) = self.inner.take() {
-            inner.destroy_boxed()
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Transfers ownership into an opaque raw handle (`i64`, non-zero) for FFI / JNI callers.
-    pub fn into_raw(self) -> i64 {
-        Box::into_raw(Box::new(self)) as usize as i64
-    }
-
-    /// Reclaims ownership from a raw handle previously returned by [`Self::into_raw`].
-    ///
-    /// # Safety
-    ///
-    /// `raw` must be `0` or a live handle previously produced by [`Self::into_raw`] that has not
-    /// already been reclaimed.
-    pub unsafe fn from_raw(raw: i64) -> Option<Self> {
-        if raw == 0 {
-            return None;
-        }
-        // SAFETY: Caller guarantees `raw` is a valid pointer from `into_raw`.
-        Some(unsafe { *Box::from_raw(raw as usize as *mut Self) })
-    }
+pub(crate) fn erase_mountable<M: Mountable>(page: M) -> BoxedMountable {
+    Box::new(move |api, host| {
+        let renderer = page.mount(api, host)?;
+        Ok(Box::new(renderer) as Box<dyn ErasedRenderer>)
+    })
 }
 
-/// Window and runtime configuration for desktop [`run`].
+pub(crate) trait PlatformApp: Send + Sync {
+    fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error>;
+    fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error>;
+    fn close(&self, id: u64);
+}
+
+/// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone, Debug)]
 pub struct WindowConfig {
     pub title: String,
     pub width: f64,
     pub height: f64,
-    /// Optional explicit path to `libLynx.dylib`.
-    /// When `None`, `lynx-host` checks `LYNX_DYLIB_PATH`, standard bundle locations,
-    /// and workspace `third_party/lynx/out/clay_macos/libLynx.dylib`.
+    /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
+    /// desktop windows where supported.
+    pub background_color: Option<u32>,
+    /// Optional explicit path to `libLynx.dylib` (desktop).
     pub lynx_dylib_path: Option<PathBuf>,
-    /// Optional explicit path to `icudtl.dat`.
-    /// When `None`, `lynx-host` checks `LYNX_ICU_DATA_PATH` and workspace defaults.
+    /// Optional explicit path to `icudtl.dat` (desktop).
     pub icu_data_path: Option<PathBuf>,
 }
 
@@ -89,6 +67,7 @@ impl Default for WindowConfig {
             title: "Lynx Host".to_owned(),
             width: 460.0,
             height: 760.0,
+            background_color: None,
             lynx_dylib_path: None,
             icu_data_path: None,
         }
@@ -106,24 +85,202 @@ impl WindowConfig {
         self.height = height;
         self
     }
+
+    pub fn with_background_color(mut self, argb: u32) -> Self {
+        self.background_color = Some(argb);
+        self
+    }
 }
 
-/// Starts the native desktop event loop, creates a Clay `LynxView` window, mounts the
-/// `lynx-renderer` handler via `mount`, and runs until the window is closed.
+/// Cross-platform host bound 1:1 to a single `LynxView` (`Send + Sync`).
+///
+/// Owns the currently mounted renderer (static Dioxus, dynamic Wasm, or raw handler),
+/// cleanly replacing it on subsequent [`Self::mount`] calls and destroying it on [`Drop`].
+pub struct Host {
+    api: RendererApi,
+    id: HostId,
+    active: Option<Box<dyn ErasedRenderer>>,
+}
+
+impl Host {
+    /// Wraps an explicit `(RendererApi, HostId)` pair (works on all platforms and `MockHost`).
+    pub const fn from_api(api: RendererApi, id: HostId) -> Self {
+        Self {
+            api,
+            id,
+            active: None,
+        }
+    }
+
+    /// Attaches to an existing native `LynxView` host token on Android (resolving `liblynx.so`).
+    #[cfg(target_os = "android")]
+    pub fn attach(host_token: u64) -> Result<Self, Error> {
+        android::attach(host_token)
+    }
+
+    pub const fn api(&self) -> &RendererApi {
+        &self.api
+    }
+
+    pub const fn id(&self) -> HostId {
+        self.id
+    }
+
+    /// Mounts `page` onto this host, first unmounting any previously active renderer.
+    pub fn mount<M: Mountable>(&mut self, page: M) -> Result<(), Error> {
+        self.mount_erased(erase_mountable(page))
+    }
+
+    pub(crate) fn mount_erased(&mut self, page: BoxedMountable) -> Result<(), Error> {
+        self.unmount()?;
+        let renderer = page(&self.api, self.id)?;
+        self.active = Some(renderer);
+        Ok(())
+    }
+
+    /// Unmounts the currently active renderer, if any.
+    pub fn unmount(&mut self) -> Result<(), Error> {
+        if let Some(active) = self.active.take() {
+            active.destroy_boxed()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.unmount();
+    }
+}
+
+/// Cross-platform application handle (`Clone + Send + Sync`) for opening windows / activities.
+#[derive(Clone)]
+pub struct HostApp {
+    backend: Arc<dyn PlatformApp>,
+    next_window_id: Arc<AtomicU64>,
+}
+
+impl HostApp {
+    pub(crate) fn new(backend: Arc<dyn PlatformApp>) -> Self {
+        Self {
+            backend,
+            next_window_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// Opens a new window (PC) or activity (Android) and mounts `page` into its `LynxView`.
+    pub fn open<M: Mountable>(
+        &self,
+        config: WindowConfig,
+        page: M,
+    ) -> Result<WindowHandle, Error> {
+        self.open_erased(config, erase_mountable(page))
+    }
+
+    pub(crate) fn open_erased(
+        &self,
+        config: WindowConfig,
+        page: BoxedMountable,
+    ) -> Result<WindowHandle, Error> {
+        let id = self.next_window_id.fetch_add(1, Ordering::Relaxed);
+        self.backend.open(id, config, page)?;
+        Ok(WindowHandle {
+            backend: Arc::clone(&self.backend),
+            id,
+        })
+    }
+}
+
+/// Handle to an opened window (PC) or activity (Android) (`Clone + Send + Sync`).
+#[derive(Clone)]
+pub struct WindowHandle {
+    backend: Arc<dyn PlatformApp>,
+    id: u64,
+}
+
+impl WindowHandle {
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Hot-replaces the page inside this window/activity without recreating the native container.
+    pub fn replace<M: Mountable>(&self, page: M) -> Result<(), Error> {
+        self.backend.replace(self.id, erase_mountable(page))
+    }
+
+    /// Closes this window (PC) or finishes this activity (Android).
+    pub fn close(&self) {
+        self.backend.close(self.id);
+    }
+}
+
+/// Starts the desktop application event loop and invokes `start` with a [`HostApp`].
 #[cfg(target_os = "macos")]
-pub fn run<H, F>(config: WindowConfig, mount: F) -> !
+pub fn run<F>(start: F) -> !
 where
-    H: Handler + 'static,
-    F: FnOnce(&RendererApi, HostId) -> Result<Renderer<H>, Error> + 'static,
+    F: FnOnce(&HostApp) + 'static,
 {
-    macos::run(config, mount)
+    macos::run(start)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn run<H, F>(_config: WindowConfig, _mount: F) -> !
+pub fn run<F>(_start: F) -> !
 where
-    H: Handler + 'static,
-    F: FnOnce(&RendererApi, HostId) -> Result<Renderer<H>, Error> + 'static,
+    F: FnOnce(&HostApp) + 'static,
 {
-    panic!("lynx_host::run is currently supported on macOS desktop only")
+    panic!("lynx_host::run is for desktop standalone apps; on Android use lynx_host::android_main!")
+}
+
+/// Convenience shortcut for desktop apps that open a single window and run until it closes.
+#[cfg(target_os = "macos")]
+pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
+    macos::run_window(config, erase_mountable(page))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn run_window<M: Mountable>(_config: WindowConfig, _page: M) -> ! {
+    panic!("lynx_host::run_window is supported on macOS desktop only")
+}
+
+/// Exports the standard Android `com.lynx.host.LynxHostRuntime` JNI entry points and invokes
+/// `$start` with a cross-platform [`HostApp`] when the Android app initializes.
+#[macro_export]
+macro_rules! android_main {
+    ($start:expr) => {
+        #[cfg(target_os = "android")]
+        mod __lynx_host_android_jni {
+            use super::*;
+            use ::std::ffi::c_void;
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn Java_com_lynx_host_LynxHostRuntime_nativeInit(
+                env: *mut c_void,
+                _class: *mut c_void,
+                runtime_obj: *mut c_void,
+            ) {
+                unsafe {
+                    $crate::android::__jni_runtime::init(env, runtime_obj, $start);
+                }
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_com_lynx_host_LynxHostRuntime_nativeAttachWindow(
+                _env: *mut c_void,
+                _class: *mut c_void,
+                window_id: i64,
+                host_token: i64,
+            ) -> u8 {
+                $crate::android::__jni_runtime::attach_window(window_id, host_token)
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "system" fn Java_com_lynx_host_LynxHostRuntime_nativeDetachWindow(
+                _env: *mut c_void,
+                _class: *mut c_void,
+                window_id: i64,
+            ) {
+                $crate::android::__jni_runtime::detach_window(window_id);
+            }
+        }
+    };
 }

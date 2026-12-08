@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use lynx_renderer::sys::LynxRendererGetApiFn;
-use lynx_renderer::{Error, Handler, HostId, Renderer, RendererApi};
+use lynx_renderer::{Error, HostId, RendererApi, Status};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -18,7 +19,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
-use crate::WindowConfig;
+use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig};
 
 const RTLD_NOW: c_int = 0x2;
 const RTLD_GLOBAL: c_int = 0x8;
@@ -83,6 +84,7 @@ type ViewUpdateScreenMetricsV2Fn = unsafe extern "C" fn(*mut LynxViewOpaque, f32
 type ViewRegisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque) -> u64;
 type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> bool;
 
+#[derive(Clone, Copy)]
 struct LynxDylib {
     _handle: *mut c_void,
     renderer_get_api: LynxRendererGetApiFn,
@@ -308,15 +310,22 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-type BoxedMountFn = Box<dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn FnOnce()>, Error>>;
+// SAFETY: `LynxDylib` only stores process-lifetime `dlopen` handles and static function pointers.
+unsafe impl Send for LynxDylib {}
+unsafe impl Sync for LynxDylib {}
 
 static CLIENT_GET_USER_DATA: std::sync::OnceLock<ViewClientGetUserDataFn> =
     std::sync::OnceLock::new();
 
+thread_local! {
+    static MAC_WINDOWS: RefCell<HashMap<u64, Retained<LynxWindowController>>> =
+        RefCell::new(HashMap::new());
+}
+
 struct FirstFrameGate {
     revealed: AtomicBool,
     closed: AtomicBool,
-    delegate_ptr: usize,
+    controller_ptr: usize,
 }
 
 impl FirstFrameGate {
@@ -343,7 +352,6 @@ unsafe extern "C" fn on_first_frame_timing(
     if ud.is_null() {
         return;
     }
-    // Borrow the Arc owned by `DelegateInner` without decrementing its refcount.
     unsafe {
         Arc::increment_strong_count(ud.cast::<FirstFrameGate>());
         let gate = Arc::from_raw(ud.cast::<FirstFrameGate>());
@@ -359,51 +367,35 @@ extern "C" fn reveal_window_on_main(ctx: *mut c_void) {
     if gate.closed.load(Ordering::Acquire) {
         return;
     }
-    let delegate = unsafe { &*(gate.delegate_ptr as *const LynxDesktopAppDelegate) };
-    delegate.reveal_window();
+    let controller = unsafe { &*(gate.controller_ptr as *const LynxWindowController) };
+    controller.reveal_window();
 }
 
-struct DelegateInner {
-    config: WindowConfig,
+struct WindowInner {
+    window_id: u64,
     dylib: LynxDylib,
-    mount: Option<BoxedMountFn>,
     window: Option<Retained<NSWindow>>,
     lynx_view: *mut LynxViewOpaque,
     lynx_client: *mut LynxViewClientOpaque,
     first_frame_gate: Option<Arc<FirstFrameGate>>,
     host_token: u64,
-    destroy_renderer: Option<Box<dyn FnOnce()>>,
+    host: Option<Host>,
     scale: f64,
 }
 
-struct DelegateIvars {
-    inner: RefCell<DelegateInner>,
+struct WindowIvars {
+    inner: RefCell<WindowInner>,
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = DelegateIvars]
-    struct LynxDesktopAppDelegate;
+    #[ivars = WindowIvars]
+    struct LynxWindowController;
 
-    unsafe impl NSObjectProtocol for LynxDesktopAppDelegate {}
+    unsafe impl NSObjectProtocol for LynxWindowController {}
 
-    unsafe impl NSApplicationDelegate for LynxDesktopAppDelegate {
-        #[unsafe(method(applicationDidFinishLaunching:))]
-        fn application_did_finish_launching(&self, _notification: &NSNotification) {
-            self.setup_window();
-        }
-
-        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
-        fn application_should_terminate_after_last_window_closed(
-            &self,
-            _sender: &NSApplication,
-        ) -> bool {
-            true
-        }
-    }
-
-    unsafe impl NSWindowDelegate for LynxDesktopAppDelegate {
+    unsafe impl NSWindowDelegate for LynxWindowController {
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _notification: &NSNotification) {
             self.handle_resize();
@@ -416,68 +408,43 @@ define_class!(
     }
 );
 
-impl LynxDesktopAppDelegate {
-    fn new(
+impl LynxWindowController {
+    fn open(
         mtm: MainThreadMarker,
+        window_id: u64,
         config: WindowConfig,
         dylib: LynxDylib,
-        mount: BoxedMountFn,
-    ) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
-            inner: RefCell::new(DelegateInner {
-                config,
+        page: BoxedMountable,
+    ) -> Result<Retained<Self>, Error> {
+        let this = mtm.alloc::<Self>().set_ivars(WindowIvars {
+            inner: RefCell::new(WindowInner {
+                window_id,
                 dylib,
-                mount: Some(mount),
                 window: None,
                 lynx_view: std::ptr::null_mut(),
                 lynx_client: std::ptr::null_mut(),
                 first_frame_gate: None,
                 host_token: 0,
-                destroy_renderer: None,
+                host: None,
                 scale: 2.0,
             }),
         });
-        unsafe { msg_send![super(this), init] }
+        let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
+        controller.setup(mtm, config, page)?;
+        Ok(controller)
     }
 
-    fn install_menu(mtm: MainThreadMarker, app: &NSApplication, title: &str) {
-        let main_menu = NSMenu::new(mtm);
-        let app_menu_item = NSMenuItem::new(mtm);
-        main_menu.addItem(&app_menu_item);
-
-        let app_menu = NSMenu::new(mtm);
-        let quit_title = NSString::from_str(&format!("Quit {title}"));
-        let key_equiv = NSString::from_str("q");
-        let quit_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &quit_title,
-                Some(sel!(terminate:)),
-                &key_equiv,
-            )
-        };
-        app_menu.addItem(&quit_item);
-        app_menu_item.setSubmenu(Some(&app_menu));
-        app.setMainMenu(Some(&main_menu));
-    }
-
-    fn setup_window(&self) {
-        let mtm = MainThreadMarker::from(self);
+    fn setup(
+        &self,
+        mtm: MainThreadMarker,
+        config: WindowConfig,
+        page: BoxedMountable,
+    ) -> Result<(), Error> {
         let app = NSApplication::sharedApplication(mtm);
-
-        let (title, width, height, icu_override) = {
-            let inner = self.ivars().inner.borrow();
-            (
-                inner.config.title.clone(),
-                inner.config.width,
-                inner.config.height,
-                inner.config.icu_data_path.clone(),
-            )
-        };
-
-        Self::install_menu(mtm, &app, &title);
-
-        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width, height));
+        let frame = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(config.width, config.height),
+        );
         let style_mask = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
@@ -492,7 +459,7 @@ impl LynxDesktopAppDelegate {
                 false,
             )
         };
-        window.setTitle(&NSString::from_str(&title));
+        window.setTitle(&NSString::from_str(&config.title));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.center();
 
@@ -513,13 +480,11 @@ impl LynxDesktopAppDelegate {
 
         let builder = unsafe { (inner.dylib.view_builder_create)() };
         if builder.is_null() {
-            eprintln!("[lynx-desktop] lynx_view_builder_create failed");
-            app.terminate(None);
-            return;
+            return Err(Error::new(Status::HostError, "lynx_view_builder_create failed"));
         }
 
         if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path {
-            if let Some(icu_path) = resolve_icu_data_path(icu_override.as_deref()) {
+            if let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref()) {
                 if let Some(icu_str) = icu_path.to_str() {
                     if let Ok(c_icu) = CString::new(icu_str) {
                         unsafe { set_icu(builder, c_icu.as_ptr()) };
@@ -530,8 +495,8 @@ impl LynxDesktopAppDelegate {
 
         let x: f32 = 0.0;
         let y: f32 = 0.0;
-        let w = width as f32;
-        let h = height as f32;
+        let w = config.width as f32;
+        let h = config.height as f32;
         let s = scale as f32;
         unsafe {
             (inner.dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
@@ -546,45 +511,24 @@ impl LynxDesktopAppDelegate {
         let view = unsafe { (inner.dylib.view_create)(builder, std::ptr::null_mut()) };
         unsafe { (inner.dylib.view_builder_release)(builder) };
         if view.is_null() {
-            eprintln!("[lynx-desktop] lynx_view_create failed");
-            app.terminate(None);
-            return;
+            return Err(Error::new(Status::HostError, "lynx_view_create failed"));
         }
         inner.lynx_view = view;
 
         let host_token = unsafe { (inner.dylib.view_register_native_renderer_host)(view) };
         let Some(host_id) = HostId::new(host_token) else {
-            eprintln!("[lynx-desktop] lynx_view_register_native_renderer_host failed");
-            app.terminate(None);
-            return;
+            return Err(Error::new(
+                Status::HostError,
+                "lynx_view_register_native_renderer_host failed",
+            ));
         };
         inner.host_token = host_token;
 
-        let api = match unsafe { RendererApi::from_get_api(inner.dylib.renderer_get_api) } {
-            Ok(api) => api,
-            Err(err) => {
-                eprintln!("[lynx-desktop] RendererApi::from_get_api failed: {err}");
-                app.terminate(None);
-                return;
-            }
-        };
+        let api = unsafe { RendererApi::from_get_api(inner.dylib.renderer_get_api) }?;
+        let mut host = Host::from_api(api, host_id);
+        host.mount_erased(page)?;
+        inner.host = Some(host);
 
-        let Some(mount_fn) = inner.mount.take() else {
-            return;
-        };
-        match mount_fn(&api, host_id) {
-            Ok(destroy) => {
-                inner.destroy_renderer = Some(destroy);
-            }
-            Err(err) => {
-                eprintln!("[lynx-desktop] mount failed: {err}");
-                app.terminate(None);
-                return;
-            }
-        }
-
-        // Attach a Clay frame-timing client so we keep the window transparent until the first
-        // rasterized Metal frame is presented, eliminating the initial blank-frame flash.
         let mut defer_reveal = false;
         if let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
             inner.dylib.view_client_create,
@@ -596,7 +540,7 @@ impl LynxDesktopAppDelegate {
             let gate = Arc::new(FirstFrameGate {
                 revealed: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
-                delegate_ptr: (self as *const Self) as usize,
+                controller_ptr: (self as *const Self) as usize,
             });
             let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
             let client = unsafe { client_create(gate_ptr) };
@@ -617,8 +561,6 @@ impl LynxDesktopAppDelegate {
         }
 
         if defer_reveal {
-            // Keep alpha=0 while ordering front so WindowServer + CAMetalLayer start the first
-            // rasterized VSync frame immediately without flashing an empty window.
             window.setAlphaValue(0.0);
         }
         window.makeKeyAndOrderFront(None);
@@ -627,6 +569,30 @@ impl LynxDesktopAppDelegate {
 
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
+        Ok(())
+    }
+
+    fn replace_page(&self, page: BoxedMountable) -> Result<(), Error> {
+        let mut inner = self.ivars().inner.borrow_mut();
+        let Some(host) = inner.host.as_mut() else {
+            return Err(Error::new(
+                Status::InvalidRenderer,
+                "window host is already closed",
+            ));
+        };
+        host.mount_erased(page)
+    }
+
+    fn close_window(&self) {
+        let window = {
+            let Ok(inner) = self.ivars().inner.try_borrow() else {
+                return;
+            };
+            inner.window.clone()
+        };
+        if let Some(window) = window {
+            window.close();
+        }
     }
 
     fn reveal_window(&self) {
@@ -673,11 +639,11 @@ impl LynxDesktopAppDelegate {
     }
 
     fn handle_close(&self) {
-        let mtm = MainThreadMarker::from(self);
         let Ok(mut inner) = self.ivars().inner.try_borrow_mut() else {
             return;
         };
-        let destroy = inner.destroy_renderer.take();
+        let window_id = inner.window_id;
+        let host = inner.host.take();
         let view = inner.lynx_view;
         inner.lynx_view = std::ptr::null_mut();
         let client = inner.lynx_client;
@@ -696,9 +662,7 @@ impl LynxDesktopAppDelegate {
         let window = inner.window.take();
         drop(inner);
 
-        if let Some(destroy) = destroy {
-            destroy();
-        }
+        drop(host);
         if !view.is_null() && !client.is_null() {
             if let Some(remove) = remove_client {
                 unsafe { remove(view, client) };
@@ -720,31 +684,184 @@ impl LynxDesktopAppDelegate {
         }
         drop(window);
 
-        let app = NSApplication::sharedApplication(mtm);
-        app.terminate(None);
+        MAC_WINDOWS.with(|map| {
+            map.borrow_mut().remove(&window_id);
+        });
     }
 }
 
-pub(crate) fn run<H, F>(config: WindowConfig, mount: F) -> !
+struct MacPlatformApp {
+    dylib: LynxDylib,
+}
+
+fn dispatch_on_main(work: Box<dyn FnOnce(MainThreadMarker) + Send + 'static>) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        work(mtm);
+        return;
+    }
+    extern "C" fn trampoline(ctx: *mut c_void) {
+        let work = unsafe { Box::from_raw(ctx.cast::<Box<dyn FnOnce(MainThreadMarker) + Send>>()) };
+        if let Some(mtm) = MainThreadMarker::new() {
+            work(mtm);
+        }
+    }
+    let raw = Box::into_raw(Box::new(work)).cast::<c_void>();
+    unsafe { dispatch_async_f(&_dispatch_main_q, raw, trampoline) };
+}
+
+impl PlatformApp for MacPlatformApp {
+    fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
+        let dylib = self.dylib;
+        if let Some(mtm) = MainThreadMarker::new() {
+            let controller = LynxWindowController::open(mtm, id, config, dylib, page)?;
+            MAC_WINDOWS.with(|map| {
+                map.borrow_mut().insert(id, controller);
+            });
+            return Ok(());
+        }
+        dispatch_on_main(Box::new(move |mtm| {
+            match LynxWindowController::open(mtm, id, config, dylib, page) {
+                Ok(controller) => {
+                    MAC_WINDOWS.with(|map| {
+                        map.borrow_mut().insert(id, controller);
+                    });
+                }
+                Err(err) => eprintln!("[lynx-host] failed to open macOS window {id}: {err}"),
+            }
+        }));
+        Ok(())
+    }
+
+    fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error> {
+        if MainThreadMarker::new().is_some() {
+            let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
+            let Some(controller) = controller else {
+                return Err(Error::new(
+                    Status::InvalidHandle,
+                    format!("window {id} does not exist"),
+                ));
+            };
+            return controller.replace_page(page);
+        }
+        dispatch_on_main(Box::new(move |_mtm| {
+            let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
+            if let Some(controller) = controller {
+                if let Err(err) = controller.replace_page(page) {
+                    eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    fn close(&self, id: u64) {
+        dispatch_on_main(Box::new(move |_mtm| {
+            let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
+            if let Some(controller) = controller {
+                controller.close_window();
+            }
+        }));
+    }
+}
+
+type StartupFn = Box<dyn FnOnce(&HostApp)>;
+
+struct AppDelegateIvars {
+    host_app: HostApp,
+    startup: RefCell<Option<StartupFn>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = AppDelegateIvars]
+    struct LynxDesktopAppDelegate;
+
+    unsafe impl NSObjectProtocol for LynxDesktopAppDelegate {}
+
+    unsafe impl NSApplicationDelegate for LynxDesktopAppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn application_did_finish_launching(&self, _notification: &NSNotification) {
+            let mtm = MainThreadMarker::from(self);
+            let app = NSApplication::sharedApplication(mtm);
+            Self::install_menu(mtm, &app);
+            if let Some(startup) = self.ivars().startup.borrow_mut().take() {
+                startup(&self.ivars().host_app);
+            }
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn application_should_terminate_after_last_window_closed(
+            &self,
+            _sender: &NSApplication,
+        ) -> bool {
+            true
+        }
+    }
+);
+
+impl LynxDesktopAppDelegate {
+    fn new(mtm: MainThreadMarker, host_app: HostApp, startup: StartupFn) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(AppDelegateIvars {
+            host_app,
+            startup: RefCell::new(Some(startup)),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn install_menu(mtm: MainThreadMarker, app: &NSApplication) {
+        let main_menu = NSMenu::new(mtm);
+        let app_menu_item = NSMenuItem::new(mtm);
+        main_menu.addItem(&app_menu_item);
+
+        let app_menu = NSMenu::new(mtm);
+        let quit_title = NSString::from_str("Quit");
+        let key_equiv = NSString::from_str("q");
+        let quit_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &quit_title,
+                Some(sel!(terminate:)),
+                &key_equiv,
+            )
+        };
+        app_menu.addItem(&quit_item);
+        app_menu_item.setSubmenu(Some(&app_menu));
+        app.setMainMenu(Some(&main_menu));
+    }
+}
+
+pub(crate) fn run<F>(start: F) -> !
 where
-    H: Handler + 'static,
-    F: FnOnce(&RendererApi, HostId) -> Result<Renderer<H>, Error> + 'static,
+    F: FnOnce(&HostApp) + 'static,
 {
-    let mtm = MainThreadMarker::new().expect("lynx_desktop::run must be called on the main thread");
-    let dylib = LynxDylib::load(config.lynx_dylib_path.as_deref())
-        .unwrap_or_else(|err| panic!("[lynx-desktop] {err}"));
+    run_with_dylib(None, Box::new(start))
+}
 
-    let boxed_mount: BoxedMountFn = Box::new(move |api, host| {
-        let renderer = mount(api, host)?;
-        Ok(Box::new(move || {
-            let _ = renderer.destroy();
-        }))
-    });
+pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
+    let dylib_override = config.lynx_dylib_path.clone();
+    run_with_dylib(
+        dylib_override.as_deref(),
+        Box::new(move |app| {
+            if let Err(err) = app.open_erased(config, page) {
+                eprintln!("[lynx-host] failed to open initial window: {err}");
+                if let Some(mtm) = MainThreadMarker::new() {
+                    NSApplication::sharedApplication(mtm).terminate(None);
+                }
+            }
+        }),
+    )
+}
 
+fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
+    let mtm = MainThreadMarker::new().expect("lynx_host::run must be called on the main thread");
+    let dylib = LynxDylib::load(dylib_override).unwrap_or_else(|err| panic!("[lynx-host] {err}"));
+
+    let host_app = HostApp::new(Arc::new(MacPlatformApp { dylib }));
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
-    let delegate = LynxDesktopAppDelegate::new(mtm, config, dylib, boxed_mount);
+    let delegate = LynxDesktopAppDelegate::new(mtm, host_app, startup);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
     std::process::exit(0);

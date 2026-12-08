@@ -18,7 +18,7 @@ pub use lynx_renderer_sys as sys;
 #[cfg(not(target_arch = "wasm32"))]
 pub use query::{ElementIdentity, ElementPositionInfo, ElementQuery};
 #[cfg(not(target_arch = "wasm32"))]
-pub use renderer::{Context, Dispatcher, Handler, Renderer, RendererApi};
+pub use renderer::{Context, Dispatcher, Handler, Mountable, Renderer, RendererApi};
 pub use types::{
     Capabilities, DomEvent, Error, Event, EventPhase, Extension, HostId, InvokeResult,
     ListenerFlags, ListenerId, NodeRelation, OwnedValue, Payload, SignId, Status, StyleSheetId,

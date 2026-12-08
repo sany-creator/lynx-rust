@@ -19,8 +19,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use lynx_renderer::{
-    Context, Dispatcher, Error, Event, Handler, HostId, ListenerFlags, ListenerId, NodeRelation,
-    Renderer, RendererApi, SignId, Status, StyleSheetId, Value, sys, wasm_abi,
+    Context, Dispatcher, Error, Event, Handler, HostId, ListenerFlags, ListenerId, Mountable,
+    NodeRelation, Renderer, RendererApi, SignId, Status, StyleSheetId, Value, sys, wasm_abi,
 };
 
 use crate::wamr::{
@@ -43,6 +43,45 @@ impl Default for WasmOptions {
             stack_size: 256 * 1024,
             heap_size: 1024 * 1024,
         }
+    }
+}
+
+/// Mountable dynamic Wasm application bundling `.wasm` bytecode and [`WasmOptions`].
+#[derive(Clone, Debug)]
+pub struct WasmApp {
+    wasm_bytes: Vec<u8>,
+    options: WasmOptions,
+}
+
+impl WasmApp {
+    pub fn new(wasm_bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            wasm_bytes: wasm_bytes.into(),
+            options: WasmOptions::default(),
+        }
+    }
+
+    pub fn with_options(mut self, options: WasmOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    pub fn with_stack_size(mut self, stack_size: u32) -> Self {
+        self.options.stack_size = stack_size;
+        self
+    }
+
+    pub fn with_heap_size(mut self, heap_size: u32) -> Self {
+        self.options.heap_size = heap_size;
+        self
+    }
+}
+
+impl Mountable for WasmApp {
+    type Handler = WasmHandler;
+
+    fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
+        mount_with_options(api, host, self.wasm_bytes, self.options)
     }
 }
 

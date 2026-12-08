@@ -2,20 +2,15 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    use lynx_dioxus::DioxusApp;
     use lynx_host::WindowConfig;
 
-    lynx_host::run(
+    lynx_host::run_window(
         WindowConfig::default()
             .with_title("Calculator (Dioxus 0.7 × Lynx)")
             .with_size(320.0, 525.0),
-        |api, host| {
-            lynx_dioxus::mount_with_options(
-                api,
-                host,
-                lynx_dioxus_calculator::app,
-                lynx_dioxus_calculator::mount_options(),
-            )
-        },
+        DioxusApp::new(lynx_dioxus_calculator::app)
+            .with_options(lynx_dioxus_calculator::mount_options()),
     );
 }
 

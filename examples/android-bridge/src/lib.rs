@@ -1,45 +1,47 @@
-//! Pure-Rust Android JNI bridge hosting both static Dioxus pages (`lynx_dioxus::mount`)
-//! and dynamic Wasm pages (`lynx_wasm_host::mount`) on top of `lynx_host::android`.
+//! Android demo crate wired directly to `lynx_host::HostApp`.
+//!
+//! Uses the exact same `app.open(WindowConfig, DioxusApp / WasmApp)` API as macOS desktop.
+
+lynx_host::android_main!(|_app| {});
 
 #[cfg(target_os = "android")]
-mod jni_exports {
+mod demo_triggers {
     use std::ffi::c_void;
 
+    use lynx_dioxus::DioxusApp;
+    use lynx_host::WindowConfig;
+    use lynx_wasm_host::WasmApp;
+
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_yew_lynx_example_LynxBridge_nativeMountCalculator(
+    pub extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenCalculator(
         _env: *mut c_void,
         _class: *mut c_void,
-        host_token: i64,
-    ) -> i64 {
-        lynx_host::android::mount_raw(host_token, |api, host| {
-            lynx_dioxus::mount_with_options(
-                api,
-                host,
-                lynx_dioxus_calculator::app,
-                lynx_dioxus_calculator::mount_options(),
-            )
-        })
+    ) {
+        if let Some(app) = lynx_host::android::app() {
+            let _ = app.open(
+                WindowConfig::default()
+                    .with_title("Static Calculator")
+                    .with_background_color(0xFF1C_191C),
+                DioxusApp::new(lynx_dioxus_calculator::app)
+                    .with_options(lynx_dioxus_calculator::mount_options()),
+            );
+        }
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "system" fn Java_com_yew_lynx_example_LynxBridge_nativeMountWasm(
+    pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWasm(
         env: *mut c_void,
         _class: *mut c_void,
-        host_token: i64,
         wasm_bytes: *mut c_void,
-    ) -> i64 {
-        let bytes = unsafe { lynx_host::android::read_jbyte_array(env, wasm_bytes) };
-        lynx_host::android::mount_raw(host_token, |api, host| {
-            lynx_wasm_host::mount(api, host, bytes)
-        })
-    }
-
-    #[unsafe(no_mangle)]
-    pub unsafe extern "system" fn Java_com_yew_lynx_example_LynxBridge_nativeDestroy(
-        _env: *mut c_void,
-        _class: *mut c_void,
-        handle: i64,
     ) {
-        unsafe { lynx_host::android::destroy_raw(handle) };
+        let bytes = unsafe { lynx_host::android::read_jbyte_array(env, wasm_bytes) };
+        if let Some(app) = lynx_host::android::app() {
+            let _ = app.open(
+                WindowConfig::default()
+                    .with_title("Wasm Calculator")
+                    .with_background_color(0xFF1C_191C),
+                WasmApp::new(bytes),
+            );
+        }
     }
 }

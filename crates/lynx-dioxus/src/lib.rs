@@ -21,7 +21,7 @@ pub use dioxus_html;
 pub use dioxus_html as dioxus_elements;
 pub use events::LynxEventData;
 #[cfg(not(target_arch = "wasm32"))]
-pub use runtime::{mount, mount_with_options};
+pub use runtime::{DioxusApp, mount, mount_with_options};
 pub use runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
 
 #[doc(hidden)]
@@ -134,7 +134,7 @@ macro_rules! export {
 pub mod prelude {
     pub use crate::events::LynxEventData;
     #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::runtime::{mount, mount_with_options};
+    pub use crate::runtime::{DioxusApp, mount, mount_with_options};
     pub use crate::runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
     pub use dioxus_core;
     pub use dioxus_core::{
