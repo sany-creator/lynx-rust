@@ -7,7 +7,7 @@ use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr;
 
-use lynx_native_renderer_sys as sys;
+use lynx_renderer_sys as sys;
 
 use crate::renderer::{Context, borrow_bytes, borrow_str, check_status};
 use crate::types::{Error, Extension, OwnedValue, SignId, Status, Value, str_to_raw};

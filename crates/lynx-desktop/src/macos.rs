@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use lynx_native_renderer::sys::LynxRendererGetApiFn;
-use lynx_native_renderer::{Error, Handler, HostId, Renderer, RendererApi};
+use lynx_renderer::sys::LynxRendererGetApiFn;
+use lynx_renderer::{Error, Handler, HostId, Renderer, RendererApi};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};

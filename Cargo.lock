@@ -447,7 +447,7 @@ dependencies = [
 name = "lynx-desktop"
 version = "0.1.0"
 dependencies = [
- "lynx-native-renderer",
+ "lynx-renderer",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -464,7 +464,7 @@ dependencies = [
  "dioxus-html",
  "dioxus-signals",
  "lynx-desktop",
- "lynx-native-renderer",
+ "lynx-renderer",
  "serde_json",
 ]
 
@@ -479,18 +479,18 @@ dependencies = [
 name = "lynx-native-demo"
 version = "0.1.0"
 dependencies = [
- "lynx-native-renderer",
+ "lynx-renderer",
 ]
 
 [[package]]
-name = "lynx-native-renderer"
+name = "lynx-renderer"
 version = "0.1.0"
 dependencies = [
- "lynx-native-renderer-sys",
+ "lynx-renderer-sys",
 ]
 
 [[package]]
-name = "lynx-native-renderer-sys"
+name = "lynx-renderer-sys"
 version = "0.1.0"
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Direct `dioxus_core::WriteMutations` implementation backed by `lynx_native_renderer::Context`.
+//! Direct `dioxus_core::WriteMutations` implementation backed by `lynx_renderer::Context`.
 //!
 //! No shadow DOM tree or intermediate command buffer: Lynx C++ is the Single Source of Truth
 //! for tree topology (`insert_before`, `insert_after`, `destroy_node`). We keep only the minimal
@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use dioxus_core::{
     AttributeValue, ElementId, Template, TemplateAttribute, TemplateNode, WriteMutations,
 };
-use lynx_native_renderer::{Context, Error, ListenerFlags, ListenerId, SignId, Status, Value};
+use lynx_renderer::{Context, Error, ListenerFlags, ListenerId, SignId, Status, Value};
 
 use crate::stylesheet::{StyleSheetEngine, parse_declarations};
 

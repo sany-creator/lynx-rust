@@ -24,9 +24,9 @@ The workspace is organized into four clean, independent layers:
 +-----------------------------------+----------------------------------+
                                     |
 +-----------------------------------v----------------------------------+
-|  Core Layer (Model 2: Send+Sync Renderer/Dispatcher, !Send Handler)  |
-|    crates/lynx-native-renderer     — Safe Rust API + ElementQuery    |
-|    crates/lynx-native-renderer-sys — 1:1 #[repr(C)] FFI bindings     |
+|  Core Layer (Send+Sync Renderer/Dispatcher, !Send Handler)  |
+|    crates/lynx-renderer     — Safe Rust API + ElementQuery    |
+|    crates/lynx-renderer-sys — 1:1 #[repr(C)] FFI bindings     |
 |    include/lynx_renderer.h         — 20-primitive C ABI              |
 +-----------------------------------+----------------------------------+
                                     |
@@ -42,7 +42,7 @@ The workspace is organized into four clean, independent layers:
 
 1. **C++ Single Source of Truth (SSOT)**: Elements use Lynx Core's native `int32_t` sign (`SignId`) directly. Rust never duplicates the DOM tree or buffers commands into a `CommandBatch`.
 2. **20 Core Primitives + Versioned Extensions**: Only irreducible retained-mode primitives live in `include/lynx_renderer.h`; read-only queries (`"lynx.element_query"` v1) and future capabilities plug in via `get_extension`.
-3. **Model 2 Threading**: `Renderer<H>` and `Dispatcher<H>` are `Send + Sync` (callable from UI, Tokio, or background threads), while guest state `H` (e.g. Dioxus `VirtualDom`) may be `!Send` and lives strictly on Lynx's TASM thread.
+3. **Cross-Thread Host, TASM-Affinity State**: `Renderer<H>` and `Dispatcher<H>` are `Send + Sync` (callable from UI, Tokio, or background threads), while guest state `H` (e.g. Dioxus `VirtualDom`) may be `!Send` and lives strictly on Lynx's TASM thread.
 4. **Standard DSL Experience**: Business components write standard `dioxus-html` / `dioxus-hooks` (`#[component]`, `div`/`h1`/`button`/`input`, `onclick`/`oninput`/`onmounted`, `use_signal`/`use_memo`/`use_effect`, CSS classes) with `#![forbid(unsafe_code)]`.
 
 ## Workspace Packages & Documentation
@@ -50,8 +50,8 @@ The workspace is organized into four clean, independent layers:
 | Layer | Package / Path | Responsibility | Docs |
 | --- | --- | --- | --- |
 | **Core ABI** | [`include/lynx_renderer.h`](include/lynx_renderer.h) | 20-primitive C ABI + `"lynx.element_query"` v1 | [API Spec](docs/native-renderer-api.md) |
-| **Core (FFI)** | [`crates/lynx-native-renderer-sys`](crates/lynx-native-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](docs/native-renderer-api.md) |
-| **Core (Safe)** | [`crates/lynx-native-renderer`](crates/lynx-native-renderer) | Safe Model 2 Rust API, `ElementQuery`, in-memory `MockHost` | [Core README](crates/lynx-native-renderer/README.md) |
+| **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](docs/native-renderer-api.md) |
+| **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | Safe Rust API (cross-thread host), `ElementQuery`, in-memory `MockHost` | [Core README](crates/lynx-renderer/README.md) |
 | **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, CSS matcher, `MountedData`) | [Dioxus README](crates/lynx-dioxus/README.md) |
 | **Platform** | [`crates/lynx-desktop`](crates/lynx-desktop) | Pure-Rust macOS Clay window launcher (`cargo run`, zero-flash first frame) | [Desktop README](crates/lynx-desktop/README.md) |
 | **Platform** | [`adapters/android`](adapters/android), [`examples/android`](examples/android) | Android `LynxView` host bridge & demo app | [Android README](adapters/android/README.md) |

@@ -1,6 +1,6 @@
 # `lynx-desktop`
 
-Pure-Rust desktop window launcher for [`lynx-native-renderer`](../lynx-native-renderer) hosts (currently macOS Clay via `objc2` / `objc2-app-kit`).
+Pure-Rust desktop window launcher for [`lynx-renderer`](../lynx-renderer) hosts (currently macOS Clay via `objc2` / `objc2-app-kit`).
 
 Allows any Rust binary crate to launch a native Clay-backed Lynx window directly from `fn main()` via `cargo run` — no Swift shell, `bridge.h`, `swiftc`, or `.app` packaging script required.
 
@@ -30,7 +30,7 @@ fn main() {
             .with_title("My Lynx App")
             .with_size(480.0, 800.0),
         |api, host| {
-            // Mount any `lynx_native_renderer::Handler` (e.g. Dioxus or raw Element API)
+            // Mount any `lynx_renderer::Handler` (e.g. Dioxus or raw Element API)
             lynx_dioxus::mount(api, host, App)
         },
     );

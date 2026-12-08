@@ -11,7 +11,7 @@ use std::ptr;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::{self, ThreadId};
 
-use lynx_native_renderer_sys as sys;
+use lynx_renderer_sys as sys;
 
 use crate::query::ElementPositionInfo;
 use crate::renderer::RendererApi;

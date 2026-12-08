@@ -25,7 +25,7 @@ use dioxus_html::{
     SerializedMouseData, SerializedScrollData, SerializedSelectionData, SerializedToggleData,
     ToggleData, TouchData, TouchPoint, TransitionData, VisibleData, WheelData,
 };
-use lynx_native_renderer::Dispatcher;
+use lynx_renderer::Dispatcher;
 
 use crate::runtime::DioxusHandler;
 

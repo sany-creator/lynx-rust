@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use lynx_dioxus::prelude::*;
-use lynx_native_renderer::mock::MockHost;
-use lynx_native_renderer::{OwnedValue, Renderer, SignId};
+use lynx_renderer::mock::MockHost;
+use lynx_renderer::{OwnedValue, Renderer, SignId};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -249,7 +249,7 @@ fn background_thread_updates_sync_signal_and_deferred_mount_runs_on_tasm() {
     let host_id = host.id();
     let api = MockHost::api();
 
-    // Mount from a non-TASM thread (Model 2)
+    // Mount from a non-TASM thread
     let renderer = thread::spawn(move || mount(&api, host_id, AsyncApp).unwrap())
         .join()
         .unwrap();
@@ -521,7 +521,7 @@ fn mounted_get_client_rect_stop_propagation_and_scroll_view() {
     // Seed card layout metrics and trigger a fresh mounted measurement
     host.set_position_info(
         card_sign,
-        lynx_native_renderer::ElementPositionInfo {
+        lynx_renderer::ElementPositionInfo {
             left: 24.0,
             top: 80.0,
             width: 412.0,

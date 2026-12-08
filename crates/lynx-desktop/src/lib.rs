@@ -1,11 +1,11 @@
-//! Pure-Rust desktop window launcher for `lynx-native-renderer` (macOS Clay).
+//! Pure-Rust desktop window launcher for `lynx-renderer` (macOS Clay).
 //!
 //! Eliminates the need for an external Swift/Objective-C shell, `bridge.h`, or `swiftc`:
 //! applications can launch directly from `fn main()` via `cargo run`.
 
 use std::path::PathBuf;
 
-use lynx_native_renderer::{Error, Handler, HostId, Renderer, RendererApi};
+use lynx_renderer::{Error, Handler, HostId, Renderer, RendererApi};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -51,7 +51,7 @@ impl WindowConfig {
 }
 
 /// Starts the native desktop event loop, creates a Clay `LynxView` window, mounts the
-/// `lynx-native-renderer` handler via `mount`, and runs until the window is closed.
+/// `lynx-renderer` handler via `mount`, and runs until the window is closed.
 #[cfg(target_os = "macos")]
 pub fn run<H, F>(config: WindowConfig, mount: F) -> !
 where

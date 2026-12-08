@@ -1,4 +1,4 @@
-//! Dioxus 0.7 DSL adapter built directly on `lynx-native-renderer` (Model 2).
+//! Dioxus 0.7 DSL adapter built directly on `lynx-renderer`.
 //!
 //! Powered by upstream `dioxus-core`, `dioxus-html`, `dioxus-hooks`, and `dioxus-signals`:
 //! - Full standard HTML elements, CSS style attribute sugar (`background_color`, `padding_left`,
@@ -7,7 +7,7 @@
 //! - Standard HTML events (`onclick`, `oninput`, `onscroll`, `onmounted`, ...) backed by
 //!   `dioxus_html::HtmlEventConverter`.
 //! - No shadow DOM tree, no intermediate `CommandBatch` serialization, and no per-platform
-//!   runtime fork: `dioxus_core::WriteMutations` drives `lynx_native_renderer::Context` directly
+//!   runtime fork: `dioxus_core::WriteMutations` drives `lynx_renderer::Context` directly
 //!   on the host's TASM thread, while `Renderer<DioxusHandler>` stays `Send + Sync`.
 
 #![forbid(unsafe_code)]
@@ -53,7 +53,7 @@ pub fn launch_with_config(
 
 #[doc(hidden)]
 pub mod __private {
-    pub use lynx_native_renderer::{HostId, Renderer, RendererApi, sys};
+    pub use lynx_renderer::{HostId, Renderer, RendererApi, sys};
 }
 
 /// Exports C entry points for hosting a Dioxus root component inside a native shell

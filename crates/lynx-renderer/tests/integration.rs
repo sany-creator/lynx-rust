@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 
-use lynx_native_renderer::mock::MockHost;
-use lynx_native_renderer::{
+use lynx_renderer::mock::MockHost;
+use lynx_renderer::{
     Capabilities, Context, Dispatcher, ElementIdentity, ElementPositionInfo, ElementQuery, Error,
     Event, EventPhase, Extension, Handler, ListenerFlags, OwnedValue, Renderer, RendererApi,
     SignId, Status, Value,

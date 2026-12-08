@@ -1,4 +1,4 @@
-# `lynx-native-renderer`
+# `lynx-renderer`
 
 Safe, framework-agnostic Rust bindings for the Lynx Native Renderer C ABI ([`include/lynx_renderer.h`](../../include/lynx_renderer.h)).
 
@@ -8,7 +8,7 @@ Full ABI and threading contract specification: **[`docs/native-renderer-api.md`]
 
 - **C++ Single Source of Truth (SSOT)**: Elements are addressed directly by Lynx Core's native `sign` (`SignId`, wrapping `int32_t`). No shadow DOM tree or intermediate `CommandBatch`.
 - **20 Core Primitives + Versioned Extensions**: Irreducible retained-mode tree, attribute, inline style, stylesheet, event, `invoke`, `flush`, and cross-thread `post` primitives, plus typed read-only layout/tree queries via `"lynx.element_query"` v1 (`ElementQuery`).
-- **Model 2 Threading (Cross-Thread Host, TASM-Thread State)**:
+- **Threading Model (Cross-Thread Host, TASM-Affinity State)**:
   - `Renderer<H>` and `Dispatcher<H>` are **`Send + Sync`** — construct, post tasks, and destroy from any thread (UI, Tokio, background workers).
   - `H: Handler` may be **`!Send + !Sync`** (e.g., `Rc`, `RefCell`, Dioxus `VirtualDom`) — guaranteed to be constructed, accessed, and dropped strictly on the host's TASM thread.
   - `&mut Context` is a short-lived TASM-thread borrow, enforcing thread affinity at compile time.
@@ -17,7 +17,7 @@ Full ABI and threading contract specification: **[`docs/native-renderer-api.md`]
 ## Minimal Example
 
 ```rust
-use lynx_native_renderer::{Context, Error, Event, Handler, HostId, ListenerFlags, Renderer, RendererApi, SignId};
+use lynx_renderer::{Context, Error, Event, Handler, HostId, ListenerFlags, Renderer, RendererApi, SignId};
 
 struct Counter {
     count: i64,
@@ -54,10 +54,10 @@ pub fn mount_counter(api: &RendererApi, host: HostId) -> Result<Renderer<Counter
 
 ## Testing Without Native Lynx (`mock`)
 
-`lynx_native_renderer::mock::MockHost` implements the full `include/lynx_renderer.h` C ABI function table and `"lynx.element_query"` v1 in pure Rust memory, including deferred mount (`MockHost::with_deferred_mount()`), task queue draining, event bubbling, `stop_propagation`, and `set_position_info`.
+`lynx_renderer::mock::MockHost` implements the full `include/lynx_renderer.h` C ABI function table and `"lynx.element_query"` v1 in pure Rust memory, including deferred mount (`MockHost::with_deferred_mount()`), task queue draining, event bubbling, `stop_propagation`, and `set_position_info`.
 
 ```bash
-cargo test -p lynx-native-renderer
+cargo test -p lynx-renderer
 ```
 
 See [`examples/native-demo`](../../examples/native-demo) for a complete zero-DSL application.

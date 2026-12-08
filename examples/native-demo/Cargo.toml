@@ -11,4 +11,4 @@ name = "lynx_native_demo"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-lynx-native-renderer.workspace = true
+lynx-renderer.workspace = true

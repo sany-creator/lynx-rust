@@ -1,6 +1,6 @@
 # Lynx Native Renderer API Specification
 
-This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual-layer Rust library (`lynx-native-renderer-sys` + `lynx-native-renderer`) for driving Lynx's Fiber element engine directly from native code without a JavaScript/template runtime.
+This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual-layer Rust library (`lynx-renderer-sys` + `lynx-renderer`) for driving Lynx's Fiber element engine directly from native code without a JavaScript/template runtime.
 
 ---
 
@@ -38,7 +38,7 @@ This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual
 
 ### 2.2 Reentrancy & Panic Containment
 - **No Synchronous Reentrancy**: The host MUST NOT synchronously invoke `on_event` or a `post` task from inside any rendering API call (`flush`, `invoke`, `set_attribute`, `destroy_node`, etc.).
-- **Defense in Depth**: The safe Rust wrapper (`lynx-native-renderer`) maintains an internal reentrancy guard (`AtomicBool`) and wraps all `extern "C"` callbacks in `catch_unwind`. Reentrant entry returns `LYNX_STATUS_REENTRANT`; a Rust panic poisons the renderer and returns `LYNX_STATUS_PANIC`.
+- **Defense in Depth**: The safe Rust wrapper (`lynx-renderer`) maintains an internal reentrancy guard (`AtomicBool`) and wraps all `extern "C"` callbacks in `catch_unwind`. Reentrant entry returns `LYNX_STATUS_REENTRANT`; a Rust panic poisons the renderer and returns `LYNX_STATUS_PANIC`.
 
 ### 2.3 Element Sign Identity & Ownership
 - Every `Element` in Lynx's `ElementManager` receives a monotonically increasing `int32_t` sign (`Element::impl_id()`), automatically registered in `ElementManager::node_manager()` on construction and erased on destruction. Because signs are never reused within an `ElementManager`, stale signs naturally resolve to `nullptr` (`LYNX_STATUS_INVALID_HANDLE`).
@@ -135,10 +135,10 @@ Using synchronous visitor callbacks avoids cross-ABI allocator ownership (`mallo
 
 ## 4. Dual-Layer Rust Library Design
 
-### 4.1 `crates/lynx-native-renderer-sys`
+### 4.1 `crates/lynx-renderer-sys`
 Minimal, `no_std`-friendly `#[repr(C)]` FFI bindings mirroring `include/lynx_renderer.h` 1:1 (including `LynxSign`, `LYNX_INVALID_SIGN`, and `LynxElementQueryExtV1`).
 
-### 4.2 `crates/lynx-native-renderer`
+### 4.2 `crates/lynx-renderer`
 Framework-agnostic, zero-shadow-DOM, safe Rust API:
 
 - **Identifiers & Handles**: `SignId` (`#[repr(transparent)]` newtype over non-negative `i32` `LynxSign`), `HostId(NonZeroU64)`, `ListenerId(NonZeroU32)`, `StyleSheetId(NonZeroU32)`.

@@ -1,7 +1,7 @@
 [workspace]
 members = [
-  "crates/lynx-native-renderer-sys",
-  "crates/lynx-native-renderer",
+  "crates/lynx-renderer-sys",
+  "crates/lynx-renderer",
   "crates/lynx-desktop",
   "crates/lynx-dioxus",
   "crates/lynx-css-build",
@@ -21,8 +21,8 @@ repository = "https://github.com/ykai55/yew-lynx"
 publish = false
 
 [workspace.dependencies]
-lynx-native-renderer-sys = { path = "crates/lynx-native-renderer-sys" }
-lynx-native-renderer = { path = "crates/lynx-native-renderer" }
+lynx-renderer-sys = { path = "crates/lynx-renderer-sys" }
+lynx-renderer = { path = "crates/lynx-renderer" }
 lynx-desktop = { path = "crates/lynx-desktop" }
 lynx-dioxus = { path = "crates/lynx-dioxus" }
 lynx-css-build = { path = "crates/lynx-css-build" }

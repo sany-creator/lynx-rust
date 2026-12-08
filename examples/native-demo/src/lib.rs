@@ -1,4 +1,4 @@
-//! Zero-DSL pure-Rust demo driving Lynx directly via `lynx-native-renderer`.
+//! Zero-DSL pure-Rust demo driving Lynx directly via `lynx-renderer`.
 //!
 //! Demonstrates:
 //! - Direct Fiber tree construction (`SignId`, `set_style`, `set_attr`, `flush`)
@@ -9,7 +9,7 @@
 use std::thread;
 use std::time::Duration;
 
-use lynx_native_renderer::{
+use lynx_renderer::{
     Context, Dispatcher, Error, Event, Handler, HostId, ListenerFlags, Renderer, RendererApi,
     SignId,
 };
@@ -305,7 +305,7 @@ pub fn mount_demo(api: &RendererApi, host: HostId) -> Result<Renderer<DemoApp>, 
 mod android_jni {
     use std::ffi::{CStr, c_char, c_int, c_void};
 
-    use lynx_native_renderer::{HostId, Renderer, RendererApi, sys};
+    use lynx_renderer::{HostId, Renderer, RendererApi, sys};
 
     use crate::{DemoApp, mount_demo};
 
@@ -421,7 +421,7 @@ mod android_jni {
 mod desktop_ffi {
     use std::ffi::c_void;
 
-    use lynx_native_renderer::{HostId, Renderer, RendererApi, sys};
+    use lynx_renderer::{HostId, Renderer, RendererApi, sys};
 
     use crate::{DemoApp, mount_demo};
 
@@ -483,8 +483,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use lynx_native_renderer::ElementPositionInfo;
-    use lynx_native_renderer::mock::MockHost;
+    use lynx_renderer::ElementPositionInfo;
+    use lynx_renderer::mock::MockHost;
 
     #[test]
     fn pure_rust_demo_runs_tap_async_post_and_element_query() {

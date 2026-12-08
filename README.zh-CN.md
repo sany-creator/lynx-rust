@@ -24,9 +24,9 @@
 +-----------------------------------+----------------------------------+
                                     |
 +-----------------------------------v----------------------------------+
-|  核心层 (Model 2：Send+Sync Renderer/Dispatcher，!Send Handler)      |
-|    crates/lynx-native-renderer     — Safe Rust API + ElementQuery    |
-|    crates/lynx-native-renderer-sys — 1:1 #[repr(C)] FFI 绑定         |
+|  核心层 (Send+Sync Renderer/Dispatcher，!Send Handler)      |
+|    crates/lynx-renderer     — Safe Rust API + ElementQuery    |
+|    crates/lynx-renderer-sys — 1:1 #[repr(C)] FFI 绑定         |
 |    include/lynx_renderer.h         — 20 核心原语 C ABI               |
 +-----------------------------------+----------------------------------+
                                     |
@@ -42,7 +42,7 @@
 
 1. **C++ 单一数据源（SSOT）**：元素直接复用 Lynx Core 原生 `int32_t` `sign`（`SignId`），Rust 侧不维护影子 DOM 树，也没有 `CommandBatch` 中间缓冲。
 2. **20 个核心原语 + 版本化扩展**：`include/lynx_renderer.h` 只包含不可再拆分的保留模式原语；只读查询（`"lynx.element_query"` v1）与后续能力通过 `get_extension` 插件化接入。
-3. **Model 2 线程模型**：`Renderer<H>` 与 `Dispatcher<H>` 均为 `Send + Sync`（可从 UI、Tokio 或任意后台线程创建、投递任务和销毁），而业务状态 `H`（如 Dioxus `VirtualDom`）可以是 `!Send`，严格在 Lynx TASM 线程创建、执行与析构。
+3. **跨线程控制、TASM 线程状态亲和**：`Renderer<H>` 与 `Dispatcher<H>` 均为 `Send + Sync`（可从 UI、Tokio 或任意后台线程创建、投递任务和销毁），而业务状态 `H`（如 Dioxus `VirtualDom`）可以是 `!Send`，严格在 Lynx TASM 线程创建、执行与析构。
 4. **标准 DSL 开发体验**：业务组件直接写标准 `dioxus-html` / `dioxus-hooks`（`#[component]`、`div`/`h1`/`button`/`input`、`onclick`/`oninput`/`onmounted`、`use_signal`/`use_memo`/`use_effect`、外部 CSS 样式表与 `class`），全程 `#![forbid(unsafe_code)]`。
 
 ## 模块索引与分层文档
@@ -50,8 +50,8 @@
 | 层次 | 包 / 目录 | 职责说明 | 文档 |
 | --- | --- | --- | --- |
 | **Core ABI** | [`include/lynx_renderer.h`](include/lynx_renderer.h) | 20 核心原语 C ABI + `"lynx.element_query"` v1 | [API 规范](docs/native-renderer-api.md) |
-| **Core (FFI)** | [`crates/lynx-native-renderer-sys`](crates/lynx-native-renderer-sys) | 极简 `#[repr(C)]` FFI 绑定 | [API 规范](docs/native-renderer-api.md) |
-| **Core (Safe)** | [`crates/lynx-native-renderer`](crates/lynx-native-renderer) | Safe Rust Model 2 API、`ElementQuery`、纯 Rust 内存 `MockHost` | [Core 文档](crates/lynx-native-renderer/README.md) |
+| **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | 极简 `#[repr(C)]` FFI 绑定 | [API 规范](docs/native-renderer-api.md) |
+| **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | Safe Rust API（跨线程控制）、`ElementQuery`、纯 Rust 内存 `MockHost` | [Core 文档](crates/lynx-renderer/README.md) |
 | **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 后端（`dioxus-html`、`dioxus-hooks`、CSS 样式表、`MountedData`） | [Dioxus 文档](crates/lynx-dioxus/README.md) |
 | **Platform** | [`crates/lynx-desktop`](crates/lynx-desktop) | 纯 Rust macOS Clay 窗口启动器（`cargo run` 直启、首屏零白闪） | [Desktop 文档](crates/lynx-desktop/README.md) |
 | **Platform** | [`adapters/android`](adapters/android)、[`examples/android`](examples/android) | Android `LynxView` 宿主桥接与示例工程 | [Android 文档](adapters/android/README.md) |

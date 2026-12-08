@@ -1,11 +1,12 @@
 [package]
-name = "lynx-native-renderer-sys"
+name = "lynx-renderer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Raw C ABI bindings for Lynx Native Renderer (include/lynx_renderer.h)"
+description = "Safe, zero-shadow-DOM Rust API over the Lynx Native Renderer C ABI"
 
 [dependencies]
+lynx-renderer-sys.workspace = true

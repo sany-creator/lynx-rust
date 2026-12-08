@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, ThreadId};
 
-use lynx_native_renderer_sys as sys;
+use lynx_renderer_sys as sys;
 
 use crate::query::ElementQuery;
 use crate::types::{

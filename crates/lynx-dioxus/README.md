@@ -1,6 +1,6 @@
 # `lynx-dioxus`
 
-Dioxus 0.7 backend built directly on [`lynx-native-renderer`](../lynx-native-renderer) (Model 2).
+Dioxus 0.7 backend built directly on [`lynx-renderer`](../lynx-renderer).
 
 - **`#![forbid(unsafe_code)]`**: Zero `unsafe`, zero shadow DOM, zero intermediate command buffer.
 - **Standard Dioxus API**: Powered by upstream `dioxus-core`, `dioxus-html`, `dioxus-hooks`, and `dioxus-signals` (`#[component]`, `Props`, `rsx!`, `use_signal`, `use_signal_sync`, `use_memo`, `use_effect`, `use_future`, `use_resource`).

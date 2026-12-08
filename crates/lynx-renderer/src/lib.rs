@@ -8,7 +8,7 @@ mod query;
 mod renderer;
 mod types;
 
-pub use lynx_native_renderer_sys as sys;
+pub use lynx_renderer_sys as sys;
 pub use query::{ElementIdentity, ElementPositionInfo, ElementQuery};
 pub use renderer::{Context, Dispatcher, Handler, Renderer, RendererApi};
 pub use types::{

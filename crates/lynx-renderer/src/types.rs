@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 
-use lynx_native_renderer_sys as sys;
+use lynx_renderer_sys as sys;
 
 // ---- Identifiers & Handles ----
 

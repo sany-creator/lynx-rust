@@ -1,4 +1,4 @@
-//! Model 2 `lynx_native_renderer::Handler` hosting a Dioxus `VirtualDom` on the TASM thread.
+//! TASM-thread `lynx_renderer::Handler` hosting a Dioxus `VirtualDom` on the TASM thread.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -9,7 +9,7 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
-use lynx_native_renderer::{
+use lynx_renderer::{
     Capabilities, Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
 };
 
@@ -111,10 +111,9 @@ pub fn use_lynx_bridge() -> LynxBridge {
     dioxus_core::use_hook(dioxus_core::consume_context::<LynxBridge>)
 }
 
-/// TASM-thread-exclusive Dioxus host implementing [`lynx_native_renderer::Handler`].
+/// TASM-thread-exclusive Dioxus host implementing [`lynx_renderer::Handler`].
 ///
-/// `DioxusHandler` is intentionally `!Send + !Sync` (it owns `dioxus_core::VirtualDom`). Under
-/// Model 2, `lynx-native-renderer` guarantees `DioxusHandler` is created, accessed, and dropped
+/// `DioxusHandler` is intentionally `!Send + !Sync` (it owns `dioxus_core::VirtualDom`). `lynx-renderer` guarantees `DioxusHandler` is created, accessed, and dropped
 /// strictly on the host's TASM thread while `Renderer<DioxusHandler>` remains `Send + Sync`.
 pub struct DioxusHandler {
     vdom: VirtualDom,
@@ -284,7 +283,7 @@ impl Handler for DioxusHandler {
 
 /// Mounts a Dioxus root component onto any Lynx [`HostId`] via [`RendererApi`].
 ///
-/// Callable from **any thread** (Model 2). The returned [`Renderer<DioxusHandler>`] is
+/// Callable from **any thread**. The returned [`Renderer<DioxusHandler>`] is
 /// `Send + Sync`, while Dioxus's `!Send` `VirtualDom` lives and drops strictly on the host's
 /// TASM thread.
 pub fn mount(
