@@ -508,7 +508,7 @@ fn cross_thread_post_and_cancel_on_destroy_drops_without_leak() {
             Ok(())
         })
         .unwrap_err();
-    assert_eq!(err.status, Status::InvalidSession);
+    assert_eq!(err.status, Status::InvalidRenderer);
     assert!(dropped_after.load(Ordering::SeqCst));
 
     // Re-creating a renderer on the freed host succeeds.
@@ -690,7 +690,7 @@ fn mount_error_rolls_back_native_renderer_cleanly() {
 }
 
 #[test]
-fn panic_in_callback_is_contained_and_poisons_session() {
+fn panic_in_callback_is_contained_and_poisons_renderer() {
     let host = MockHost::new();
     let api = MockHost::api();
     let listener_slot = Arc::new(Mutex::new(None));
@@ -716,7 +716,7 @@ fn panic_in_callback_is_contained_and_poisons_session() {
         host.dispatch_listener_event(listener, None, "tap", "", &[]),
         Status::Panic
     );
-    // Subsequent callback rejects because session is poisoned.
+    // Subsequent callback rejects because renderer is poisoned.
     assert_eq!(
         host.dispatch_listener_event(listener, None, "tap", "", &[]),
         Status::HostError

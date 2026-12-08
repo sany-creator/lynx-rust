@@ -193,7 +193,7 @@ struct PendingUnmount {
     app_state: usize,
 }
 
-struct MockSession {
+struct MockRenderer {
     host: sys::LynxHost,
     owner: ThreadId,
     app_state: usize,
@@ -212,7 +212,7 @@ struct MockSession {
     pending_tasks: VecDeque<PendingTask>,
 }
 
-impl MockSession {
+impl MockRenderer {
     fn alloc_sign(&mut self) -> Option<sys::LynxSign> {
         let sign = self.next_sign;
         self.next_sign = self.next_sign.checked_add(1)?;
@@ -246,7 +246,7 @@ struct MockRegistry {
     next_host: u64,
     next_renderer: u64,
     hosts: HashMap<sys::LynxHost, MockHostSlot>,
-    sessions: HashMap<sys::LynxRenderer, MockSession>,
+    renderers: HashMap<sys::LynxRenderer, MockRenderer>,
 }
 
 impl MockRegistry {
@@ -255,7 +255,7 @@ impl MockRegistry {
             next_host: 1,
             next_renderer: 1,
             hosts: HashMap::new(),
-            sessions: HashMap::new(),
+            renderers: HashMap::new(),
         }
     }
 }
@@ -341,22 +341,22 @@ impl MockHost {
         else {
             return false;
         };
-        let Some(session) = reg.sessions.get_mut(&renderer) else {
+        let Some(state) = reg.renderers.get_mut(&renderer) else {
             return false;
         };
-        let Some(node) = session.get_node_mut(sign.get()) else {
+        let Some(node) = state.get_node_mut(sign.get()) else {
             return false;
         };
         node.position = info;
         true
     }
 
-    /// Captures a snapshot of the live tree rooted at the session's root node.
+    /// Captures a snapshot of the live tree rooted at the renderer's root node.
     pub fn snapshot(&self) -> Option<NodeSnapshot> {
         let reg = registry();
         let renderer = reg.hosts.get(&self.id.get())?.active_renderer?;
-        let session = reg.sessions.get(&renderer)?;
-        Some(snapshot_node(session, session.root))
+        let state = reg.renderers.get(&renderer)?;
+        Some(snapshot_node(state, state.root))
     }
 
     pub fn flush_count(&self) -> usize {
@@ -364,7 +364,7 @@ impl MockHost {
         reg.hosts
             .get(&self.id.get())
             .and_then(|h| h.active_renderer)
-            .and_then(|r| reg.sessions.get(&r))
+            .and_then(|r| reg.renderers.get(&r))
             .map_or(0, |s| s.flushes)
     }
 
@@ -373,7 +373,7 @@ impl MockHost {
         reg.hosts
             .get(&self.id.get())
             .and_then(|h| h.active_renderer)
-            .and_then(|r| reg.sessions.get(&r))
+            .and_then(|r| reg.renderers.get(&r))
             .map_or(0, |s| s.listener_order.len())
     }
 
@@ -382,7 +382,7 @@ impl MockHost {
         reg.hosts
             .get(&self.id.get())
             .and_then(|h| h.active_renderer)
-            .and_then(|r| reg.sessions.get(&r))
+            .and_then(|r| reg.renderers.get(&r))
             .map(|s| {
                 s.stylesheets
                     .slots
@@ -402,7 +402,7 @@ impl MockHost {
         else {
             return Vec::new();
         };
-        reg.sessions
+        reg.renderers
             .get_mut(&renderer)
             .map(|s| mem::take(&mut s.invokes))
             .unwrap_or_default()
@@ -429,15 +429,15 @@ impl MockHost {
                     deliveries: 0,
                     stopped_propagation: false,
                     stopped_immediate: false,
-                    last_status: Status::InvalidSession,
+                    last_status: Status::InvalidRenderer,
                 };
             };
-            let Some(session) = reg.sessions.get(&renderer) else {
+            let Some(state) = reg.renderers.get(&renderer) else {
                 return DispatchReport {
                     deliveries: 0,
                     stopped_propagation: false,
                     stopped_immediate: false,
-                    last_status: Status::InvalidSession,
+                    last_status: Status::InvalidRenderer,
                 };
             };
 
@@ -445,7 +445,7 @@ impl MockHost {
             let mut path = Vec::new();
             let mut cursor = Some(target.get());
             while let Some(sign) = cursor {
-                if let Some(n) = session.get_node(sign) {
+                if let Some(n) = state.get_node(sign) {
                     path.push(sign);
                     cursor = n.parent;
                 } else {
@@ -463,8 +463,8 @@ impl MockHost {
                 } else {
                     EventPhase::Capturing
                 };
-                for &lid in &session.listener_order {
-                    if let Some(l) = session.listeners.get(lid) {
+                for &lid in &state.listener_order {
+                    if let Some(l) = state.listeners.get(lid) {
                         let is_capture = (l.flags & sys::LYNX_LISTENER_CAPTURE) != 0;
                         if l.sign == sign && l.name == name && (is_capture || is_target) {
                             if is_target && !is_capture {
@@ -482,8 +482,8 @@ impl MockHost {
                 } else {
                     EventPhase::Bubbling
                 };
-                for &lid in &session.listener_order {
-                    if let Some(l) = session.listeners.get(lid) {
+                for &lid in &state.listener_order {
+                    if let Some(l) = state.listeners.get(lid) {
                         let is_capture = (l.flags & sys::LYNX_LISTENER_CAPTURE) != 0;
                         if l.sign == sign && l.name == name && !is_capture {
                             plan.push((sign, phase, lid, l.flags, l.tag));
@@ -491,7 +491,7 @@ impl MockHost {
                     }
                 }
             }
-            (renderer, session.app_state, session.on_event, plan)
+            (renderer, state.app_state, state.on_event, plan)
         };
 
         let mut report = DispatchReport {
@@ -512,7 +512,7 @@ impl MockHost {
             {
                 let reg = registry();
                 let still_live = reg
-                    .sessions
+                    .renderers
                     .get(&renderer)
                     .and_then(|s| s.listeners.get(lid))
                     .is_some();
@@ -585,15 +585,15 @@ impl MockHost {
                 .get(&self.id.get())
                 .and_then(|h| h.active_renderer)
             else {
-                return Status::InvalidSession;
+                return Status::InvalidRenderer;
             };
-            let Some(session) = reg.sessions.get(&renderer) else {
-                return Status::InvalidSession;
+            let Some(state) = reg.renderers.get(&renderer) else {
+                return Status::InvalidRenderer;
             };
-            let Some(l) = session.listeners.get(listener.get()) else {
+            let Some(l) = state.listeners.get(listener.get()) else {
                 return Status::InvalidHandle;
             };
-            (renderer, session.app_state, session.on_event, l.sign, l.tag)
+            (renderer, state.app_state, state.on_event, l.sign, l.tag)
         };
         let mut actions = 0u32;
         let raw_event = sys::LynxEvent {
@@ -619,7 +619,7 @@ impl MockHost {
         Status::from_raw(status)
     }
 
-    /// Delivers an asynchronous `LYNX_EVENT_INVOKE_RESULT` event to the active session.
+    /// Delivers an asynchronous `LYNX_EVENT_INVOKE_RESULT` event to the active state.
     pub fn dispatch_invoke_result(
         &self,
         tag: u64,
@@ -634,12 +634,12 @@ impl MockHost {
                 .get(&self.id.get())
                 .and_then(|h| h.active_renderer)
             else {
-                return Status::InvalidSession;
+                return Status::InvalidRenderer;
             };
-            let Some(session) = reg.sessions.get(&renderer) else {
-                return Status::InvalidSession;
+            let Some(state) = reg.renderers.get(&renderer) else {
+                return Status::InvalidRenderer;
             };
-            (renderer, session.app_state, session.on_event)
+            (renderer, state.app_state, state.on_event)
         };
         let raw_event = sys::LynxEvent {
             kind: sys::LYNX_EVENT_INVOKE_RESULT,
@@ -668,12 +668,12 @@ impl MockHost {
                 .get(&self.id.get())
                 .and_then(|h| h.active_renderer)
             else {
-                return Status::InvalidSession;
+                return Status::InvalidRenderer;
             };
-            let Some(session) = reg.sessions.get(&renderer) else {
-                return Status::InvalidSession;
+            let Some(state) = reg.renderers.get(&renderer) else {
+                return Status::InvalidRenderer;
             };
-            (renderer, session.app_state, session.on_event)
+            (renderer, state.app_state, state.on_event)
         };
         let raw_event = sys::LynxEvent {
             kind,
@@ -727,16 +727,16 @@ impl MockHost {
                 else {
                     break;
                 };
-                let Some(session) = reg.sessions.get_mut(&renderer) else {
+                let Some(state) = reg.renderers.get_mut(&renderer) else {
                     break;
                 };
-                if session.owner != thread::current().id() {
+                if state.owner != thread::current().id() {
                     break;
                 }
-                session
+                state
                     .pending_mount
                     .take()
-                    .map(|m| (renderer, session.root, m))
+                    .map(|m| (renderer, state.root, m))
             };
             if let Some((renderer, root, mount)) = pending_mount {
                 run_mount_on_owner_thread(renderer, root, mount);
@@ -754,16 +754,16 @@ impl MockHost {
                 else {
                     break;
                 };
-                let Some(session) = reg.sessions.get_mut(&renderer) else {
+                let Some(state) = reg.renderers.get_mut(&renderer) else {
                     break;
                 };
-                if session.owner != thread::current().id() || !session.mounted {
+                if state.owner != thread::current().id() || !state.mounted {
                     break;
                 }
-                session
+                state
                     .pending_tasks
                     .pop_front()
-                    .map(|task| (session.app_state, renderer, task))
+                    .map(|task| (state.app_state, renderer, task))
             };
             let Some((app_state, renderer, task)) = next else {
                 break;
@@ -793,8 +793,8 @@ impl Drop for MockHost {
         let (pending_mount, cancelled, unmount, extra_unmounts) = {
             let mut reg = registry();
             if let Some(host) = reg.hosts.remove(&self.id.get()) {
-                let session = host.active_renderer.and_then(|r| reg.sessions.remove(&r));
-                if let Some(s) = session {
+                let state = host.active_renderer.and_then(|r| reg.renderers.remove(&r));
+                if let Some(s) = state {
                     let u = if s.mounted && s.app_state != 0 {
                         Some(PendingUnmount {
                             on_unmount: s.on_unmount,
@@ -830,7 +830,7 @@ fn cancel_mount(mount: PendingMount) {
             mount.init_userdata as *mut c_void,
             0,
             sys::LYNX_INVALID_SIGN,
-            sys::LYNX_STATUS_INVALID_SESSION,
+            sys::LYNX_STATUS_INVALID_RENDERER,
             ptr::null_mut(),
         );
     }
@@ -854,23 +854,23 @@ fn run_mount_on_owner_thread(
     let (cancelled, late_unmount) = {
         let mut reg = registry();
         if status == sys::LYNX_STATUS_OK {
-            if let Some(session) = reg.sessions.get_mut(&renderer) {
-                session.app_state = app_state as usize;
-                session.mounted = true;
+            if let Some(state) = reg.renderers.get_mut(&renderer) {
+                state.app_state = app_state as usize;
+                state.mounted = true;
                 (VecDeque::new(), None)
             } else {
                 // Destroyed while mounting; clean up returned state immediately.
                 (VecDeque::new(), None)
             }
         } else {
-            // Mount failed: tear down session and cancel any queued post() tasks.
-            let cancelled = if let Some(session) = reg.sessions.remove(&renderer) {
-                if let Some(host) = reg.hosts.get_mut(&session.host) {
+            // Mount failed: tear down renderer and cancel any queued post() tasks.
+            let cancelled = if let Some(state) = reg.renderers.remove(&renderer) {
+                if let Some(host) = reg.hosts.get_mut(&state.host) {
                     if host.active_renderer == Some(renderer) {
                         host.active_renderer = None;
                     }
                 }
-                session.pending_tasks
+                state.pending_tasks
             } else {
                 VecDeque::new()
             };
@@ -890,14 +890,14 @@ fn cancel_tasks(tasks: VecDeque<PendingTask>) {
                 ptr::null_mut(),
                 0,
                 task.task_userdata as *mut c_void,
-                sys::LYNX_STATUS_INVALID_SESSION,
+                sys::LYNX_STATUS_INVALID_RENDERER,
             );
         }
     }
 }
 
-fn snapshot_node(session: &MockSession, sign: sys::LynxSign) -> NodeSnapshot {
-    let node = session.get_node(sign).expect("live node in tree");
+fn snapshot_node(state: &MockRenderer, sign: sys::LynxSign) -> NodeSnapshot {
+    let node = state.get_node(sign).expect("live node in tree");
     let (tag, raw_text) = match &node.kind {
         MockNodeKind::Root => (Some("page".to_owned()), None),
         MockNodeKind::Element(tag) => (Some(tag.clone()), None),
@@ -906,7 +906,7 @@ fn snapshot_node(session: &MockSession, sign: sys::LynxSign) -> NodeSnapshot {
     let children = node
         .children
         .iter()
-        .map(|&child| snapshot_node(session, child))
+        .map(|&child| snapshot_node(state, child))
         .collect();
     NodeSnapshot {
         sign: SignId::new(sign).expect("valid sign"),
@@ -985,8 +985,8 @@ fn collect_dataset(node: &MockNode) -> BTreeMap<&str, &OwnedValue> {
         .collect()
 }
 
-fn dump_element_json(session: &MockSession, sign: sys::LynxSign, out: &mut String) {
-    let Some(node) = session.get_node(sign) else {
+fn dump_element_json(state: &MockRenderer, sign: sys::LynxSign, out: &mut String) {
+    let Some(node) = state.get_node(sign) else {
         out.push_str("{}");
         return;
     };
@@ -1012,20 +1012,20 @@ fn dump_element_json(session: &MockSession, sign: sys::LynxSign, out: &mut Strin
         if idx > 0 {
             out.push(',');
         }
-        dump_element_json(session, child, out);
+        dump_element_json(state, child, out);
     }
     out.push_str("]}");
 }
 
-fn find_by_id_subtree(session: &MockSession, root: sys::LynxSign, id: &str) -> sys::LynxSign {
-    let Some(node) = session.get_node(root) else {
+fn find_by_id_subtree(state: &MockRenderer, root: sys::LynxSign, id: &str) -> sys::LynxSign {
+    let Some(node) = state.get_node(root) else {
         return sys::LYNX_INVALID_SIGN;
     };
     if node.id_selector() == id {
         return root;
     }
     for &child in &node.children {
-        let found = find_by_id_subtree(session, child, id);
+        let found = find_by_id_subtree(state, child, id);
         if found != sys::LYNX_INVALID_SIGN {
             return found;
         }
@@ -1086,44 +1086,44 @@ unsafe fn read_value(ptr: *const sys::LynxValue) -> Result<Option<OwnedValue>, s
     }
 }
 
-fn with_session_mut(
+fn with_renderer_mut(
     renderer: sys::LynxRenderer,
-    f: impl FnOnce(&mut MockSession) -> sys::LynxStatus,
+    f: impl FnOnce(&mut MockRenderer) -> sys::LynxStatus,
 ) -> sys::LynxStatus {
     let mut reg = registry();
-    let Some(session) = reg.sessions.get_mut(&renderer) else {
-        return sys::LYNX_STATUS_INVALID_SESSION;
+    let Some(state) = reg.renderers.get_mut(&renderer) else {
+        return sys::LYNX_STATUS_INVALID_RENDERER;
     };
-    if session.owner != thread::current().id() {
+    if state.owner != thread::current().id() {
         return sys::LYNX_STATUS_WRONG_THREAD;
     }
-    f(session)
+    f(state)
 }
 
-fn with_session_extract<T>(
+fn with_renderer_extract<T>(
     renderer: sys::LynxRenderer,
-    f: impl FnOnce(&MockSession) -> Result<T, sys::LynxStatus>,
+    f: impl FnOnce(&MockRenderer) -> Result<T, sys::LynxStatus>,
 ) -> Result<T, sys::LynxStatus> {
     let reg = registry();
-    let Some(session) = reg.sessions.get(&renderer) else {
-        return Err(sys::LYNX_STATUS_INVALID_SESSION);
+    let Some(state) = reg.renderers.get(&renderer) else {
+        return Err(sys::LYNX_STATUS_INVALID_RENDERER);
     };
-    if session.owner != thread::current().id() {
+    if state.owner != thread::current().id() {
         return Err(sys::LYNX_STATUS_WRONG_THREAD);
     }
-    f(session)
+    f(state)
 }
 
-fn detach_if_attached(session: &mut MockSession, sign: sys::LynxSign) {
-    if let Some(parent) = session.get_node_mut(sign).and_then(|n| n.parent.take()) {
-        if let Some(parent_node) = session.get_node_mut(parent) {
+fn detach_if_attached(state: &mut MockRenderer, sign: sys::LynxSign) {
+    if let Some(parent) = state.get_node_mut(sign).and_then(|n| n.parent.take()) {
+        if let Some(parent_node) = state.get_node_mut(parent) {
             parent_node.children.retain(|&c| c != sign);
         }
     }
 }
 
 fn is_ancestor(
-    session: &MockSession,
+    state: &MockRenderer,
     mut ancestor: sys::LynxSign,
     candidate: sys::LynxSign,
 ) -> bool {
@@ -1131,7 +1131,7 @@ fn is_ancestor(
         if ancestor == candidate {
             return true;
         }
-        match session.get_node(ancestor).and_then(|n| n.parent) {
+        match state.get_node(ancestor).and_then(|n| n.parent) {
             Some(p) => ancestor = p,
             None => return false,
         }
@@ -1159,7 +1159,7 @@ unsafe extern "C" fn mock_create_renderer(
     let (renderer, root, inline_mount) = {
         let mut reg = registry();
         let Some(host_slot) = reg.hosts.get_mut(&host) else {
-            return sys::LYNX_STATUS_INVALID_SESSION;
+            return sys::LYNX_STATUS_INVALID_RENDERER;
         };
         if host_slot.active_renderer.is_some() {
             return sys::LYNX_STATUS_INVALID_OPERATION;
@@ -1188,9 +1188,9 @@ unsafe extern "C" fn mock_create_renderer(
             (Some(mount), None)
         };
 
-        reg.sessions.insert(
+        reg.renderers.insert(
             renderer,
-            MockSession {
+            MockRenderer {
                 host,
                 owner,
                 app_state: 0,
@@ -1222,24 +1222,24 @@ unsafe extern "C" fn mock_create_renderer(
 unsafe extern "C" fn mock_destroy_renderer(renderer: sys::LynxRenderer) -> sys::LynxStatus {
     let (pending_mount, cancelled, inline_unmount) = {
         let mut reg = registry();
-        let Some(session) = reg.sessions.remove(&renderer) else {
-            return sys::LYNX_STATUS_INVALID_SESSION;
+        let Some(state) = reg.renderers.remove(&renderer) else {
+            return sys::LYNX_STATUS_INVALID_RENDERER;
         };
-        let unmount = if session.mounted && session.app_state != 0 {
+        let unmount = if state.mounted && state.app_state != 0 {
             Some(PendingUnmount {
-                on_unmount: session.on_unmount,
-                app_state: session.app_state,
+                on_unmount: state.on_unmount,
+                app_state: state.app_state,
             })
         } else {
             None
         };
-        let inline_unmount = if session.owner == thread::current().id() {
-            if let Some(host) = reg.hosts.get_mut(&session.host) {
+        let inline_unmount = if state.owner == thread::current().id() {
+            if let Some(host) = reg.hosts.get_mut(&state.host) {
                 host.active_renderer = None;
             }
             unmount
         } else {
-            if let Some(host) = reg.hosts.get_mut(&session.host) {
+            if let Some(host) = reg.hosts.get_mut(&state.host) {
                 host.active_renderer = None;
                 if let Some(u) = unmount {
                     host.pending_unmounts.push_back(u);
@@ -1247,7 +1247,7 @@ unsafe extern "C" fn mock_destroy_renderer(renderer: sys::LynxRenderer) -> sys::
             }
             None
         };
-        (session.pending_mount, session.pending_tasks, inline_unmount)
+        (state.pending_mount, state.pending_tasks, inline_unmount)
     };
     if let Some(m) = pending_mount {
         cancel_mount(m);
@@ -1275,7 +1275,7 @@ unsafe extern "C" fn mock_get_extension(
         }
         let reg = registry();
         let valid = reg
-            .sessions
+            .renderers
             .get(&renderer)
             .is_some_and(|s| s.owner == thread::current().id());
         return if valid {
@@ -1287,11 +1287,11 @@ unsafe extern "C" fn mock_get_extension(
     let reg = registry();
     let host_id = if renderer == 0 {
         return ptr::null();
-    } else if let Some(session) = reg.sessions.get(&renderer) {
-        if session.owner != thread::current().id() {
+    } else if let Some(state) = reg.renderers.get(&renderer) {
+        if state.owner != thread::current().id() {
             return ptr::null();
         }
-        session.host
+        state.host
     } else {
         return ptr::null();
     };
@@ -1318,11 +1318,11 @@ unsafe extern "C" fn mock_create_element(
     if tag.is_empty() || tag == "page" || tag == "raw-text" {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    with_session_mut(renderer, |session| {
-        let Some(sign) = session.alloc_sign() else {
+    with_renderer_mut(renderer, |state| {
+        let Some(sign) = state.alloc_sign() else {
             return sys::LYNX_STATUS_RESOURCE_EXHAUSTED;
         };
-        session
+        state
             .nodes
             .insert(sign, MockNode::new(MockNodeKind::Element(tag)));
         unsafe { *out_sign = sign };
@@ -1341,11 +1341,11 @@ unsafe extern "C" fn mock_create_raw_text(
     let Ok(text) = (unsafe { read_str(text) }) else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    with_session_mut(renderer, |session| {
-        let Some(sign) = session.alloc_sign() else {
+    with_renderer_mut(renderer, |state| {
+        let Some(sign) = state.alloc_sign() else {
             return sys::LYNX_STATUS_RESOURCE_EXHAUSTED;
         };
-        session
+        state
             .nodes
             .insert(sign, MockNode::new(MockNodeKind::RawText(text)));
         unsafe { *out_sign = sign };
@@ -1361,8 +1361,8 @@ unsafe extern "C" fn mock_set_raw_text(
     let Ok(text) = (unsafe { read_str(text) }) else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    with_session_mut(renderer, |session| {
-        let Some(entry) = session.get_node_mut(sign) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(entry) = state.get_node_mut(sign) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         match &mut entry.kind {
@@ -1380,14 +1380,14 @@ unsafe extern "C" fn mock_append_child(
     parent: sys::LynxSign,
     child: sys::LynxSign,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        let Some(parent_entry) = session.get_node(parent) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(parent_entry) = state.get_node(parent) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
-        let Some(child_entry) = session.get_node(child) else {
+        let Some(child_entry) = state.get_node(child) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
-        if child == session.root || matches!(parent_entry.kind, MockNodeKind::RawText(_)) {
+        if child == state.root || matches!(parent_entry.kind, MockNodeKind::RawText(_)) {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
         if matches!(child_entry.kind, MockNodeKind::RawText(_))
@@ -1395,16 +1395,16 @@ unsafe extern "C" fn mock_append_child(
         {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        if is_ancestor(session, parent, child) {
+        if is_ancestor(state, parent, child) {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        detach_if_attached(session, child);
-        session
+        detach_if_attached(state, child);
+        state
             .get_node_mut(parent)
             .expect("validated parent")
             .children
             .push(child);
-        session.get_node_mut(child).expect("validated child").parent = Some(parent);
+        state.get_node_mut(child).expect("validated child").parent = Some(parent);
         sys::LYNX_STATUS_OK
     })
 }
@@ -1414,32 +1414,32 @@ unsafe extern "C" fn mock_insert_before(
     anchor: sys::LynxSign,
     child: sys::LynxSign,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        let Some(anchor_entry) = session.get_node(anchor) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(anchor_entry) = state.get_node(anchor) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         let Some(parent) = anchor_entry.parent else {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         };
-        let Some(child_entry) = session.get_node(child) else {
+        let Some(child_entry) = state.get_node(child) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
-        if child == session.root || child == anchor || is_ancestor(session, parent, child) {
+        if child == state.root || child == anchor || is_ancestor(state, parent, child) {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        let parent_entry = session.get_node(parent).expect("valid parent");
+        let parent_entry = state.get_node(parent).expect("valid parent");
         if matches!(child_entry.kind, MockNodeKind::RawText(_))
             && !matches!(parent_entry.kind, MockNodeKind::Element(ref tag) if tag == "text")
         {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        detach_if_attached(session, child);
-        let parent_mut = session.get_node_mut(parent).expect("valid parent");
+        detach_if_attached(state, child);
+        let parent_mut = state.get_node_mut(parent).expect("valid parent");
         let Some(pos) = parent_mut.children.iter().position(|&c| c == anchor) else {
             return sys::LYNX_STATUS_INTERNAL_ERROR;
         };
         parent_mut.children.insert(pos, child);
-        session.get_node_mut(child).expect("valid child").parent = Some(parent);
+        state.get_node_mut(child).expect("valid child").parent = Some(parent);
         sys::LYNX_STATUS_OK
     })
 }
@@ -1448,14 +1448,14 @@ unsafe extern "C" fn mock_remove_node(
     renderer: sys::LynxRenderer,
     sign: sys::LynxSign,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        if session.get_node(sign).is_none() {
+    with_renderer_mut(renderer, |state| {
+        if state.get_node(sign).is_none() {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         }
-        if sign == session.root {
+        if sign == state.root {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        detach_if_attached(session, sign);
+        detach_if_attached(state, sign);
         sys::LYNX_STATUS_OK
     })
 }
@@ -1464,35 +1464,35 @@ unsafe extern "C" fn mock_destroy_node(
     renderer: sys::LynxRenderer,
     sign: sys::LynxSign,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        if session.get_node(sign).is_none() {
+    with_renderer_mut(renderer, |state| {
+        if state.get_node(sign).is_none() {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         }
-        if sign == session.root {
+        if sign == state.root {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        detach_if_attached(session, sign);
+        detach_if_attached(state, sign);
         let mut stack = vec![sign];
         let mut subtree = Vec::new();
         while let Some(curr) = stack.pop() {
-            if let Some(entry) = session.nodes.remove(&curr) {
+            if let Some(entry) = state.nodes.remove(&curr) {
                 subtree.push(curr);
                 stack.extend(entry.children);
             }
         }
-        let mut kept = Vec::with_capacity(session.listener_order.len());
-        for lid in session.listener_order.drain(..) {
-            let belongs = session
+        let mut kept = Vec::with_capacity(state.listener_order.len());
+        for lid in state.listener_order.drain(..) {
+            let belongs = state
                 .listeners
                 .get(lid)
                 .is_some_and(|l| subtree.contains(&l.sign));
             if belongs {
-                session.listeners.take(lid);
+                state.listeners.take(lid);
             } else {
                 kept.push(lid);
             }
         }
-        session.listener_order = kept;
+        state.listener_order = kept;
         sys::LYNX_STATUS_OK
     })
 }
@@ -1506,8 +1506,8 @@ unsafe extern "C" fn mock_get_related_node(
     if out_sign.is_null() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    with_session_mut(renderer, |session| {
-        let Some(entry) = session.get_node(sign) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(entry) = state.get_node(sign) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         let result = match relation {
@@ -1524,7 +1524,7 @@ unsafe extern "C" fn mock_get_related_node(
                 .unwrap_or(sys::LYNX_INVALID_SIGN),
             sys::LYNX_NODE_PREV_SIBLING => entry
                 .parent
-                .and_then(|p| session.get_node(p))
+                .and_then(|p| state.get_node(p))
                 .and_then(|p| {
                     let pos = p.children.iter().position(|&c| c == sign)?;
                     pos.checked_sub(1).and_then(|i| p.children.get(i).copied())
@@ -1532,7 +1532,7 @@ unsafe extern "C" fn mock_get_related_node(
                 .unwrap_or(sys::LYNX_INVALID_SIGN),
             sys::LYNX_NODE_NEXT_SIBLING => entry
                 .parent
-                .and_then(|p| session.get_node(p))
+                .and_then(|p| state.get_node(p))
                 .and_then(|p| {
                     let pos = p.children.iter().position(|&c| c == sign)?;
                     p.children.get(pos + 1).copied()
@@ -1561,8 +1561,8 @@ unsafe extern "C" fn mock_set_attribute(
         Ok(v) => v,
         Err(status) => return status,
     };
-    with_session_mut(renderer, |session| {
-        let Some(entry) = session.get_node_mut(sign) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(entry) = state.get_node_mut(sign) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         if matches!(entry.kind, MockNodeKind::RawText(_)) {
@@ -1596,8 +1596,8 @@ unsafe extern "C" fn mock_set_style(
         Ok(v) => v,
         Err(status) => return status,
     };
-    with_session_mut(renderer, |session| {
-        let Some(entry) = session.get_node_mut(sign) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(entry) = state.get_node_mut(sign) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         if matches!(entry.kind, MockNodeKind::RawText(_)) {
@@ -1636,8 +1636,8 @@ unsafe extern "C" fn mock_add_style_sheet(
     if bytes.is_empty() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    with_session_mut(renderer, |session| {
-        let Some(handle) = session.stylesheets.insert(RecordedStyleSheet {
+    with_renderer_mut(renderer, |state| {
+        let Some(handle) = state.stylesheets.insert(RecordedStyleSheet {
             content_type,
             data: bytes,
         }) else {
@@ -1652,8 +1652,8 @@ unsafe extern "C" fn mock_remove_style_sheet(
     renderer: sys::LynxRenderer,
     sheet: sys::LynxStyleSheet,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        if session.stylesheets.take(sheet).is_some() {
+    with_renderer_mut(renderer, |state| {
+        if state.stylesheets.take(sheet).is_some() {
             sys::LYNX_STATUS_OK
         } else {
             sys::LYNX_STATUS_INVALID_HANDLE
@@ -1682,14 +1682,14 @@ unsafe extern "C" fn mock_add_event_listener(
     if name.is_empty() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    with_session_mut(renderer, |session| {
-        let Some(entry) = session.get_node(sign) else {
+    with_renderer_mut(renderer, |state| {
+        let Some(entry) = state.get_node(sign) else {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         };
         if matches!(entry.kind, MockNodeKind::RawText(_)) {
             return sys::LYNX_STATUS_INVALID_OPERATION;
         }
-        let Some(handle) = session.listeners.insert(MockListener {
+        let Some(handle) = state.listeners.insert(MockListener {
             sign,
             name,
             flags,
@@ -1697,7 +1697,7 @@ unsafe extern "C" fn mock_add_event_listener(
         }) else {
             return sys::LYNX_STATUS_RESOURCE_EXHAUSTED;
         };
-        session.listener_order.push(handle);
+        state.listener_order.push(handle);
         unsafe { *out_listener = handle };
         sys::LYNX_STATUS_OK
     })
@@ -1707,11 +1707,11 @@ unsafe extern "C" fn mock_remove_event_listener(
     renderer: sys::LynxRenderer,
     listener: sys::LynxListener,
 ) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        if session.listeners.take(listener).is_none() {
+    with_renderer_mut(renderer, |state| {
+        if state.listeners.take(listener).is_none() {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         }
-        session.listener_order.retain(|&id| id != listener);
+        state.listener_order.retain(|&id| id != listener);
         sys::LYNX_STATUS_OK
     })
 }
@@ -1733,11 +1733,11 @@ unsafe extern "C" fn mock_invoke(
         Ok(v) => v,
         Err(status) => return status,
     };
-    with_session_mut(renderer, |session| {
-        if session.get_node(sign).is_none() {
+    with_renderer_mut(renderer, |state| {
+        if state.get_node(sign).is_none() {
             return sys::LYNX_STATUS_INVALID_HANDLE;
         }
-        session.invokes.push(RecordedInvoke {
+        state.invokes.push(RecordedInvoke {
             sign: SignId::new(sign).expect("valid sign"),
             method,
             params: parsed_params,
@@ -1748,8 +1748,8 @@ unsafe extern "C" fn mock_invoke(
 }
 
 unsafe extern "C" fn mock_flush(renderer: sys::LynxRenderer) -> sys::LynxStatus {
-    with_session_mut(renderer, |session| {
-        session.flushes += 1;
+    with_renderer_mut(renderer, |state| {
+        state.flushes += 1;
         sys::LYNX_STATUS_OK
     })
 }
@@ -1763,10 +1763,10 @@ unsafe extern "C" fn mock_post(
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
     let mut reg = registry();
-    let Some(session) = reg.sessions.get_mut(&renderer) else {
-        return sys::LYNX_STATUS_INVALID_SESSION;
+    let Some(state) = reg.renderers.get_mut(&renderer) else {
+        return sys::LYNX_STATUS_INVALID_RENDERER;
     };
-    session.pending_tasks.push_back(PendingTask {
+    state.pending_tasks.push_back(PendingTask {
         task_fn,
         task_userdata: task_userdata as usize,
     });
@@ -1783,7 +1783,7 @@ unsafe extern "C" fn mock_query_is_alive(
     if out_alive.is_null() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    match with_session_extract(renderer, |session| Ok(session.get_node(sign).is_some())) {
+    match with_renderer_extract(renderer, |state| Ok(state.get_node(sign).is_some())) {
         Ok(alive) => {
             unsafe { *out_alive = u8::from(alive) };
             sys::LYNX_STATUS_OK
@@ -1801,8 +1801,8 @@ unsafe extern "C" fn mock_query_get_identity(
     let Some(visitor) = visitor else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let extracted = with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    let extracted = with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         Ok((node.tag_str().to_owned(), node.id_selector().to_owned()))
@@ -1830,8 +1830,8 @@ unsafe extern "C" fn mock_query_get_children(
     let Some(visitor) = visitor else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let children = match with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    let children = match with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         Ok(node.children.clone())
@@ -1860,11 +1860,11 @@ unsafe extern "C" fn mock_query_find_by_id(
     let Ok(id) = (unsafe { read_str(id) }) else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    match with_session_extract(renderer, |session| {
-        if session.get_node(root_sign).is_none() {
+    match with_renderer_extract(renderer, |state| {
+        if state.get_node(root_sign).is_none() {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         }
-        Ok(find_by_id_subtree(session, root_sign, &id))
+        Ok(find_by_id_subtree(state, root_sign, &id))
     }) {
         Ok(found) => {
             unsafe { *out_sign = found };
@@ -1882,8 +1882,8 @@ unsafe extern "C" fn mock_query_get_position_info(
     if out_info.is_null() {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     }
-    match with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    match with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         Ok(node.position)
@@ -1909,8 +1909,8 @@ unsafe extern "C" fn mock_query_get_attribute(
     let Ok(name) = (unsafe { read_str(name) }) else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let value = match with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    let value = match with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         if name == "id" {
@@ -1938,8 +1938,8 @@ unsafe extern "C" fn mock_query_get_attributes_json(
     let Some(visitor) = visitor else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let json = match with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    let json = match with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         Ok(format_attr_map_json(&collect_exposed_attributes(node)))
@@ -1960,8 +1960,8 @@ unsafe extern "C" fn mock_query_get_dataset_json(
     let Some(visitor) = visitor else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let json = match with_session_extract(renderer, |session| {
-        let Some(node) = session.get_node(sign) else {
+    let json = match with_renderer_extract(renderer, |state| {
+        let Some(node) = state.get_node(sign) else {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         };
         Ok(format_attr_map_json(&collect_dataset(node)))
@@ -1982,12 +1982,12 @@ unsafe extern "C" fn mock_query_to_json(
     let Some(visitor) = visitor else {
         return sys::LYNX_STATUS_INVALID_ARGUMENT;
     };
-    let json = match with_session_extract(renderer, |session| {
-        if session.get_node(root_sign).is_none() {
+    let json = match with_renderer_extract(renderer, |state| {
+        if state.get_node(root_sign).is_none() {
             return Err(sys::LYNX_STATUS_INVALID_HANDLE);
         }
         let mut out = String::new();
-        dump_element_json(session, root_sign, &mut out);
+        dump_element_json(state, root_sign, &mut out);
         Ok(out)
     }) {
         Ok(j) => j,

@@ -149,7 +149,7 @@ unsafe impl Extension for ElementQuery {
 }
 
 impl ElementQuery {
-    /// Returns `true` if `sign` currently refers to a live element in the session's `ElementManager`.
+    /// Returns `true` if `sign` currently refers to a live element in the renderer's `ElementManager`.
     pub fn is_alive(&self, ctx: &Context, sign: SignId) -> Result<bool, Error> {
         let mut alive = 0u8;
         let status = unsafe {

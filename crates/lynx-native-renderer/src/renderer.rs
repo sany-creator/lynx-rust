@@ -151,7 +151,7 @@ impl RendererApi {
         self.vtable.capabilities
     }
 
-    /// Queries a host-global (session-independent) optional extension.
+    /// Queries a host-global (renderer-independent) optional extension.
     pub fn extension<E: Extension>(&self) -> Option<E> {
         let ptr = unsafe { (self.vtable.get_extension)(0, str_to_raw(E::NAME), E::MIN_VERSION) };
         if ptr.is_null() {
@@ -161,7 +161,7 @@ impl RendererApi {
         unsafe { E::from_raw(ptr) }
     }
 
-    /// Creates a renderer session on `host` from **any thread** (UI thread, TASM thread, etc.).
+    /// Creates a renderer on `host` from **any thread** (UI thread, TASM thread, etc.).
     ///
     /// Dispatches `init` onto the host's TASM thread (FIFO before any subsequent `post()`).
     /// `init` must be `Send + 'static`, while the constructed handler `H` may be `!Send + !Sync`:
@@ -329,8 +329,8 @@ where
 {
     if !alive.load(Ordering::Acquire) {
         return Err(Error::new(
-            Status::InvalidSession,
-            "renderer session is already destroyed",
+            Status::InvalidRenderer,
+            "renderer is already destroyed",
         ));
     }
 
@@ -345,7 +345,7 @@ where
     Ok(())
 }
 
-/// Exclusive owning handle to a live renderer session (`Send + Sync`, non-`Clone`).
+/// Exclusive owning handle to a live renderer (`Send + Sync`, non-`Clone`).
 ///
 /// May be held, used to `post()`, and dropped on **any thread** (e.g. an Android/iOS UI thread),
 /// while `H` (which may be `!Send + !Sync`) lives and is dropped strictly on the host's TASM thread.
@@ -386,7 +386,7 @@ impl<H: Handler> Renderer<H> {
         post_raw::<H, F>(self.vtable.post, self.renderer, &self.alive, task)
     }
 
-    /// Consumes the renderer and destroys the native session (cancelling pending tasks and
+    /// Consumes the renderer and destroys the native renderer (cancelling pending tasks and
     /// dropping `H` on the host's TASM thread).
     pub fn destroy(mut self) -> Result<(), Error> {
         self.destroy_inner()
@@ -433,12 +433,12 @@ impl Context {
         self.vtable.capabilities
     }
 
-    /// Raw session renderer handle for invoking validated [`Extension`] C tables.
+    /// Raw renderer renderer handle for invoking validated [`Extension`] C tables.
     pub const fn raw_renderer(&self) -> sys::LynxRenderer {
         self.renderer
     }
 
-    /// Queries an optional named, versioned extension scoped to this renderer session.
+    /// Queries an optional named, versioned extension scoped to this renderer renderer.
     pub fn extension<E: Extension>(&self) -> Option<E> {
         let ptr = unsafe {
             (self.vtable.get_extension)(self.renderer, str_to_raw(E::NAME), E::MIN_VERSION)
@@ -937,7 +937,7 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
     raw_event: *const sys::LynxEvent,
 ) -> sys::LynxStatus {
     if app_state.is_null() || renderer == 0 {
-        return sys::LYNX_STATUS_INVALID_SESSION;
+        return sys::LYNX_STATUS_INVALID_RENDERER;
     }
     let ptr = app_state.cast::<AppState<H>>();
 
@@ -961,7 +961,7 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
 
         let ctx = &mut *ptr::addr_of_mut!((*ptr).ctx);
         if ctx.renderer != renderer {
-            return sys::LYNX_STATUS_INVALID_SESSION;
+            return sys::LYNX_STATUS_INVALID_RENDERER;
         }
 
         let event = match decode_event(raw_event) {

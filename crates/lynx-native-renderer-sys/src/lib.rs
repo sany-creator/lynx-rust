@@ -12,7 +12,7 @@ pub type LynxStatus = u32;
 
 pub const LYNX_STATUS_OK: LynxStatus = 0;
 pub const LYNX_STATUS_INVALID_ARGUMENT: LynxStatus = 1;
-pub const LYNX_STATUS_INVALID_SESSION: LynxStatus = 2;
+pub const LYNX_STATUS_INVALID_RENDERER: LynxStatus = 2;
 pub const LYNX_STATUS_INVALID_HANDLE: LynxStatus = 3;
 pub const LYNX_STATUS_INVALID_OPERATION: LynxStatus = 4;
 pub const LYNX_STATUS_WRONG_THREAD: LynxStatus = 5;

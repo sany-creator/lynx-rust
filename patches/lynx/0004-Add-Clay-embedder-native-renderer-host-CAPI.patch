@@ -131,7 +131,7 @@ index 03c74b4d0..2690fdb97 100644
                                                    void* ime_handler,
                                                    void* opaque) {
 diff --git a/platform/embedder/public/capi/lynx_view_capi.h b/platform/embedder/public/capi/lynx_view_capi.h
-index 420bfc7ed..76ad4c5e6 100644
+index 420bfc7ed..ea63f364e 100644
 --- a/platform/embedder/public/capi/lynx_view_capi.h
 +++ b/platform/embedder/public/capi/lynx_view_capi.h
 @@ -266,6 +266,18 @@ LYNX_CAPI_EXPORT void lynx_view_register_native_view(
@@ -140,13 +140,13 @@ index 420bfc7ed..76ad4c5e6 100644
  
 +// Registers this LynxView as a Native Renderer host and returns a nonzero
 +// opaque LynxHost token (0 on failure). Must be called on the host UI thread.
-+// Any active session is automatically torn down when lynx_view_release() runs.
++// Any active renderer is automatically torn down when lynx_view_release() runs.
 +LYNX_CAPI_EXPORT uint64_t
 +lynx_view_register_native_renderer_host(lynx_view_t* view);
 +
 +// Unregisters the exact token returned by
 +// lynx_view_register_native_renderer_host(). Returns 1 on success, 0 on
-+// failure (e.g., stale token or active renderer session still attached).
++// failure (e.g., stale token or active renderer still attached).
 +LYNX_CAPI_EXPORT int lynx_view_unregister_native_renderer_host(
 +    lynx_view_t* view, uint64_t host);
 +

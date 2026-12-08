@@ -12,7 +12,7 @@ This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual
    The core function table contains only irreducible retained-mode rendering primitives plus a single thread-safe owner-thread task poster (`post`). Timers, framework scheduling, VDOM diffing, and coalescing stay in the upper-layer DSL/runtime.
 3. **Clear Invalid Sentinels**:
    - `LynxSign` (`int32_t`) uses `LYNX_INVALID_SIGN` (`-1`), matching `LynxElementQuery::kInvalidSign`; valid signs are `>= 0` and monotonically assigned per `ElementManager`.
-   - Session-scoped handles (`LynxHost`, `LynxRenderer`, `LynxListener`, `LynxStyleSheet`) use `0` as invalid/absent.
+   - Renderer-scoped handles (`LynxHost`, `LynxRenderer`, `LynxListener`, `LynxStyleSheet`) use `0` as invalid/absent.
    - Tree insertion uses distinct `append_child(parent, child)` and `insert_before(anchor, child)` primitives with all element signs required and valid.
 4. **Uniform Borrowed Spans**:
    `LynxStr` and `LynxBytes` are borrowed strictly for the duration of one call. For every span across the entire ABI:
@@ -33,27 +33,27 @@ This document defines the clean-slate C ABI (`include/lynx_renderer.h`) and dual
 ### 2.1 Threading Model (Cross-Thread Host, TASM-Thread State)
 - **Thread-safe control functions (callable from ANY thread)**: `create_renderer`, `destroy_renderer`, `post`.
   - Compatible with all four Lynx thread strategies (`ALL_ON_UI`, `PART_ON_LAYOUT`, `MOST_ON_TASM`, `MULTI_THREADS`).
-- **TASM-thread-only rendering functions**: all other 17 primitives and session extensions MUST be called only on the host's TASM thread (inside `on_mount`, `on_event`, or `post` callbacks). Calling off the TASM thread returns `LYNX_STATUS_WRONG_THREAD`.
+- **TASM-thread-only rendering functions**: all other 17 primitives and renderer extensions MUST be called only on the host's TASM thread (inside `on_mount`, `on_event`, or `post` callbacks). Calling off the TASM thread returns `LYNX_STATUS_WRONG_THREAD`.
 - **Guest state (`H`) thread affinity**: `on_mount`, `on_event`, live `post` callbacks, and `on_unmount` all execute exclusively on the host's TASM thread. Even when `Renderer<H>` is held and dropped on a UI thread, `H` (which may be `!Send + !Sync`) is created, mutated, and dropped strictly on the TASM thread.
 
 ### 2.2 Reentrancy & Panic Containment
 - **No Synchronous Reentrancy**: The host MUST NOT synchronously invoke `on_event` or a `post` task from inside any rendering API call (`flush`, `invoke`, `set_attribute`, `destroy_node`, etc.).
-- **Defense in Depth**: The safe Rust wrapper (`lynx-native-renderer`) maintains an internal reentrancy guard (`AtomicBool`) and wraps all `extern "C"` callbacks in `catch_unwind`. Reentrant entry returns `LYNX_STATUS_REENTRANT`; a Rust panic poisons the session and returns `LYNX_STATUS_PANIC`.
+- **Defense in Depth**: The safe Rust wrapper (`lynx-native-renderer`) maintains an internal reentrancy guard (`AtomicBool`) and wraps all `extern "C"` callbacks in `catch_unwind`. Reentrant entry returns `LYNX_STATUS_REENTRANT`; a Rust panic poisons the renderer and returns `LYNX_STATUS_PANIC`.
 
 ### 2.3 Element Sign Identity & Ownership
 - Every `Element` in Lynx's `ElementManager` receives a monotonically increasing `int32_t` sign (`Element::impl_id()`), automatically registered in `ElementManager::node_manager()` on construction and erased on destruction. Because signs are never reused within an `ElementManager`, stale signs naturally resolve to `nullptr` (`LYNX_STATUS_INVALID_HANDLE`).
-- Because `NodeManager` stores non-owning raw `Element*`, the native renderer session retains `fml::RefPtr<Element>` for session-created elements so detached elements (`create_element` before `append_child`, or after `remove_node`) remain alive until `destroy_node` or `destroy_renderer`.
+- Because `NodeManager` stores non-owning raw `Element*`, the native renderer retains `fml::RefPtr<Element>` for renderer-created elements so detached elements (`create_element` before `append_child`, or after `remove_node`) remain alive until `destroy_node` or `destroy_renderer`.
 - `LynxHost`, `LynxRenderer`, `LynxListener`, and `LynxStyleSheet` remain opaque, non-zero generational handles.
-- `create_renderer` allocates `LynxRenderer` synchronously and dispatches `on_mount` onto the TASM thread in FIFO order before any subsequent `post()`. If `destroy_renderer` runs before `on_mount`, `on_mount` is called once with `LYNX_STATUS_INVALID_SESSION` to free `init_userdata`.
+- `create_renderer` allocates `LynxRenderer` synchronously and dispatches `on_mount` onto the TASM thread in FIFO order before any subsequent `post()`. If `destroy_renderer` runs before `on_mount`, `on_mount` is called once with `LYNX_STATUS_INVALID_RENDERER` to free `init_userdata`.
 - `destroy_node(renderer, sign)` detaches `sign` if attached and recursively destroys its subtree and all listeners attached to elements in that subtree; all destroyed signs and listener handles immediately become invalid. Destroying `root` returns `LYNX_STATUS_INVALID_OPERATION`.
-- `destroy_renderer(renderer)` is thread-safe, marks the session inactive, cancels pending tasks, and runs `on_unmount(app_state)` + native teardown on the TASM thread. Repeated or stale `destroy_renderer` returns `LYNX_STATUS_INVALID_SESSION`.
+- `destroy_renderer(renderer)` is thread-safe, marks the renderer inactive, cancels pending tasks, and runs `on_unmount(app_state)` + native teardown on the TASM thread. Repeated or stale `destroy_renderer` returns `LYNX_STATUS_INVALID_RENDERER`.
 
 ### 2.4 Exactly-Once Ownership for `on_mount` and `post`
 Both `create_renderer` (`on_mount`) and `post` (`LynxTaskFn`) obey the same exactly-once ownership contract:
 - If the call returns a non-`OK` status, the callback **will NOT be called**; the caller retains ownership of its userdata and frees it immediately.
 - If the call returns `LYNX_STATUS_OK`, the host guarantees the callback is called **EXACTLY ONCE**:
   - **Live delivery** (on TASM thread): `status == LYNX_STATUS_OK`.
-  - **Cancelled / torn down**: `status == LYNX_STATUS_INVALID_SESSION` (`app_state == NULL`, `renderer == 0`). The callback MUST only free its boxed closure and MUST NOT touch session state.
+  - **Cancelled / torn down**: `status == LYNX_STATUS_INVALID_RENDERER` (`app_state == NULL`, `renderer == 0`). The callback MUST only free its boxed closure and MUST NOT touch renderer state.
 
 ---
 
@@ -65,7 +65,7 @@ Both `create_renderer` (`on_mount`) and `post` (`LynxTaskFn`) obey the same exac
 | --- | --- | --- |
 | `0` | `LYNX_STATUS_OK` | Success |
 | `1` | `LYNX_STATUS_INVALID_ARGUMENT` | Malformed span, invalid UTF-8, null required out-pointer, invalid enum/flags |
-| `2` | `LYNX_STATUS_INVALID_SESSION` | Stale, unknown, or released host/renderer handle |
+| `2` | `LYNX_STATUS_INVALID_RENDERER` | Stale, unknown, or released host/renderer handle |
 | `3` | `LYNX_STATUS_INVALID_HANDLE` | Stale, invalid, or foreign sign/listener/stylesheet |
 | `4` | `LYNX_STATUS_INVALID_OPERATION` | Tree cycle, destroying root, invalid parent/child constraint, host already acquired |
 | `5` | `LYNX_STATUS_WRONG_THREAD` | Owner-thread API called from a different thread |

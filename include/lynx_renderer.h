@@ -18,7 +18,7 @@ typedef uint32_t LynxStatus;
 enum {
   LYNX_STATUS_OK                 = 0,
   LYNX_STATUS_INVALID_ARGUMENT   = 1, /* malformed span/utf8, null out-ptr, bad flag */
-  LYNX_STATUS_INVALID_SESSION    = 2, /* stale/unknown/released host or renderer */
+  LYNX_STATUS_INVALID_RENDERER    = 2, /* stale/unknown/released host or renderer */
   LYNX_STATUS_INVALID_HANDLE     = 3, /* stale/invalid/foreign sign, listener, or sheet */
   LYNX_STATUS_INVALID_OPERATION  = 4, /* cycle, destroy root, host already acquired */
   LYNX_STATUS_WRONG_THREAD       = 5, /* owner-thread API called off owner thread */
@@ -36,7 +36,7 @@ enum {
  * - LynxSign: native Lynx Element sign ID (Element::impl_id()). Monotonically
  *   assigned per ElementManager; matches LynxElementQuery::kInvalidSign (-1).
  *   Valid signs are >= 0; LYNX_INVALID_SIGN (-1) denotes "no element".
- * - LynxHost, LynxRenderer, LynxListener, LynxStyleSheet: opaque session-scoped
+ * - LynxHost, LynxRenderer, LynxListener, LynxStyleSheet: opaque renderer-scoped
  *   handles where 0 denotes invalid / none.
  * ========================================================================== */
 typedef uint64_t LynxHost;
@@ -179,10 +179,10 @@ typedef struct LynxEvent {
  *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, renderer != 0,
  *     root >= 0, out_app_state != NULL. Guest initializes its UI tree and
  *     stores its opaque TASM-thread state pointer in *out_app_state. Returning
- *     non-OK aborts mounting and tears down the session without calling
+ *     non-OK aborts mounting and tears down the renderer without calling
  *     on_unmount.
  *   - Cancelled before mount (destroy_renderer() or host teardown happened
- *     before mount ran): status == LYNX_STATUS_INVALID_SESSION, renderer == 0,
+ *     before mount ran): status == LYNX_STATUS_INVALID_RENDERER, renderer == 0,
  *     root == LYNX_INVALID_SIGN, out_app_state == NULL. Guest MUST only free
  *     init_userdata.
  */
@@ -218,7 +218,7 @@ typedef void (*LynxOnUnmount)(void* app_state);
  *   - Live on TASM/owner thread: status == LYNX_STATUS_OK, app_state and
  *     renderer are live.
  *   - Cancelled (renderer destroyed, on_mount failed, or host torn down before
- *     execution): status == LYNX_STATUS_INVALID_SESSION, app_state == NULL,
+ *     execution): status == LYNX_STATUS_INVALID_RENDERER, app_state == NULL,
  *     renderer == 0. The callback MUST only free task_userdata and MUST NOT
  *     touch app_state.
  */
@@ -245,7 +245,7 @@ typedef struct LynxRendererConfig {
  *       create_renderer, destroy_renderer, post
  *   - TASM / OWNER-THREAD ONLY (callable only inside on_mount / on_event /
  *     post callbacks on the host's TASM thread):
- *       all other 17 functions and session extensions
+ *       all other 17 functions and renderer extensions
  * ========================================================================== */
 typedef struct LynxRendererApi {
   uint32_t abi_version;  /* == LYNX_RENDERER_ABI_VERSION */
@@ -261,7 +261,7 @@ typedef struct LynxRendererApi {
       const LynxRendererConfig* config,
       LynxRenderer* out_renderer);
 
-  /* THREAD-SAFE. Marks session inactive, cancels pending tasks, and runs
+  /* THREAD-SAFE. Marks renderer inactive, cancels pending tasks, and runs
    * config->on_unmount + native teardown on the host's TASM thread. */
   LynxStatus (*destroy_renderer)(LynxRenderer renderer);
 

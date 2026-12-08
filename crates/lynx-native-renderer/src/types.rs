@@ -74,7 +74,7 @@ impl StyleSheetId {
 pub enum Status {
     Ok,
     InvalidArgument,
-    InvalidSession,
+    InvalidRenderer,
     InvalidHandle,
     InvalidOperation,
     WrongThread,
@@ -91,7 +91,7 @@ impl Status {
         match raw {
             sys::LYNX_STATUS_OK => Self::Ok,
             sys::LYNX_STATUS_INVALID_ARGUMENT => Self::InvalidArgument,
-            sys::LYNX_STATUS_INVALID_SESSION => Self::InvalidSession,
+            sys::LYNX_STATUS_INVALID_RENDERER => Self::InvalidRenderer,
             sys::LYNX_STATUS_INVALID_HANDLE => Self::InvalidHandle,
             sys::LYNX_STATUS_INVALID_OPERATION => Self::InvalidOperation,
             sys::LYNX_STATUS_WRONG_THREAD => Self::WrongThread,
@@ -108,7 +108,7 @@ impl Status {
         match self {
             Self::Ok => sys::LYNX_STATUS_OK,
             Self::InvalidArgument => sys::LYNX_STATUS_INVALID_ARGUMENT,
-            Self::InvalidSession => sys::LYNX_STATUS_INVALID_SESSION,
+            Self::InvalidRenderer => sys::LYNX_STATUS_INVALID_RENDERER,
             Self::InvalidHandle => sys::LYNX_STATUS_INVALID_HANDLE,
             Self::InvalidOperation => sys::LYNX_STATUS_INVALID_OPERATION,
             Self::WrongThread => sys::LYNX_STATUS_WRONG_THREAD,
