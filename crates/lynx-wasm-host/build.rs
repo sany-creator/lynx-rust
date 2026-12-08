@@ -47,7 +47,27 @@ fn main() {
         .arg("-B")
         .arg(&build_dir)
         .arg("-DBUILD_SHARED_LIBS=OFF")
-        .arg("-DCMAKE_BUILD_TYPE=Release")
+        .arg("-DCMAKE_BUILD_TYPE=Release");
+
+    if target_os == "android" {
+        let ndk_root = env::var("ANDROID_NDK_HOME")
+            .or_else(|_| env::var("ANDROID_NDK_ROOT"))
+            .expect("ANDROID_NDK_HOME or ANDROID_NDK_ROOT must be set for Android builds");
+        let toolchain = PathBuf::from(&ndk_root).join("build/cmake/android.toolchain.cmake");
+        let abi = match target_arch.as_str() {
+            "aarch64" => "arm64-v8a",
+            "arm" => "armeabi-v7a",
+            "x86_64" => "x86_64",
+            "x86" => "x86",
+            other => panic!("unsupported Android arch: {other}"),
+        };
+        configure
+            .arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", toolchain.display()))
+            .arg(format!("-DANDROID_ABI={abi}"))
+            .arg("-DANDROID_PLATFORM=android-24");
+    }
+
+    configure
         .arg(format!("-DWAMR_BUILD_PLATFORM={wamr_platform}"))
         .arg(format!("-DWAMR_BUILD_TARGET={wamr_target}"))
         .arg("-DWAMR_BUILD_INTERP=1")

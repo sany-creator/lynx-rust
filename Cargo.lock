@@ -436,22 +436,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3bd0dd2cd90571056fdb71f6275fada10131182f84899f4b2a916e565d81d86"
 
 [[package]]
+name = "lynx-android-bridge"
+version = "0.1.0"
+dependencies = [
+ "lynx-dioxus",
+ "lynx-dioxus-calculator",
+ "lynx-host",
+ "lynx-wasm-host",
+]
+
+[[package]]
 name = "lynx-css-build"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "stylist-lynx-cssc",
-]
-
-[[package]]
-name = "lynx-desktop"
-version = "0.1.0"
-dependencies = [
- "lynx-renderer",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-foundation",
 ]
 
 [[package]]
@@ -472,8 +471,8 @@ name = "lynx-dioxus-calculator"
 version = "0.1.0"
 dependencies = [
  "lynx-css-build",
- "lynx-desktop",
  "lynx-dioxus",
+ "lynx-host",
 ]
 
 [[package]]
@@ -481,8 +480,19 @@ name = "lynx-dioxus-native-demo"
 version = "0.1.0"
 dependencies = [
  "lynx-css-build",
- "lynx-desktop",
  "lynx-dioxus",
+ "lynx-host",
+]
+
+[[package]]
+name = "lynx-host"
+version = "0.1.0"
+dependencies = [
+ "lynx-renderer",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -514,7 +524,7 @@ dependencies = [
 name = "lynx-wasm-runner"
 version = "0.1.0"
 dependencies = [
- "lynx-desktop",
+ "lynx-host",
  "lynx-wasm-host",
 ]
 

@@ -39,13 +39,13 @@ allprojects {
                 )
             )
         }
+        maven {
+            url = uri(repositoryRoot.resolve(".deps/android/primjs-maven"))
+        }
         google()
         mavenCentral()
     }
 
-    dependencyLocking {
-        lockAllConfigurations()
-    }
     configurations.all {
         resolutionStrategy {
             cacheChangingModulesFor(0, TimeUnit.SECONDS)

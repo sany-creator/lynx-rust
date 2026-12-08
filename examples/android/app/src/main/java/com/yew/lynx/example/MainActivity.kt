@@ -5,33 +5,29 @@ import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
-import com.lynx.elementbridge.nativebridge.NativeRendererHost
 import com.lynx.tasm.LynxView
 import com.lynx.tasm.LynxViewBuilder
 import com.lynx.tasm.ThreadStrategyForRendering
 
 class MainActivity : Activity() {
     private var lynxView: LynxView? = null
-    private var rendererHost: NativeRendererHost? = null
     private var nativeHostToken = 0L
+    private var rendererHandle = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Log.i(TAG, "MainActivity onCreate")
+        val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_NATIVE
+        Log.i(TAG, "MainActivity onCreate mode=$mode")
+
         var view: LynxView? = null
-        var host: NativeRendererHost? = null
         var hostToken = 0L
-        var hostRegistered = false
-        var rustMounted = false
+        var handle = 0L
         try {
             view = LynxViewBuilder().apply {
                 setEnableJSRuntime(false)
                 setThreadStrategyForRendering(ThreadStrategyForRendering.ALL_ON_UI)
             }.build(this)
-            view.setBackgroundColor(Color.rgb(245, 242, 234))
-            hostToken = view.registerNativeRendererHost()
-            hostRegistered = true
-            host = NativeRendererHost()
+            view.setBackgroundColor(Color.rgb(28, 25, 28))
             setContentView(
                 view,
                 ViewGroup.LayoutParams(
@@ -39,61 +35,48 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
-            val backend = host.mount(hostToken)
-            rustMounted = true
-            lynxView = view
-            rendererHost = host
-            nativeHostToken = hostToken
-            Log.i(TAG, "Native renderer backend=$backend")
-            Log.i(TAG, "Native renderer diagnostics mode=native bts_runtime=false mts_context=false template=false")
-        } catch (error: Throwable) {
-            if (rustMounted) {
-                try {
-                    host?.destroy()
-                } catch (cleanupError: Throwable) {
-                    error.addSuppressed(cleanupError)
-                    runCatching { host?.abandon() }.exceptionOrNull()?.let(cleanupError::addSuppressed)
+            hostToken = view.registerNativeRendererHost()
+            handle = when (mode) {
+                MODE_WASM -> {
+                    val bytes = assets.open("calculator.wasm").use { it.readBytes() }
+                    LynxBridge.nativeMountWasm(hostToken, bytes)
                 }
+                else -> LynxBridge.nativeMountCalculator(hostToken)
             }
-            if (hostRegistered) {
+            check(handle != 0L) { "Failed to mount Lynx renderer (mode=$mode)" }
+
+            lynxView = view
+            nativeHostToken = hostToken
+            rendererHandle = handle
+            Log.i(TAG, "Mounted Lynx renderer mode=$mode handle=$handle")
+        } catch (error: Throwable) {
+            if (handle != 0L) {
+                runCatching { LynxBridge.nativeDestroy(handle) }
+            }
+            if (hostToken != 0L) {
                 runCatching { view?.unregisterNativeRendererHost(hostToken) }
-                    .exceptionOrNull()?.let(error::addSuppressed)
             }
-            runCatching { view?.destroy() }.exceptionOrNull()?.let(error::addSuppressed)
+            runCatching { view?.destroy() }
             throw error
         }
     }
 
     override fun onDestroy() {
         val view = lynxView
-        val host = rendererHost
         val hostToken = nativeHostToken
+        val handle = rendererHandle
         lynxView = null
-        rendererHost = null
-        nativeHostToken = 0
-        var failure: Throwable? = null
-        fun record(error: Throwable) {
-            failure?.addSuppressed(error) ?: run { failure = error }
+        nativeHostToken = 0L
+        rendererHandle = 0L
+
+        if (handle != 0L) {
+            runCatching { LynxBridge.nativeDestroy(handle) }
         }
-        try {
-            host?.destroy()
-        } catch (error: Throwable) {
-            record(error)
-            runCatching { host?.abandon() }.exceptionOrNull()?.let(error::addSuppressed)
+        if (view != null && hostToken != 0L) {
+            runCatching { view.unregisterNativeRendererHost(hostToken) }
         }
-        runCatching {
-            if (view != null && hostToken != 0L) view.unregisterNativeRendererHost(hostToken)
-        }.exceptionOrNull()?.let(::record)
-        runCatching { view?.destroy() }.exceptionOrNull()?.let(::record)
-        try {
-            super.onDestroy()
-        } catch (error: Throwable) {
-            record(error)
-        }
-        failure?.let {
-            Log.e(TAG, "MainActivity onDestroy failed", it)
-            throw it
-        }
+        runCatching { view?.destroy() }
+        super.onDestroy()
         Log.i(TAG, "MainActivity onDestroy complete")
     }
 
@@ -103,11 +86,14 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        lynxView?.onEnterBackground()
         super.onPause()
+        lynxView?.onEnterBackground()
     }
 
     companion object {
-        const val TAG = "LynxElementBridge"
+        const val TAG = "LynxHostAndroid"
+        const val EXTRA_MODE = "mode"
+        const val MODE_NATIVE = "native"
+        const val MODE_WASM = "wasm"
     }
 }

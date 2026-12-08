@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-lynx-desktop.workspace = true
+lynx-host.workspace = true
 lynx-dioxus.workspace = true
 
 [build-dependencies]

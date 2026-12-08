@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use lynx_desktop::WindowConfig;
+use lynx_host::WindowConfig;
 
 fn main() {
     let path = std::env::args()
@@ -31,7 +31,7 @@ fn main() {
             .unwrap_or("guest.wasm")
     );
 
-    lynx_desktop::run(
+    lynx_host::run(
         WindowConfig::default()
             .with_title(title)
             .with_size(320.0, 525.0),

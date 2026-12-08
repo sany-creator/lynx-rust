@@ -3,7 +3,7 @@ members = [
   "crates/lynx-renderer-sys",
   "crates/lynx-renderer",
   "crates/lynx-wasm-host",
-  "crates/lynx-desktop",
+  "crates/lynx-host",
   "crates/lynx-dioxus",
   "crates/lynx-css-build",
   "tools/stylist-lynx-cssc",
@@ -11,6 +11,7 @@ members = [
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",
   "examples/wasm-runner",
+  "examples/android-bridge",
 ]
 exclude = [".deps/yew"]
 resolver = "3"
@@ -27,7 +28,7 @@ publish = false
 lynx-renderer-sys = { path = "crates/lynx-renderer-sys" }
 lynx-renderer = { path = "crates/lynx-renderer" }
 lynx-wasm-host = { path = "crates/lynx-wasm-host" }
-lynx-desktop = { path = "crates/lynx-desktop" }
+lynx-host = { path = "crates/lynx-host" }
 lynx-dioxus = { path = "crates/lynx-dioxus" }
 lynx-css-build = { path = "crates/lynx-css-build" }
 dioxus-core = "=0.7.10"

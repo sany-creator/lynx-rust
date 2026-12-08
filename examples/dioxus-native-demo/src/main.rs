@@ -2,11 +2,11 @@
 
 mod app;
 
-use lynx_desktop::WindowConfig;
 use lynx_dioxus::MountOptions;
+use lynx_host::WindowConfig;
 
 fn main() {
-    lynx_desktop::run(
+    lynx_host::run(
         WindowConfig::default()
             .with_title("Dioxus 0.7 × Lynx")
             .with_size(480.0, 800.0),

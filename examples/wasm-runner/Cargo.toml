@@ -7,5 +7,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
-lynx-desktop.workspace = true
+lynx-host.workspace = true
 lynx-wasm-host.workspace = true

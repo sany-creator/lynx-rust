@@ -572,6 +572,7 @@ impl Drop for WamrThreadGuard {
 }
 
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
     static WAMR_THREAD_ENV: std::cell::RefCell<Option<WamrThreadGuard>> =
         const { std::cell::RefCell::new(None) };
 }
