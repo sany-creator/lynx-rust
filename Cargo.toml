@@ -8,6 +8,7 @@ members = [
   "tools/stylist-lynx-cssc",
   "examples/native-demo",
   "examples/dioxus-native-demo",
+  "examples/dioxus-calculator",
 ]
 exclude = [".deps/yew"]
 resolver = "3"

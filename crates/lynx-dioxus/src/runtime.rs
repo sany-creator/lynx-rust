@@ -10,12 +10,11 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
 use lynx_renderer::{
-    Capabilities, Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
+    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
 };
 
 use crate::events::{LynxEventData, LynxMountedPayload, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};
-use crate::stylesheet::StyleSheetEngine;
 
 /// Options passed to [`mount_with_options`].
 #[derive(Clone, Debug, Default)]
@@ -23,9 +22,7 @@ pub struct MountOptions {
     /// Compiled Lynx CSS fragments (`application/vnd.lynx.css-fragment+v1`) to install on the
     /// renderer before the initial `VirtualDom::rebuild`.
     pub compiled_style_sheets: Vec<Vec<u8>>,
-    /// Plain CSS stylesheets (`text/css`). Installed natively on hosts advertising
-    /// `Capabilities::TEXT_CSS`, and otherwise evaluated via `lynx-dioxus`'s built-in
-    /// lightweight CSS selector matcher.
+    /// Plain CSS stylesheets (`text/css`, supported on hosts advertising `Capabilities::TEXT_CSS`).
     pub text_style_sheets: Vec<String>,
 }
 
@@ -132,14 +129,8 @@ impl DioxusHandler {
         for fragment in &options.compiled_style_sheets {
             ctx.add_style_sheet("application/vnd.lynx.css-fragment+v1", fragment)?;
         }
-        let mut fallback_css = StyleSheetEngine::default();
-        let host_supports_text_css = ctx.capabilities().contains(Capabilities::TEXT_CSS);
         for css in &options.text_style_sheets {
-            if host_supports_text_css {
-                ctx.add_style_sheet("text/css", css.as_bytes())?;
-            } else {
-                fallback_css.add_css(css);
-            }
+            ctx.add_style_sheet("text/css", css.as_bytes())?;
         }
 
         let mut vdom = VirtualDom::new(root_component);
@@ -150,7 +141,7 @@ impl DioxusHandler {
             dioxus_core::provide_context(lynx_bridge);
         });
 
-        let mut bridge = BridgeState::new(ctx.root(), fallback_css);
+        let mut bridge = BridgeState::new(ctx.root());
         {
             let mut writer = MutationWriter::new(&mut bridge, ctx);
             vdom.rebuild(&mut writer);

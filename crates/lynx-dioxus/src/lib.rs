@@ -15,7 +15,6 @@
 mod events;
 mod mutations;
 mod runtime;
-mod stylesheet;
 
 pub use dioxus_hooks;
 pub use dioxus_html;
@@ -131,9 +130,9 @@ pub mod prelude {
     pub use dioxus_hooks::*;
     pub use dioxus_html as dioxus_elements;
     pub use dioxus_html::{
-        FormData, FormEvent, GlobalAttributesExtension, KeyboardData, KeyboardEvent, MountedData,
-        MountedEvent, MouseData, MouseEvent, PointerData, PointerEvent, ScrollData, ScrollEvent,
-        SvgAttributesExtension, TouchData, TouchEvent, events::*, extensions::*,
+        FormData, FormEvent, GlobalAttributesExtension, Key, KeyboardData, KeyboardEvent,
+        MountedData, MountedEvent, MouseData, MouseEvent, PointerData, PointerEvent, ScrollData,
+        ScrollEvent, SvgAttributesExtension, TouchData, TouchEvent, events::*, extensions::*,
     };
     pub use dioxus_signals;
     pub use dioxus_signals::*;

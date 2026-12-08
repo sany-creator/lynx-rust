@@ -1365,6 +1365,7 @@ index 000000000..d06dcc32b
 +    config->SetEnableStandardCSSSelector(true);
 +    config->SetEnableCSSInvalidation(true);
 +    config->SetEnableCSSRule(true);
++    config->SetEnableCSSInheritance(true);
 +    page_config_replaced_ = true;
 +    tasm_->SetPageConfig(config);
 +    tasm_->SetPageConfigClient();

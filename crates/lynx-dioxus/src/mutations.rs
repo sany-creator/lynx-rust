@@ -1,8 +1,7 @@
 //! Direct `dioxus_core::WriteMutations` implementation backed by `lynx_renderer::Context`.
 //!
-//! No shadow DOM tree or intermediate command buffer: Lynx C++ is the Single Source of Truth
-//! for tree topology (`insert_before`, `insert_after`, `destroy_node`). We keep only the minimal
-//! `ElementId -> SignId` mapping, listener routing table, and inline-style diff state.
+//! Pure bridge layer: no shadow DOM tree, no Rust CSS selector engine, and no intermediate
+//! command buffer. Lynx C++ is the Single Source of Truth for tree topology and CSS cascade.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,8 +9,6 @@ use dioxus_core::{
     AttributeValue, ElementId, Template, TemplateAttribute, TemplateNode, WriteMutations,
 };
 use lynx_renderer::{Context, Error, ListenerFlags, ListenerId, SignId, Status, Value};
-
-use crate::stylesheet::{StyleSheetEngine, parse_declarations};
 
 #[derive(Debug)]
 struct StackEntry {
@@ -69,35 +66,6 @@ pub(crate) fn map_event_to_lynx(name: &str) -> &str {
     }
 }
 
-#[derive(Default)]
-struct ElementStyleMeta {
-    html_tag: String,
-    id: Option<String>,
-    classes: Vec<String>,
-    ua_styles: &'static [(&'static str, &'static str)],
-    sheet_styles: HashMap<String, String>,
-    inline_attr_styles: HashMap<String, String>,
-    inline_prop_styles: HashMap<String, String>,
-}
-
-impl ElementStyleMeta {
-    fn effective_style(&self, prop: &str) -> Option<&str> {
-        if let Some(v) = self.inline_prop_styles.get(prop) {
-            return Some(v.as_str());
-        }
-        if let Some(v) = self.inline_attr_styles.get(prop) {
-            return Some(v.as_str());
-        }
-        if let Some(v) = self.sheet_styles.get(prop) {
-            return Some(v.as_str());
-        }
-        self.ua_styles
-            .iter()
-            .find(|&&(p, _)| p == prop)
-            .map(|&(_, v)| v)
-    }
-}
-
 /// Persistent TASM-thread state bridging Dioxus `ElementId`s to Lynx `SignId`s.
 pub(crate) struct BridgeState {
     nodes: HashMap<ElementId, SignId>,
@@ -109,10 +77,11 @@ pub(crate) struct BridgeState {
     /// `event_tag -> ListenerBinding` (used for O(1) event routing on `Event::Dom`)
     listeners_by_tag: HashMap<u64, ListenerBinding>,
     next_tag: u64,
-    /// Fallback `text/css` stylesheet engine for hosts without native `Capabilities::TEXT_CSS`.
-    stylesheet: StyleSheetEngine,
-    /// Per-element layered style bookkeeping (UA < stylesheet < `style="..."` < `ns="style"`).
-    style_meta: HashMap<SignId, ElementStyleMeta>,
+    /// Tracks inline style property names applied via `style="..."` per `SignId` so updates
+    /// cleanly reset removed properties.
+    applied_styles: HashMap<SignId, Vec<String>>,
+    /// Tracks UA default styles per `SignId` so resetting a user override restores the tag default.
+    ua_styles: HashMap<SignId, &'static [(&'static str, &'static str)]>,
     /// Lynx `<text>` elements that may directly host `raw-text` children.
     text_containers: HashSet<SignId>,
     /// Lynx `raw-text` nodes (wrapped in an auto-created `<text>` if attached to a non-`<text>`).
@@ -124,7 +93,7 @@ pub(crate) struct BridgeState {
 }
 
 impl BridgeState {
-    pub(crate) fn new(root: SignId, stylesheet: StyleSheetEngine) -> Self {
+    pub(crate) fn new(root: SignId) -> Self {
         let mut nodes = HashMap::new();
         nodes.insert(ElementId(0), root);
         let mut sign_to_element = HashMap::new();
@@ -136,8 +105,8 @@ impl BridgeState {
             listeners_by_key: HashMap::new(),
             listeners_by_tag: HashMap::new(),
             next_tag: 1,
-            stylesheet,
-            style_meta: HashMap::new(),
+            applied_styles: HashMap::new(),
+            ua_styles: HashMap::new(),
             text_containers: HashSet::new(),
             raw_texts: HashSet::new(),
             text_wrappers: HashMap::new(),
@@ -173,7 +142,8 @@ impl BridgeState {
     }
 
     fn forget_sign_bookkeeping(&mut self, sign: SignId) {
-        self.style_meta.remove(&sign);
+        self.applied_styles.remove(&sign);
+        self.ua_styles.remove(&sign);
         self.text_containers.remove(&sign);
         self.raw_texts.remove(&sign);
         self.text_wrappers.remove(&sign);
@@ -314,38 +284,12 @@ impl<'a> MutationWriter<'a> {
         if scroll_x {
             self.ctx.set_attr(sign, "scroll-x", true)?;
         }
-
         let defaults = ua_default_styles(tag);
-        let sheet_styles = if self.state.stylesheet.is_empty() {
-            HashMap::new()
-        } else {
-            self.state.stylesheet.resolve(tag, None, &[])
-        };
-
-        let mut meta = ElementStyleMeta {
-            html_tag: tag.to_owned(),
-            ua_styles: defaults,
-            sheet_styles,
-            ..Default::default()
-        };
-
-        let mut initial_props: HashSet<String> = HashSet::new();
-        for &(prop, _) in defaults {
-            initial_props.insert(prop.to_owned());
-        }
-        for prop in meta.sheet_styles.keys() {
-            initial_props.insert(prop.clone());
-        }
-        for prop in &initial_props {
-            if let Some(val) = meta.effective_style(prop) {
+        if !defaults.is_empty() {
+            for &(prop, val) in defaults {
                 self.ctx.set_style(sign, prop, val)?;
             }
-        }
-        // Keep metadata whenever UA defaults exist or a fallback stylesheet is active.
-        if !defaults.is_empty() || !self.state.stylesheet.is_empty() {
-            self.state.style_meta.insert(sign, meta);
-        } else {
-            meta.html_tag.clear();
+            self.state.ua_styles.insert(sign, defaults);
         }
         Ok(sign)
     }
@@ -425,7 +369,7 @@ impl<'a> MutationWriter<'a> {
                     {
                         match *namespace {
                             Some("style") => {
-                                self.apply_style_prop(sign, name, Some(*value))?;
+                                self.ctx.set_style(sign, name, *value)?;
                             }
                             None => {
                                 self.apply_static_attr(sign, name, value)?;
@@ -455,70 +399,6 @@ impl<'a> MutationWriter<'a> {
         Ok(sign)
     }
 
-    fn reconcile_style_props<I>(&mut self, sign: SignId, props: I) -> Result<(), Error>
-    where
-        I: IntoIterator<Item = String>,
-    {
-        for prop in props {
-            let effective = self
-                .state
-                .style_meta
-                .get(&sign)
-                .and_then(|meta| meta.effective_style(&prop))
-                .map(str::to_owned);
-            match effective {
-                Some(val) => self.ctx.set_style(sign, &prop, val.as_str())?,
-                None => self.ctx.reset_style(sign, &prop)?,
-            }
-        }
-        Ok(())
-    }
-
-    fn refresh_stylesheet_styles(&mut self, sign: SignId) -> Result<(), Error> {
-        if self.state.stylesheet.is_empty() {
-            return Ok(());
-        }
-        let Some(meta) = self.state.style_meta.get_mut(&sign) else {
-            return Ok(());
-        };
-        let next_sheet =
-            self.state
-                .stylesheet
-                .resolve(&meta.html_tag, meta.id.as_deref(), &meta.classes);
-        let mut affected: HashSet<String> = HashSet::new();
-        for (k, old_v) in &meta.sheet_styles {
-            if next_sheet.get(k) != Some(old_v) {
-                affected.insert(k.clone());
-            }
-        }
-        for (k, new_v) in &next_sheet {
-            if meta.sheet_styles.get(k) != Some(new_v) {
-                affected.insert(k.clone());
-            }
-        }
-        meta.sheet_styles = next_sheet;
-        self.reconcile_style_props(sign, affected)
-    }
-
-    fn apply_style_prop(
-        &mut self,
-        sign: SignId,
-        prop: &str,
-        value: Option<&str>,
-    ) -> Result<(), Error> {
-        let meta = self.state.style_meta.entry(sign).or_default();
-        match value.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(v) => {
-                meta.inline_prop_styles
-                    .insert(prop.to_owned(), v.to_owned());
-            }
-            None => {
-                meta.inline_prop_styles.remove(prop);
-            }
-        }
-        self.reconcile_style_props(sign, [prop.to_owned()])
-    }
-
     fn apply_style_attr_value(
         &mut self,
         sign: SignId,
@@ -526,20 +406,17 @@ impl<'a> MutationWriter<'a> {
         value: &AttributeValue,
     ) -> Result<(), Error> {
         match value {
-            AttributeValue::Text(s) => self.apply_style_prop(sign, prop, Some(s.as_str())),
-            AttributeValue::Float(f) => {
-                let s = f.to_string();
-                self.apply_style_prop(sign, prop, Some(&s))
+            AttributeValue::Text(s) => {
+                if s.trim().is_empty() {
+                    self.reset_style_or_ua_default(sign, prop)
+                } else {
+                    self.ctx.set_style(sign, prop, s.as_str())
+                }
             }
-            AttributeValue::Int(i) => {
-                let s = i.to_string();
-                self.apply_style_prop(sign, prop, Some(&s))
-            }
-            AttributeValue::Bool(b) => {
-                let s = b.to_string();
-                self.apply_style_prop(sign, prop, Some(&s))
-            }
-            AttributeValue::None => self.apply_style_prop(sign, prop, None),
+            AttributeValue::Float(f) => self.ctx.set_style(sign, prop, *f),
+            AttributeValue::Int(i) => self.ctx.set_style(sign, prop, *i),
+            AttributeValue::Bool(b) => self.ctx.set_style(sign, prop, *b),
+            AttributeValue::None => self.reset_style_or_ua_default(sign, prop),
             AttributeValue::Listener(_) | AttributeValue::Any(_) => Err(Error::new(
                 Status::Unsupported,
                 format!("unsupported dynamic style value for `{prop}`"),
@@ -547,37 +424,20 @@ impl<'a> MutationWriter<'a> {
         }
     }
 
-    fn update_selector_attr(
-        &mut self,
-        sign: SignId,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<(), Error> {
-        if self.state.stylesheet.is_empty() {
-            return Ok(());
+    fn reset_style_or_ua_default(&mut self, sign: SignId, prop: &str) -> Result<(), Error> {
+        let defaults = self.state.ua_styles.get(&sign).copied().unwrap_or(&[]);
+        if let Some(&(_, default_val)) = defaults.iter().find(|&&(p, _)| p == prop) {
+            self.ctx.set_style(sign, prop, default_val)
+        } else {
+            self.ctx.reset_style(sign, prop)
         }
-        if name == "id" {
-            if let Some(meta) = self.state.style_meta.get_mut(&sign) {
-                meta.id = value.map(str::to_owned);
-            }
-            self.refresh_stylesheet_styles(sign)?;
-        } else if name == "class" {
-            if let Some(meta) = self.state.style_meta.get_mut(&sign) {
-                meta.classes = value
-                    .map(|s| s.split_whitespace().map(str::to_owned).collect())
-                    .unwrap_or_default();
-            }
-            self.refresh_stylesheet_styles(sign)?;
-        }
-        Ok(())
     }
 
     fn apply_static_attr(&mut self, sign: SignId, name: &str, value: &str) -> Result<(), Error> {
         if name == "style" {
             return self.apply_inline_style_str(sign, Some(value));
         }
-        self.ctx.set_attr(sign, name, value)?;
-        self.update_selector_attr(sign, name, Some(value))
+        self.ctx.set_attr(sign, name, value)
     }
 
     fn apply_attr_value(
@@ -601,17 +461,11 @@ impl<'a> MutationWriter<'a> {
         }
 
         match value {
-            AttributeValue::Text(s) => {
-                self.ctx.set_attr(sign, name, s.as_str())?;
-                self.update_selector_attr(sign, name, Some(s.as_str()))
-            }
+            AttributeValue::Text(s) => self.ctx.set_attr(sign, name, s.as_str()),
             AttributeValue::Float(f) => self.ctx.set_attr(sign, name, *f),
             AttributeValue::Int(i) => self.ctx.set_attr(sign, name, *i),
             AttributeValue::Bool(b) => self.ctx.set_attr(sign, name, *b),
-            AttributeValue::None => {
-                self.ctx.remove_attr(sign, name)?;
-                self.update_selector_attr(sign, name, None)
-            }
+            AttributeValue::None => self.ctx.remove_attr(sign, name),
             AttributeValue::Listener(_) | AttributeValue::Any(_) => Err(Error::new(
                 Status::Unsupported,
                 format!("unsupported dynamic attribute value for `{name}`"),
@@ -620,29 +474,53 @@ impl<'a> MutationWriter<'a> {
     }
 
     /// Parses CSS inline declarations (`"display: flex; color: #fff;"`) into `ctx.set_style`
-    /// calls and cleanly restores removed properties to stylesheet / UA defaults or `reset_style`.
+    /// calls and resets any properties removed since the previous `style` update on `sign`.
     fn apply_inline_style_str(&mut self, sign: SignId, style: Option<&str>) -> Result<(), Error> {
-        let mut next_map: HashMap<String, String> = HashMap::new();
+        let mut next_props: Vec<String> = Vec::new();
+        let mut next_set: HashSet<String> = HashSet::new();
+
         if let Some(css) = style {
-            for (prop, val) in parse_declarations(css) {
-                next_map.insert(prop, val);
+            for decl in css.split(';') {
+                let decl = decl.trim();
+                if decl.is_empty() {
+                    continue;
+                }
+                let Some((prop, val)) = decl.split_once(':') else {
+                    continue;
+                };
+                let prop = prop.trim();
+                let val = val.trim();
+                if prop.is_empty() {
+                    continue;
+                }
+                if val.is_empty() {
+                    self.reset_style_or_ua_default(sign, prop)?;
+                } else {
+                    self.ctx.set_style(sign, prop, val)?;
+                    if next_set.insert(prop.to_owned()) {
+                        next_props.push(prop.to_owned());
+                    }
+                }
             }
         }
 
-        let meta = self.state.style_meta.entry(sign).or_default();
-        let mut affected: HashSet<String> = HashSet::new();
-        for (k, old_v) in &meta.inline_attr_styles {
-            if next_map.get(k) != Some(old_v) {
-                affected.insert(k.clone());
+        if let Some(prev_props) = self.state.applied_styles.get(&sign) {
+            let removed: Vec<String> = prev_props
+                .iter()
+                .filter(|p| !next_set.contains(*p))
+                .cloned()
+                .collect();
+            for old_prop in removed {
+                self.reset_style_or_ua_default(sign, &old_prop)?;
             }
         }
-        for (k, new_v) in &next_map {
-            if meta.inline_attr_styles.get(k) != Some(new_v) {
-                affected.insert(k.clone());
-            }
+
+        if next_props.is_empty() {
+            self.state.applied_styles.remove(&sign);
+        } else {
+            self.state.applied_styles.insert(sign, next_props);
         }
-        meta.inline_attr_styles = next_map;
-        self.reconcile_style_props(sign, affected)
+        Ok(())
     }
 
     /// Walks live descendants of `sign` via C++ SSOT (`first_child` / `next_sibling`) to clear

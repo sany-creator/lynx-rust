@@ -3,17 +3,39 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+fn resolve_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(env_path) = env::var_os("LYNX_CSSC") {
+        return Ok(PathBuf::from(env_path));
+    }
+    let mut dir = Some(manifest_dir);
+    while let Some(cur) = dir {
+        for rel in [
+            "third_party/lynx/out/clay_macos/lynx-cssc",
+            "third_party/lynx/out/lynx-cssc/lynx-cssc",
+        ] {
+            let candidate = cur.join(rel);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+        dir = cur.parent();
+    }
+    Err(
+        "LYNX_CSSC must point to the pinned lynx-cssc host executable (or build third_party/lynx/out/clay_macos/lynx-cssc)"
+            .into(),
+    )
+}
+
 pub fn compile(
     input: impl AsRef<Path>,
     class: &str,
     output: impl AsRef<Path>,
 ) -> Result<PathBuf, String> {
-    let compiler = env::var_os("LYNX_CSSC")
-        .ok_or("LYNX_CSSC must point to the pinned lynx-cssc host executable")?;
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("CARGO_MANIFEST_DIR is unavailable outside a Cargo build script")?;
     let out_dir =
         env::var_os("OUT_DIR").ok_or("OUT_DIR is unavailable outside a Cargo build script")?;
+    let compiler = resolve_compiler(Path::new(&manifest_dir))?;
 
     compile_with(
         compiler,
@@ -25,12 +47,45 @@ pub fn compile(
     )
 }
 
+/// Compiles a standard unscoped CSS file into a Lynx binary CSS fragment
+/// (`application/vnd.lynx.css-fragment+v1`) inside Cargo's `OUT_DIR`.
+pub fn compile_global(
+    input: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+) -> Result<PathBuf, String> {
+    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
+        .ok_or("CARGO_MANIFEST_DIR is unavailable outside a Cargo build script")?;
+    let out_dir =
+        env::var_os("OUT_DIR").ok_or("OUT_DIR is unavailable outside a Cargo build script")?;
+    let compiler = resolve_compiler(Path::new(&manifest_dir))?;
+
+    compile_inner(
+        compiler,
+        manifest_dir,
+        out_dir,
+        input.as_ref(),
+        None,
+        output.as_ref(),
+    )
+}
+
 pub fn compile_with(
     compiler: impl AsRef<Path>,
     manifest_dir: impl AsRef<Path>,
     out_dir: impl AsRef<Path>,
     input: impl AsRef<Path>,
     class: &str,
+    output: impl AsRef<Path>,
+) -> Result<PathBuf, String> {
+    compile_inner(compiler, manifest_dir, out_dir, input, Some(class), output)
+}
+
+fn compile_inner(
+    compiler: impl AsRef<Path>,
+    manifest_dir: impl AsRef<Path>,
+    out_dir: impl AsRef<Path>,
+    input: impl AsRef<Path>,
+    class: Option<&str>,
     output: impl AsRef<Path>,
 ) -> Result<PathBuf, String> {
     let manifest_dir = manifest_dir.as_ref();
@@ -57,7 +112,10 @@ pub fn compile_with(
 
     let css = fs::read_to_string(&input)
         .map_err(|error| format!("failed to read {}: {error}", input.display()))?;
-    let rules = stylist_lynx_cssc::convert(&css, class)?;
+    let rules = match class {
+        Some(c) => stylist_lynx_cssc::convert(&css, c)?,
+        None => stylist_lynx_cssc::convert_global(&css)?,
+    };
     let out_dir = out_dir.as_ref();
     fs::create_dir_all(out_dir)
         .map_err(|error| format!("failed to create {}: {error}", out_dir.display()))?;

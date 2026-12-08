@@ -469,9 +469,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-dioxus-calculator"
+version = "0.1.0"
+dependencies = [
+ "lynx-css-build",
+ "lynx-dioxus",
+]
+
+[[package]]
 name = "lynx-dioxus-native-demo"
 version = "0.1.0"
 dependencies = [
+ "lynx-css-build",
  "lynx-dioxus",
 ]
 

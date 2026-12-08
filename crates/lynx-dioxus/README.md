@@ -19,16 +19,11 @@ Dioxus 0.7 backend built directly on [`lynx-renderer`](../lynx-renderer).
 
 ## Styling & CSS Stylesheets
 
-Style precedence (highest to lowest):
-1. Dioxus style attribute sugar (`namespace = "style"`, e.g. `background_color: "#2563EB"`, `padding_left: "12px"`)
-2. Inline `style: "..."` attribute string
-3. Stylesheet rules (`MountOptions::with_css(...)` or `MountOptions::with_compiled_css(...)`)
-4. Typographic UA defaults (`h1`–`h6`, `strong`, `em`, `small`)
+All CSS selector matching, cascade, shorthand parsing, and inheritance are handled natively by **Lynx C++** (zero CSS engine logic in Rust):
 
-When a dynamic class or inline style removes a property, `lynx-dioxus` automatically reconciles it back to the next lower layer or calls `ctx.reset_style`.
-
-- **Compiled CSS (`application/vnd.lynx.css-fragment+v1`)**: Passed directly to Lynx C++ via `add_style_sheet` (see [`LYNX_CSSC.md`](../../LYNX_CSSC.md)).
-- **Plain CSS (`text/css`)**: Passed natively when the host advertises `Capabilities::TEXT_CSS`, or evaluated automatically by `lynx-dioxus`'s built-in selector matcher (`tag`, `.class`, `#id`, compound selectors like `.card.positive`) with standard CSS specificity.
+- **Compiled CSS (`application/vnd.lynx.css-fragment+v1`)**: Compile `.css` files at build time with [`lynx-css-build`](../lynx-css-build) + `lynx-cssc` (see [`LYNX_CSSC.md`](../../LYNX_CSSC.md)) and install via `MountOptions::with_compiled_css(...)`.
+- **Inline styles**: Both Dioxus style attribute sugar (`background_color: "#2563EB"`, `padding_left: "12px"`) and `style: "..."` map directly to `ctx.set_style` / `ctx.reset_style`.
+- **Plain `text/css`**: Forwarded directly via `ctx.add_style_sheet("text/css", ...)` on hosts advertising `Capabilities::TEXT_CSS`.
 
 ## Usage Modes
 

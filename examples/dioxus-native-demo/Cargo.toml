@@ -8,3 +8,6 @@ publish = false
 
 [dependencies]
 lynx-dioxus = { workspace = true, features = ["desktop"] }
+
+[build-dependencies]
+lynx-css-build.workspace = true
