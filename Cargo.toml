@@ -2,6 +2,7 @@
 members = [
   "crates/lynx-native-renderer-sys",
   "crates/lynx-native-renderer",
+  "crates/lynx-desktop",
   "crates/lynx-dioxus",
   "crates/element-bridge-core",
   "crates/element-bridge-ffi",
@@ -36,10 +37,14 @@ publish = false
 [workspace.dependencies]
 lynx-native-renderer-sys = { path = "crates/lynx-native-renderer-sys" }
 lynx-native-renderer = { path = "crates/lynx-native-renderer" }
+lynx-desktop = { path = "crates/lynx-desktop" }
 lynx-dioxus = { path = "crates/lynx-dioxus" }
 dioxus-core = "=0.7.10"
 dioxus-core-macro = "=0.7.10"
+dioxus-hooks = "=0.7.10"
+dioxus-html = "=0.7.10"
 dioxus-signals = "=0.7.10"
+serde_json = "1.0.140"
 lynx-element-bridge-core = { path = "crates/element-bridge-core" }
 lynx-element-bridge-ffi = { path = "crates/element-bridge-ffi" }
 lynx-element-bridge-protocol = { path = "crates/element-bridge-protocol" }

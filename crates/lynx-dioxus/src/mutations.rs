@@ -89,6 +89,8 @@ pub(crate) struct BridgeState {
     raw_texts: HashSet<SignId>,
     /// Maps a bare `raw-text` `SignId` to its auto-created `<text>` wrapper `SignId`.
     text_wrappers: HashMap<SignId, SignId>,
+    /// Elements that registered `onmounted` and need a synthetic `mounted` event after commit.
+    pending_mounted: Vec<ElementId>,
 }
 
 impl BridgeState {
@@ -109,7 +111,12 @@ impl BridgeState {
             text_containers: HashSet::new(),
             raw_texts: HashSet::new(),
             text_wrappers: HashMap::new(),
+            pending_mounted: Vec::new(),
         }
+    }
+
+    pub(crate) fn take_pending_mounted(&mut self) -> Vec<ElementId> {
+        std::mem::take(&mut self.pending_mounted)
     }
 
     /// Returns the sign occupying the slot in its parent's Lynx tree (the auto-created `<text>`
@@ -314,16 +321,10 @@ impl<'a> MutationWriter<'a> {
         let sign = match node {
             TemplateNode::Element {
                 tag,
-                namespace,
+                namespace: _,
                 attrs,
                 children,
             } => {
-                if namespace.is_some() {
-                    return Err(Error::new(
-                        Status::InvalidArgument,
-                        "namespaced Lynx elements are not supported",
-                    ));
-                }
                 let sign = self.create_lynx_element(tag)?;
                 for attr in *attrs {
                     if let TemplateAttribute::Static {
@@ -332,13 +333,15 @@ impl<'a> MutationWriter<'a> {
                         namespace,
                     } = attr
                     {
-                        if namespace.is_some() {
-                            return Err(Error::new(
-                                Status::InvalidArgument,
-                                "namespaced attributes are not supported",
-                            ));
+                        match *namespace {
+                            Some("style") => {
+                                self.ctx.set_style(sign, name, *value)?;
+                            }
+                            None => {
+                                self.apply_static_attr(sign, name, value)?;
+                            }
+                            Some(_) => {}
                         }
-                        self.apply_static_attr(sign, name, value)?;
                     }
                 }
                 for (index, child) in children.iter().enumerate() {
@@ -360,6 +363,40 @@ impl<'a> MutationWriter<'a> {
         };
         paths.insert(path.clone(), sign);
         Ok(sign)
+    }
+
+    fn apply_style_attr_value(
+        &mut self,
+        sign: SignId,
+        prop: &str,
+        value: &AttributeValue,
+    ) -> Result<(), Error> {
+        match value {
+            AttributeValue::Text(s) => {
+                if s.trim().is_empty() {
+                    self.reset_style_or_ua_default(sign, prop)
+                } else {
+                    self.ctx.set_style(sign, prop, s.as_str())
+                }
+            }
+            AttributeValue::Float(f) => self.ctx.set_style(sign, prop, *f),
+            AttributeValue::Int(i) => self.ctx.set_style(sign, prop, *i),
+            AttributeValue::Bool(b) => self.ctx.set_style(sign, prop, *b),
+            AttributeValue::None => self.reset_style_or_ua_default(sign, prop),
+            AttributeValue::Listener(_) | AttributeValue::Any(_) => Err(Error::new(
+                Status::Unsupported,
+                format!("unsupported dynamic style value for `{prop}`"),
+            )),
+        }
+    }
+
+    fn reset_style_or_ua_default(&mut self, sign: SignId, prop: &str) -> Result<(), Error> {
+        let defaults = self.state.ua_styles.get(&sign).copied().unwrap_or(&[]);
+        if let Some(&(_, default_val)) = defaults.iter().find(|&&(p, _)| p == prop) {
+            self.ctx.set_style(sign, prop, default_val)
+        } else {
+            self.ctx.reset_style(sign, prop)
+        }
     }
 
     fn apply_static_attr(&mut self, sign: SignId, name: &str, value: &str) -> Result<(), Error> {
@@ -610,14 +647,12 @@ impl WriteMutations for MutationWriter<'_> {
         id: ElementId,
     ) {
         self.run(|this| {
-            if ns.is_some() {
-                return Err(Error::new(
-                    Status::InvalidArgument,
-                    "namespaced attributes are not supported",
-                ));
-            }
             let sign = this.node(id)?;
-            this.apply_attr_value(sign, name, value)
+            match ns {
+                Some("style") => this.apply_style_attr_value(sign, name, value),
+                None => this.apply_attr_value(sign, name, value),
+                Some(_) => Ok(()),
+            }
         });
     }
 
@@ -630,6 +665,10 @@ impl WriteMutations for MutationWriter<'_> {
 
     fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
         self.run(|this| {
+            if name == "mounted" || name == "onmounted" {
+                this.state.pending_mounted.push(id);
+                return Ok(());
+            }
             let sign = this.node(id)?;
             // Replace existing listener if Dioxus re-registers the same `(id, name)`.
             if let Some(old_tag) = this.state.listeners_by_key.remove(&(id, name)) {

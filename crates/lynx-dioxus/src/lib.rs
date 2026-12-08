@@ -1,31 +1,53 @@
 //! Dioxus 0.7 DSL adapter built directly on `lynx-native-renderer` (Model 2).
 //!
-//! No shadow DOM tree, no intermediate `CommandBatch` serialization, and no per-platform
-//! runtime fork: `dioxus_core::WriteMutations` drives `lynx_native_renderer::Context` directly
-//! on the host's TASM thread, while `Renderer<DioxusHandler>` stays `Send + Sync`.
+//! Powered by upstream `dioxus-core`, `dioxus-html`, `dioxus-hooks`, and `dioxus-signals`:
+//! - Full standard HTML elements, CSS style attribute sugar (`background_color`, `padding_left`,
+//!   etc.), `#[component]`, `Props`, and hooks (`use_signal`, `use_memo`, `use_effect`,
+//!   `use_future`, `use_resource`, ...).
+//! - Standard HTML events (`onclick`, `oninput`, `onscroll`, `onmounted`, ...) backed by
+//!   `dioxus_html::HtmlEventConverter`.
+//! - No shadow DOM tree, no intermediate `CommandBatch` serialization, and no per-platform
+//!   runtime fork: `dioxus_core::WriteMutations` drives `lynx_native_renderer::Context` directly
+//!   on the host's TASM thread, while `Renderer<DioxusHandler>` stays `Send + Sync`.
 
 #![forbid(unsafe_code)]
 
-mod elements;
+mod events;
 mod mutations;
 mod runtime;
 
-pub use elements::{LynxEventData, dioxus_elements};
+pub use dioxus_hooks;
+pub use dioxus_html;
+pub use dioxus_html as dioxus_elements;
+pub use events::LynxEventData;
+#[cfg(feature = "desktop")]
+pub use lynx_desktop::WindowConfig;
 pub use runtime::{
     DioxusHandler, LynxBridge, MountOptions, mount, mount_with_options, use_lynx_bridge,
 };
 
-/// Creates a reactive [`dioxus_signals::Signal`] scoped to the current component.
-pub fn use_signal<T: 'static>(init: impl FnOnce() -> T) -> dioxus_signals::Signal<T> {
-    dioxus_core::use_hook(|| dioxus_signals::Signal::new(init()))
+/// Launches a Dioxus root component in a native desktop window (macOS Clay) directly from
+/// `fn main()` without any external Swift/Objective-C shell.
+#[cfg(feature = "desktop")]
+pub fn launch(root_component: fn() -> dioxus_core::Element) -> ! {
+    launch_with_config(
+        root_component,
+        WindowConfig::default().with_title("Dioxus × Lynx"),
+        MountOptions::default(),
+    )
 }
 
-/// Creates a thread-safe [`dioxus_signals::SyncSignal`] (`Send + Sync`) scoped to the current
-/// component so background threads can mutate it directly before waking the TASM thread.
-pub fn use_signal_sync<T: Send + Sync + 'static>(
-    init: impl FnOnce() -> T,
-) -> dioxus_signals::SyncSignal<T> {
-    dioxus_core::use_hook(|| dioxus_signals::Signal::new_maybe_sync(init()))
+/// Launches a Dioxus root component in a native desktop window with custom [`WindowConfig`]
+/// and [`MountOptions`].
+#[cfg(feature = "desktop")]
+pub fn launch_with_config(
+    root_component: fn() -> dioxus_core::Element,
+    window: WindowConfig,
+    options: MountOptions,
+) -> ! {
+    lynx_desktop::run(window, move |api, host| {
+        mount_with_options(api, host, root_component, options)
+    })
 }
 
 #[doc(hidden)]
@@ -93,17 +115,25 @@ macro_rules! launch {
 }
 
 pub mod prelude {
-    pub use crate::elements::{LynxEventData, dioxus_elements};
+    pub use crate::events::LynxEventData;
     pub use crate::runtime::{
         DioxusHandler, LynxBridge, MountOptions, mount, mount_with_options, use_lynx_bridge,
     };
-    pub use crate::{use_signal, use_signal_sync};
+    #[cfg(feature = "desktop")]
+    pub use crate::{WindowConfig, launch, launch_with_config};
     pub use dioxus_core;
     pub use dioxus_core::{
-        Element, ElementId, Event, EventHandler, IntoDynNode, ScopeId, consume_context,
-        provide_context, schedule_update, spawn, use_hook,
+        Element, ElementId, Event, EventHandler, IntoDynNode, ScopeId, VNode, VirtualDom,
+        consume_context, provide_context, schedule_update, spawn, use_hook,
     };
-    pub use dioxus_core_macro::rsx;
+    pub use dioxus_core_macro::{Props, component, rsx};
+    pub use dioxus_hooks::*;
+    pub use dioxus_html as dioxus_elements;
+    pub use dioxus_html::{
+        FormData, FormEvent, GlobalAttributesExtension, KeyboardData, KeyboardEvent, MountedData,
+        MountedEvent, MouseData, MouseEvent, PointerData, PointerEvent, ScrollData, ScrollEvent,
+        SvgAttributesExtension, TouchData, TouchEvent, events::*, extensions::*,
+    };
     pub use dioxus_signals;
     pub use dioxus_signals::*;
 }

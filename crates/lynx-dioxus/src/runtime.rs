@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
+use dioxus_html::PlatformEventData;
 use lynx_native_renderer::{
     Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
 };
 
-use crate::elements::LynxEventData;
+use crate::events::{LynxEventData, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};
 
 /// Options passed to [`mount_with_options`].
@@ -111,6 +112,7 @@ impl DioxusHandler {
         root_component: fn() -> Element,
         options: MountOptions,
     ) -> Result<Self, Error> {
+        ensure_event_converter();
         for fragment in &options.compiled_style_sheets {
             ctx.add_style_sheet("application/vnd.lynx.css-fragment+v1", fragment)?;
         }
@@ -169,6 +171,26 @@ impl DioxusHandler {
         Ok(())
     }
 
+    fn dispatch_pending_mounted(&mut self, ctx: &mut Context) -> Result<(), Error> {
+        let mounted = self.bridge.take_pending_mounted();
+        if mounted.is_empty() {
+            return Ok(());
+        }
+        for element in mounted {
+            let platform_event = PlatformEventData::new(Box::new(LynxEventData {
+                name: "mounted".to_owned(),
+                ..Default::default()
+            }));
+            let dx_event = DioxusEvent::new(Rc::new(platform_event), false);
+            self.vdom
+                .runtime()
+                .handle_event("mounted", dx_event.into_any(), element);
+        }
+        let mut writer = MutationWriter::new(&mut self.bridge, ctx);
+        self.vdom.render_immediate(&mut writer);
+        writer.finish()
+    }
+
     fn drain_ready_work(&mut self, ctx: &mut Context) -> Result<bool, Error> {
         // First flush any synchronously dirtied scopes (e.g. from `on_event` or `SyncSignal`).
         {
@@ -176,6 +198,7 @@ impl DioxusHandler {
             self.vdom.render_immediate(&mut writer);
             writer.finish()?;
         }
+        self.dispatch_pending_mounted(ctx)?;
         let mut did_render = true;
 
         // Poll `vdom.wait_for_work()` with our coalescing `Waker` so futures spawned inside
@@ -195,6 +218,7 @@ impl DioxusHandler {
                     let mut writer = MutationWriter::new(&mut self.bridge, ctx);
                     self.vdom.render_immediate(&mut writer);
                     writer.finish()?;
+                    self.dispatch_pending_mounted(ctx)?;
                     did_render = true;
                 }
                 Poll::Pending => break,
@@ -219,7 +243,8 @@ impl Handler for DioxusHandler {
             payload: dom.payload.bytes.to_vec(),
             timestamp_ms: dom.timestamp_ms,
         };
-        let dx_event = DioxusEvent::new(Rc::new(payload), true);
+        let platform_event = PlatformEventData::new(Box::new(payload));
+        let dx_event = DioxusEvent::new(Rc::new(platform_event), true);
         self.vdom
             .runtime()
             .handle_event(binding.dioxus_name, dx_event.into_any(), binding.element);

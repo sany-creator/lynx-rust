@@ -13,8 +13,8 @@ fn renderer_dioxus_handler_is_send_sync() {
 }
 
 #[test]
-fn rsx_signal_counter_tap_and_inline_style_diff() {
-    #[allow(non_snake_case)]
+fn rsx_signal_counter_click_and_inline_style_diff() {
+    #[component]
     fn Counter() -> Element {
         let mut count = use_signal(|| 0i64);
         let badge_style = if count() > 0 {
@@ -24,26 +24,27 @@ fn rsx_signal_counter_tap_and_inline_style_diff() {
         };
 
         rsx! {
-            view {
+            div {
                 id: "root-box",
-                style: "display: flex; flex-direction: column;",
-                view {
+                display: "flex",
+                flex_direction: "column",
+                div {
                     id: "badge",
                     style: "{badge_style}",
-                    text {
+                    p {
                         id: "label",
                         "Count: {count}"
                     }
                 }
-                view {
+                button {
                     id: "btn-inc",
-                    ontap: move |_| count += 1,
-                    text { "+1" }
+                    onclick: move |_| count += 1,
+                    "+1"
                 }
-                view {
+                button {
                     id: "btn-dec",
-                    ontap: move |_| count -= 1,
-                    text { "-1" }
+                    onclick: move |_| count -= 1,
+                    "-1"
                 }
             }
         }
@@ -53,13 +54,17 @@ fn rsx_signal_counter_tap_and_inline_style_diff() {
     let api = MockHost::api();
     let renderer = mount(&api, host.id(), Counter).expect("mount Dioxus Counter");
 
-    // Verify initial render & inline styles
+    // Verify initial render & style attribute sugar (`display: "flex"`, `flex_direction: "column"`)
     let snap = host.snapshot().unwrap();
     let root_box = &snap.children[0];
     assert_eq!(root_box.tag.as_deref(), Some("view"));
     assert_eq!(
         root_box.styles.get("display"),
         Some(&OwnedValue::Str("flex".into()))
+    );
+    assert_eq!(
+        root_box.styles.get("flex-direction"),
+        Some(&OwnedValue::Str("column".into()))
     );
     assert_eq!(
         root_box.children[0].styles.get("background-color"),
@@ -124,34 +129,34 @@ fn rsx_signal_counter_tap_and_inline_style_diff() {
 
 #[test]
 fn conditional_rendering_and_dynamic_list_diff() {
-    #[allow(non_snake_case)]
+    #[component]
     fn ListApp() -> Element {
         let mut items = use_signal(|| vec!["alpha".to_owned(), "beta".to_owned()]);
         let mut show_banner = use_signal(|| false);
 
         rsx! {
-            view {
+            div {
                 id: "wrap",
                 if show_banner() {
-                    text { id: "banner", "Visible!" }
+                    p { id: "banner", "Visible!" }
                 }
-                view {
+                ul {
                     id: "list",
                     for item in items.read().iter() {
-                        text { "{item}" }
+                        li { p { "{item}" } }
                     }
                 }
-                view {
+                button {
                     id: "toggle",
-                    ontap: move |_| show_banner.toggle(),
+                    onclick: move |_| show_banner.toggle(),
                 }
-                view {
+                button {
                     id: "push",
-                    ontap: move |_| items.write().push("gamma".to_owned()),
+                    onclick: move |_| items.write().push("gamma".to_owned()),
                 }
-                view {
+                button {
                     id: "pop",
-                    ontap: move |_| { items.write().pop(); },
+                    onclick: move |_| { items.write().pop(); },
                 }
             }
         }
@@ -197,7 +202,9 @@ fn conditional_rendering_and_dynamic_list_diff() {
     );
     assert_eq!(wrap.children[1].children.len(), 3);
     assert_eq!(
-        wrap.children[1].children[2].children[0].raw_text.as_deref(),
+        wrap.children[1].children[2].children[0].children[0]
+            .raw_text
+            .as_deref(),
         Some("gamma")
     );
 
@@ -217,16 +224,16 @@ fn conditional_rendering_and_dynamic_list_diff() {
 
 #[test]
 fn background_thread_updates_sync_signal_and_deferred_mount_runs_on_tasm() {
-    #[allow(non_snake_case)]
+    #[component]
     fn AsyncApp() -> Element {
         let mut status = use_signal_sync(|| "idle".to_owned());
 
         rsx! {
-            view {
-                text { id: "status", "{status}" }
-                view {
+            div {
+                p { id: "status", "{status}" }
+                button {
                     id: "go",
-                    ontap: move |_| {
+                    onclick: move |_| {
                         status.set("working".to_owned());
                         let mut status = status;
                         thread::spawn(move || {
@@ -292,23 +299,45 @@ fn background_thread_updates_sync_signal_and_deferred_mount_runs_on_tasm() {
 }
 
 #[test]
-fn html_tags_onclick_and_bare_text_auto_wrapping() {
-    #[allow(non_snake_case)]
-    fn HtmlCounter() -> Element {
-        let mut count = use_signal(|| 0i64);
+fn html_tags_hooks_component_props_form_input_and_mounted() {
+    #[component]
+    fn Greeting(name: String, doubled: i64) -> Element {
+        rsx! {
+            p { id: "greeting", "Hello {name} ({doubled})" }
+        }
+    }
+
+    #[component]
+    fn RichApp() -> Element {
+        let mut count = use_signal(|| 2i64);
+        let mut name = use_signal(|| "Lynx".to_owned());
+        let mut mounted_flag = use_signal(|| false);
+        let mut effect_runs = use_signal(|| 0usize);
+
+        let doubled = use_memo(move || count() * 2);
+        use_effect(move || {
+            let _ = count();
+            effect_runs += 1;
+        });
+
         rsx! {
             div {
                 id: "page",
+                onmounted: move |_| mounted_flag.set(true),
                 h1 { "Title" }
-                div {
-                    id: "bare-text-div",
-                    "Count: {count}"
+                Greeting { name: name(), doubled: doubled() }
+                input {
+                    id: "name-input",
+                    value: "{name}",
+                    oninput: move |e| name.set(e.value()),
                 }
                 button {
                     id: "inc-btn",
+                    background_color: "#2563EB",
                     onclick: move |_| count += 1,
                     "+ 1"
                 }
+                p { id: "meta", "mounted={mounted_flag} effects={effect_runs}" }
                 img {
                     id: "logo",
                     src: "https://example.com/a.png",
@@ -319,7 +348,7 @@ fn html_tags_onclick_and_bare_text_auto_wrapping() {
 
     let host = MockHost::new();
     let api = MockHost::api();
-    let renderer = mount(&api, host.id(), HtmlCounter).expect("mount HtmlCounter");
+    let renderer = mount(&api, host.id(), RichApp).expect("mount RichApp");
 
     let snap = host.snapshot().unwrap();
     let page = &snap.children[0];
@@ -334,46 +363,65 @@ fn html_tags_onclick_and_bare_text_auto_wrapping() {
         page.children[0].styles.get("font-weight"),
         Some(&OwnedValue::Str("bold".into()))
     );
+    // Child component + use_memo
     assert_eq!(
-        page.children[0].children[0].raw_text.as_deref(),
-        Some("Title")
+        page.children[1].children[0].raw_text.as_deref(),
+        Some("Hello Lynx (4)")
     );
-    // div containing bare dynamic text -> auto-wrapped in <text>
-    let bare_div = &page.children[1];
-    assert_eq!(bare_div.tag.as_deref(), Some("view"));
-    assert_eq!(bare_div.children[0].tag.as_deref(), Some("text"));
-    assert_eq!(
-        bare_div.children[0].children[0].raw_text.as_deref(),
-        Some("Count: 0")
-    );
-    // button -> view, bare "+ 1" -> auto-wrapped in <text>
-    let btn = &page.children[2];
+    // input -> input
+    assert_eq!(page.children[2].tag.as_deref(), Some("input"));
+    // button -> view, style attr sugar `background_color`, bare "+ 1" auto-wrapped in <text>
+    let btn = &page.children[3];
     assert_eq!(btn.tag.as_deref(), Some("view"));
+    assert_eq!(
+        btn.styles.get("background-color"),
+        Some(&OwnedValue::Str("#2563EB".into()))
+    );
     assert_eq!(btn.children[0].tag.as_deref(), Some("text"));
     assert_eq!(btn.children[0].children[0].raw_text.as_deref(), Some("+ 1"));
+    // onmounted + use_effect fired on initial mount
+    assert_eq!(
+        page.children[4].children[0].raw_text.as_deref(),
+        Some("mounted=true effects=1")
+    );
     // img -> image
-    assert_eq!(page.children[3].tag.as_deref(), Some("image"));
+    assert_eq!(page.children[5].tag.as_deref(), Some("image"));
 
-    // Find button and dispatch Lynx "tap" -> triggers Dioxus `onclick`!
-    let btn_sign = Arc::new(Mutex::new(None));
-    let btn_sign_c = Arc::clone(&btn_sign);
+    // Query input & button signs
+    let signs = Arc::new(Mutex::new(None::<(SignId, SignId)>));
+    let signs_c = Arc::clone(&signs);
     renderer
         .post(move |ctx, _h| {
             let q = ctx.element_query().unwrap();
-            *btn_sign_c.lock().unwrap() = q.find_by_id(ctx, ctx.root(), "inc-btn")?;
+            let input = q.find_by_id(ctx, ctx.root(), "name-input")?.unwrap();
+            let btn = q.find_by_id(ctx, ctx.root(), "inc-btn")?.unwrap();
+            *signs_c.lock().unwrap() = Some((input, btn));
             Ok(())
         })
         .unwrap();
     host.drain_posted_tasks();
-    let btn_sign = btn_sign.lock().unwrap().unwrap();
+    let (input_sign, btn_sign) = signs.lock().unwrap().unwrap();
 
-    host.dispatch_dom_event(btn_sign, "tap", 1, "", &[]);
+    // Dispatch Lynx "input" event with JSON detail.value -> FormEvent::value()
+    host.dispatch_dom_event(
+        input_sign,
+        "input",
+        1,
+        "application/json",
+        br#"{"detail":{"value":"Dioxus"}}"#,
+    );
+    // Dispatch Lynx "tap" event -> onclick -> count=3, doubled=6, use_effect runs again
+    host.dispatch_dom_event(btn_sign, "tap", 2, "", &[]);
+
     let snap = host.snapshot().unwrap();
+    let page = &snap.children[0];
     assert_eq!(
-        snap.children[0].children[1].children[0].children[0]
-            .raw_text
-            .as_deref(),
-        Some("Count: 1")
+        page.children[1].children[0].raw_text.as_deref(),
+        Some("Hello Dioxus (6)")
+    );
+    assert_eq!(
+        page.children[4].children[0].raw_text.as_deref(),
+        Some("mounted=true effects=2")
     );
 
     renderer.destroy().unwrap();

@@ -1,0 +1,563 @@
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::{Path, PathBuf};
+
+use lynx_native_renderer::sys::LynxRendererGetApiFn;
+use lynx_native_renderer::{Error, Handler, HostId, Renderer, RendererApi};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
+    NSMenu, NSMenuItem, NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
+
+use crate::WindowConfig;
+
+const RTLD_NOW: c_int = 0x2;
+const RTLD_GLOBAL: c_int = 0x8;
+
+unsafe extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlerror() -> *const c_char;
+}
+
+#[repr(C)]
+struct LynxViewBuilderOpaque {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct LynxViewOpaque {
+    _private: [u8; 0],
+}
+
+type ViewBuilderCreateFn = unsafe extern "C" fn() -> *mut LynxViewBuilderOpaque;
+type ViewBuilderReleaseFn = unsafe extern "C" fn(*mut LynxViewBuilderOpaque);
+type ViewBuilderSetScreenSizeFn =
+    unsafe extern "C" fn(*mut LynxViewBuilderOpaque, *const f32, *const f32, *const f32);
+type ViewBuilderSetFrameFn = unsafe extern "C" fn(
+    *mut LynxViewBuilderOpaque,
+    *const f32,
+    *const f32,
+    *const f32,
+    *const f32,
+);
+type ViewBuilderSetParentFn = unsafe extern "C" fn(*mut LynxViewBuilderOpaque, *mut c_void);
+type ViewBuilderSetEnableJsRuntimeFn = unsafe extern "C" fn(*mut LynxViewBuilderOpaque, bool);
+type ViewBuilderSetIcuDataPathFn = unsafe extern "C" fn(*mut LynxViewBuilderOpaque, *const c_char);
+type ViewCreateFn =
+    unsafe extern "C" fn(*mut LynxViewBuilderOpaque, *mut c_void) -> *mut LynxViewOpaque;
+type ViewReleaseFn = unsafe extern "C" fn(*mut LynxViewOpaque);
+type ViewSetFrameFn =
+    unsafe extern "C" fn(*mut LynxViewOpaque, *const f32, *const f32, *const f32, *const f32);
+type ViewUpdateScreenMetricsV2Fn = unsafe extern "C" fn(*mut LynxViewOpaque, f32, f32, f32);
+type ViewRegisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque) -> u64;
+type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> bool;
+
+struct LynxDylib {
+    _handle: *mut c_void,
+    renderer_get_api: LynxRendererGetApiFn,
+    view_builder_create: ViewBuilderCreateFn,
+    view_builder_release: ViewBuilderReleaseFn,
+    view_builder_set_screen_size: ViewBuilderSetScreenSizeFn,
+    view_builder_set_frame: ViewBuilderSetFrameFn,
+    view_builder_set_parent: ViewBuilderSetParentFn,
+    view_builder_set_enable_js_runtime: ViewBuilderSetEnableJsRuntimeFn,
+    view_builder_set_icu_data_path: Option<ViewBuilderSetIcuDataPathFn>,
+    view_create: ViewCreateFn,
+    view_release: ViewReleaseFn,
+    view_set_frame: ViewSetFrameFn,
+    view_update_screen_metrics_v2: ViewUpdateScreenMetricsV2Fn,
+    view_register_native_renderer_host: ViewRegisterHostFn,
+    view_unregister_native_renderer_host: ViewUnregisterHostFn,
+}
+
+impl LynxDylib {
+    unsafe fn load_symbol<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
+        let cname = CString::new(name).map_err(|e| e.to_string())?;
+        let sym = unsafe { dlsym(handle, cname.as_ptr()) };
+        if sym.is_null() {
+            return Err(format!("missing symbol `{name}` in libLynx.dylib"));
+        }
+        Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
+    }
+
+    unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
+        let cname = CString::new(name).ok()?;
+        let sym = unsafe { dlsym(handle, cname.as_ptr()) };
+        if sym.is_null() {
+            return None;
+        }
+        Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
+    }
+
+    fn load(explicit_path: Option<&Path>) -> Result<Self, String> {
+        let candidates = dylib_candidates(explicit_path);
+        let mut last_err = String::from("no libLynx.dylib candidate found");
+
+        let mut loaded_handle = std::ptr::null_mut();
+        for path in &candidates {
+            let Some(path_str) = path.to_str() else {
+                continue;
+            };
+            let Ok(cpath) = CString::new(path_str) else {
+                continue;
+            };
+            let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_GLOBAL) };
+            if !handle.is_null() {
+                loaded_handle = handle;
+                break;
+            }
+            let err_ptr = unsafe { dlerror() };
+            if !err_ptr.is_null() {
+                last_err = unsafe { CStr::from_ptr(err_ptr) }
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+
+        if loaded_handle.is_null() {
+            return Err(format!(
+                "failed to load libLynx.dylib (tried {:?}): {last_err}",
+                candidates
+            ));
+        }
+
+        unsafe {
+            Ok(Self {
+                _handle: loaded_handle,
+                renderer_get_api: Self::load_symbol(loaded_handle, "lynx_renderer_get_api")?,
+                view_builder_create: Self::load_symbol(loaded_handle, "lynx_view_builder_create")?,
+                view_builder_release: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_release",
+                )?,
+                view_builder_set_screen_size: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_screen_size",
+                )?,
+                view_builder_set_frame: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_frame",
+                )?,
+                view_builder_set_parent: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_parent",
+                )?,
+                view_builder_set_enable_js_runtime: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_enable_js_runtime",
+                )?,
+                view_builder_set_icu_data_path: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_icu_data_path",
+                ),
+                view_create: Self::load_symbol(loaded_handle, "lynx_view_create")?,
+                view_release: Self::load_symbol(loaded_handle, "lynx_view_release")?,
+                view_set_frame: Self::load_symbol(loaded_handle, "lynx_view_set_frame")?,
+                view_update_screen_metrics_v2: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_update_screen_metrics_v2",
+                )?,
+                view_register_native_renderer_host: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_register_native_renderer_host",
+                )?,
+                view_unregister_native_renderer_host: Self::load_symbol(
+                    loaded_handle,
+                    "lynx_view_unregister_native_renderer_host",
+                )?,
+            })
+        }
+    }
+}
+
+fn find_upwards(start: &Path, relative: &str) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    while let Some(cur) = dir {
+        let candidate = cur.join(relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        dir = cur.parent();
+    }
+    None
+}
+
+fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(p) = explicit {
+        out.push(p.to_path_buf());
+    }
+    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH") {
+        if !env_path.is_empty() {
+            out.push(PathBuf::from(env_path));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let fw = exe_dir.join("../Frameworks/libLynx.dylib");
+            if fw.is_file() {
+                out.push(fw);
+            }
+            let local = exe_dir.join("libLynx.dylib");
+            if local.is_file() {
+                out.push(local);
+            }
+            if let Some(found) =
+                find_upwards(exe_dir, "third_party/lynx/out/clay_macos/libLynx.dylib")
+            {
+                out.push(found);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) = find_upwards(&cwd, "third_party/lynx/out/clay_macos/libLynx.dylib") {
+            if !out.contains(&found) {
+                out.push(found);
+            }
+        }
+    }
+    out.push(PathBuf::from("libLynx.dylib"));
+    out
+}
+
+fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Ok(env_path) = std::env::var("LYNX_ICU_DATA_PATH") {
+        let p = PathBuf::from(env_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let res = exe_dir.join("../Resources/icudtl.dat");
+            if res.is_file() {
+                return Some(res);
+            }
+            if let Some(found) = find_upwards(
+                exe_dir,
+                "third_party/lynx/third_party/icu/flutter/icudtl.dat",
+            ) {
+                return Some(found);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) =
+            find_upwards(&cwd, "third_party/lynx/third_party/icu/flutter/icudtl.dat")
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+type BoxedMountFn = Box<dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn FnOnce()>, Error>>;
+
+struct DelegateInner {
+    config: WindowConfig,
+    dylib: LynxDylib,
+    mount: Option<BoxedMountFn>,
+    window: Option<Retained<NSWindow>>,
+    lynx_view: *mut LynxViewOpaque,
+    host_token: u64,
+    destroy_renderer: Option<Box<dyn FnOnce()>>,
+    scale: f64,
+}
+
+struct DelegateIvars {
+    inner: RefCell<DelegateInner>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = DelegateIvars]
+    struct LynxDesktopAppDelegate;
+
+    unsafe impl NSObjectProtocol for LynxDesktopAppDelegate {}
+
+    unsafe impl NSApplicationDelegate for LynxDesktopAppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn application_did_finish_launching(&self, _notification: &NSNotification) {
+            self.setup_window();
+        }
+
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn application_should_terminate_after_last_window_closed(
+            &self,
+            _sender: &NSApplication,
+        ) -> bool {
+            true
+        }
+    }
+
+    unsafe impl NSWindowDelegate for LynxDesktopAppDelegate {
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            self.handle_resize();
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _notification: &NSNotification) {
+            self.handle_close();
+        }
+    }
+);
+
+impl LynxDesktopAppDelegate {
+    fn new(
+        mtm: MainThreadMarker,
+        config: WindowConfig,
+        dylib: LynxDylib,
+        mount: BoxedMountFn,
+    ) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
+            inner: RefCell::new(DelegateInner {
+                config,
+                dylib,
+                mount: Some(mount),
+                window: None,
+                lynx_view: std::ptr::null_mut(),
+                host_token: 0,
+                destroy_renderer: None,
+                scale: 2.0,
+            }),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn install_menu(mtm: MainThreadMarker, app: &NSApplication, title: &str) {
+        let main_menu = NSMenu::new(mtm);
+        let app_menu_item = NSMenuItem::new(mtm);
+        main_menu.addItem(&app_menu_item);
+
+        let app_menu = NSMenu::new(mtm);
+        let quit_title = NSString::from_str(&format!("Quit {title}"));
+        let key_equiv = NSString::from_str("q");
+        let quit_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &quit_title,
+                Some(sel!(terminate:)),
+                &key_equiv,
+            )
+        };
+        app_menu.addItem(&quit_item);
+        app_menu_item.setSubmenu(Some(&app_menu));
+        app.setMainMenu(Some(&main_menu));
+    }
+
+    fn setup_window(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let app = NSApplication::sharedApplication(mtm);
+
+        let (title, width, height, icu_override) = {
+            let inner = self.ivars().inner.borrow();
+            (
+                inner.config.title.clone(),
+                inner.config.width,
+                inner.config.height,
+                inner.config.icu_data_path.clone(),
+            )
+        };
+
+        Self::install_menu(mtm, &app, &title);
+
+        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width, height));
+        let style_mask = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable;
+
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc(),
+                frame,
+                style_mask,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        window.setTitle(&NSString::from_str(&title));
+        window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        window.center();
+
+        let content_view = NSView::initWithFrame(mtm.alloc(), frame);
+        window.setContentView(Some(&content_view));
+
+        let backing_scale = window.backingScaleFactor();
+        let scale = if backing_scale > 0.0 {
+            backing_scale
+        } else {
+            NSScreen::mainScreen(mtm)
+                .map(|s| s.backingScaleFactor())
+                .unwrap_or(2.0)
+        };
+
+        let mut inner = self.ivars().inner.borrow_mut();
+        inner.scale = scale;
+
+        let builder = unsafe { (inner.dylib.view_builder_create)() };
+        if builder.is_null() {
+            eprintln!("[lynx-desktop] lynx_view_builder_create failed");
+            app.terminate(None);
+            return;
+        }
+
+        if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path {
+            if let Some(icu_path) = resolve_icu_data_path(icu_override.as_deref()) {
+                if let Some(icu_str) = icu_path.to_str() {
+                    if let Ok(c_icu) = CString::new(icu_str) {
+                        unsafe { set_icu(builder, c_icu.as_ptr()) };
+                    }
+                }
+            }
+        }
+
+        let x: f32 = 0.0;
+        let y: f32 = 0.0;
+        let w = width as f32;
+        let h = height as f32;
+        let s = scale as f32;
+        unsafe {
+            (inner.dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
+            (inner.dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
+            (inner.dylib.view_builder_set_parent)(
+                builder,
+                Retained::as_ptr(&content_view) as *mut c_void,
+            );
+            (inner.dylib.view_builder_set_enable_js_runtime)(builder, false);
+        }
+
+        let view = unsafe { (inner.dylib.view_create)(builder, std::ptr::null_mut()) };
+        unsafe { (inner.dylib.view_builder_release)(builder) };
+        if view.is_null() {
+            eprintln!("[lynx-desktop] lynx_view_create failed");
+            app.terminate(None);
+            return;
+        }
+        inner.lynx_view = view;
+
+        let host_token = unsafe { (inner.dylib.view_register_native_renderer_host)(view) };
+        let Some(host_id) = HostId::new(host_token) else {
+            eprintln!("[lynx-desktop] lynx_view_register_native_renderer_host failed");
+            app.terminate(None);
+            return;
+        };
+        inner.host_token = host_token;
+
+        let api = match unsafe { RendererApi::from_get_api(inner.dylib.renderer_get_api) } {
+            Ok(api) => api,
+            Err(err) => {
+                eprintln!("[lynx-desktop] RendererApi::from_get_api failed: {err}");
+                app.terminate(None);
+                return;
+            }
+        };
+
+        let Some(mount_fn) = inner.mount.take() else {
+            return;
+        };
+        match mount_fn(&api, host_id) {
+            Ok(destroy) => {
+                inner.destroy_renderer = Some(destroy);
+            }
+            Err(err) => {
+                eprintln!("[lynx-desktop] mount failed: {err}");
+                app.terminate(None);
+                return;
+            }
+        }
+
+        window.makeKeyAndOrderFront(None);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        inner.window = Some(window);
+    }
+
+    fn handle_resize(&self) {
+        let mut inner = self.ivars().inner.borrow_mut();
+        if inner.lynx_view.is_null() {
+            return;
+        }
+        let Some(window) = inner.window.as_ref() else {
+            return;
+        };
+        let Some(content_view) = window.contentView() else {
+            return;
+        };
+        let size = content_view.bounds().size;
+        let backing = window.backingScaleFactor();
+        if backing > 0.0 {
+            inner.scale = backing;
+        }
+        let x: f32 = 0.0;
+        let y: f32 = 0.0;
+        let w = size.width as f32;
+        let h = size.height as f32;
+        let s = inner.scale as f32;
+        unsafe {
+            (inner.dylib.view_update_screen_metrics_v2)(inner.lynx_view, w, h, s);
+            (inner.dylib.view_set_frame)(inner.lynx_view, &x, &y, &w, &h);
+        }
+    }
+
+    fn handle_close(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let mut inner = self.ivars().inner.borrow_mut();
+        if let Some(destroy) = inner.destroy_renderer.take() {
+            destroy();
+        }
+        if !inner.lynx_view.is_null() && inner.host_token != 0 {
+            let token = inner.host_token;
+            inner.host_token = 0;
+            unsafe {
+                let _ = (inner.dylib.view_unregister_native_renderer_host)(inner.lynx_view, token);
+            }
+        }
+        if !inner.lynx_view.is_null() {
+            let view = inner.lynx_view;
+            inner.lynx_view = std::ptr::null_mut();
+            unsafe { (inner.dylib.view_release)(view) };
+        }
+        inner.window = None;
+        let app = NSApplication::sharedApplication(mtm);
+        app.terminate(None);
+    }
+}
+
+pub(crate) fn run<H, F>(config: WindowConfig, mount: F) -> !
+where
+    H: Handler + 'static,
+    F: FnOnce(&RendererApi, HostId) -> Result<Renderer<H>, Error> + 'static,
+{
+    let mtm = MainThreadMarker::new().expect("lynx_desktop::run must be called on the main thread");
+    let dylib = LynxDylib::load(config.lynx_dylib_path.as_deref())
+        .unwrap_or_else(|err| panic!("[lynx-desktop] {err}"));
+
+    let boxed_mount: BoxedMountFn = Box::new(move |api, host| {
+        let renderer = mount(api, host)?;
+        Ok(Box::new(move || {
+            let _ = renderer.destroy();
+        }))
+    });
+
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+    let delegate = LynxDesktopAppDelegate::new(mtm, config, dylib, boxed_mount);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.run();
+    std::process::exit(0);
+}
