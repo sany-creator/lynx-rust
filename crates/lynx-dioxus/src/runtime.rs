@@ -10,11 +10,12 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
 use lynx_native_renderer::{
-    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
+    Capabilities, Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
 };
 
-use crate::events::{LynxEventData, ensure_event_converter};
+use crate::events::{LynxEventData, LynxMountedPayload, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};
+use crate::stylesheet::StyleSheetEngine;
 
 /// Options passed to [`mount_with_options`].
 #[derive(Clone, Debug, Default)]
@@ -22,8 +23,24 @@ pub struct MountOptions {
     /// Compiled Lynx CSS fragments (`application/vnd.lynx.css-fragment+v1`) to install on the
     /// renderer before the initial `VirtualDom::rebuild`.
     pub compiled_style_sheets: Vec<Vec<u8>>,
-    /// Plain CSS stylesheets (`text/css`, supported on hosts with `Capabilities::TEXT_CSS`).
+    /// Plain CSS stylesheets (`text/css`). Installed natively on hosts advertising
+    /// `Capabilities::TEXT_CSS`, and otherwise evaluated via `lynx-dioxus`'s built-in
+    /// lightweight CSS selector matcher.
     pub text_style_sheets: Vec<String>,
+}
+
+impl MountOptions {
+    /// Adds a plain `text/css` stylesheet (e.g. `include_str!("app.css")`).
+    pub fn with_css(mut self, css: impl Into<String>) -> Self {
+        self.text_style_sheets.push(css.into());
+        self
+    }
+
+    /// Adds a precompiled Lynx CSS fragment (`application/vnd.lynx.css-fragment+v1`).
+    pub fn with_compiled_css(mut self, fragment: impl Into<Vec<u8>>) -> Self {
+        self.compiled_style_sheets.push(fragment.into());
+        self
+    }
 }
 
 /// Coalescing `std::task::Wake` that schedules a single `poll_and_render` pass onto the TASM
@@ -116,8 +133,14 @@ impl DioxusHandler {
         for fragment in &options.compiled_style_sheets {
             ctx.add_style_sheet("application/vnd.lynx.css-fragment+v1", fragment)?;
         }
+        let mut fallback_css = StyleSheetEngine::default();
+        let host_supports_text_css = ctx.capabilities().contains(Capabilities::TEXT_CSS);
         for css in &options.text_style_sheets {
-            ctx.add_style_sheet("text/css", css.as_bytes())?;
+            if host_supports_text_css {
+                ctx.add_style_sheet("text/css", css.as_bytes())?;
+            } else {
+                fallback_css.add_css(css);
+            }
         }
 
         let mut vdom = VirtualDom::new(root_component);
@@ -128,7 +151,7 @@ impl DioxusHandler {
             dioxus_core::provide_context(lynx_bridge);
         });
 
-        let mut bridge = BridgeState::new(ctx.root());
+        let mut bridge = BridgeState::new(ctx.root(), fallback_css);
         {
             let mut writer = MutationWriter::new(&mut bridge, ctx);
             vdom.rebuild(&mut writer);
@@ -177,9 +200,9 @@ impl DioxusHandler {
             return Ok(());
         }
         for element in mounted {
-            let platform_event = PlatformEventData::new(Box::new(LynxEventData {
-                name: "mounted".to_owned(),
-                ..Default::default()
+            let platform_event = PlatformEventData::new(Box::new(LynxMountedPayload {
+                element,
+                dispatcher: self.waker.dispatcher.clone(),
             }));
             let dx_event = DioxusEvent::new(Rc::new(platform_event), false);
             self.vdom
@@ -230,7 +253,7 @@ impl DioxusHandler {
 
 impl Handler for DioxusHandler {
     fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
-        let Event::Dom(dom) = event else {
+        let Event::Dom(mut dom) = event else {
             return Ok(());
         };
         let Some(binding) = self.bridge.resolve_tag(dom.tag) else {
@@ -245,9 +268,13 @@ impl Handler for DioxusHandler {
         };
         let platform_event = PlatformEventData::new(Box::new(payload));
         let dx_event = DioxusEvent::new(Rc::new(platform_event), true);
+        let propagation_probe = dx_event.map(|_| ());
         self.vdom
             .runtime()
             .handle_event(binding.dioxus_name, dx_event.into_any(), binding.element);
+        if !propagation_probe.propagates() {
+            dom.stop_propagation();
+        }
 
         self.drain_ready_work(ctx)?;
         ctx.flush()?;

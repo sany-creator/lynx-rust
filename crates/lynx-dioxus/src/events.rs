@@ -1,11 +1,15 @@
 //! `dioxus-html` event conversion from Lynx DOM events (`Event::Dom`).
 
 use std::any::Any;
-use std::sync::Once;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, Once};
+use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus_core::ElementId;
 use dioxus_html::geometry::{
     ClientPoint, Coordinates, ElementPoint, PagePoint, PixelsRect, PixelsSize, ScreenPoint,
-    WheelDelta,
+    WheelDelta, euclid::Point2D,
 };
 use dioxus_html::input_data::{MouseButton, MouseButtonSet};
 use dioxus_html::{
@@ -14,13 +18,108 @@ use dioxus_html::{
     HasDragData, HasFileData, HasFocusData, HasImageData, HasKeyboardData, HasMouseData,
     HasPointerData, HasResizeData, HasTouchData, HasTransitionData, HasVisibleData, HasWheelData,
     HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation, Key,
-    KeyboardData, Location, MediaData, Modifiers, ModifiersInteraction, MountedData, MouseData,
-    PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData, SelectionData,
-    SerializedCancelData, SerializedClipboardData, SerializedFocusData, SerializedFormData,
-    SerializedMediaData, SerializedMouseData, SerializedScrollData, SerializedSelectionData,
-    SerializedToggleData, ToggleData, TouchData, TouchPoint, TransitionData, VisibleData,
-    WheelData,
+    KeyboardData, Location, MediaData, Modifiers, ModifiersInteraction, MountedData, MountedError,
+    MountedResult, MouseData, PlatformEventData, PointerData, PointerInteraction,
+    RenderedElementBacking, ResizeData, ScrollData, SelectionData, SerializedCancelData,
+    SerializedClipboardData, SerializedFocusData, SerializedFormData, SerializedMediaData,
+    SerializedMouseData, SerializedScrollData, SerializedSelectionData, SerializedToggleData,
+    ToggleData, TouchData, TouchPoint, TransitionData, VisibleData, WheelData,
 };
+use lynx_native_renderer::Dispatcher;
+
+use crate::runtime::DioxusHandler;
+
+/// Internal payload carried inside [`PlatformEventData`] for synthetic `onmounted` events.
+pub(crate) struct LynxMountedPayload {
+    pub(crate) element: ElementId,
+    pub(crate) dispatcher: Dispatcher<DioxusHandler>,
+}
+
+struct LynxMountedElement {
+    element: ElementId,
+    dispatcher: Dispatcher<DioxusHandler>,
+}
+
+enum RectQueryError {
+    NotSupported,
+    Failed(String),
+}
+
+#[derive(Default)]
+struct RectQuerySlot {
+    result: Option<Result<PixelsRect, RectQueryError>>,
+    waker: Option<Waker>,
+}
+
+struct RectQueryFuture {
+    slot: Arc<Mutex<RectQuerySlot>>,
+}
+
+impl Future for RectQueryFuture {
+    type Output = MountedResult<PixelsRect>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(result) = guard.result.take() {
+            return Poll::Ready(result.map_err(|err| match err {
+                RectQueryError::NotSupported => MountedError::NotSupported,
+                RectQueryError::Failed(msg) => {
+                    MountedError::OperationFailed(Box::new(std::io::Error::other(msg)))
+                }
+            }));
+        }
+        guard.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl RenderedElementBacking for LynxMountedElement {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn get_client_rect(&self) -> Pin<Box<dyn Future<Output = MountedResult<PixelsRect>>>> {
+        let slot = Arc::new(Mutex::new(RectQuerySlot::default()));
+        let slot_cb = Arc::clone(&slot);
+        let element = self.element;
+
+        let post_res = self.dispatcher.post(move |ctx, handler| {
+            let outcome = match handler.sign_for(element) {
+                None => Err(RectQueryError::Failed(format!(
+                    "element {:?} is no longer mounted",
+                    element
+                ))),
+                Some(sign) => match ctx.element_query() {
+                    None => Err(RectQueryError::NotSupported),
+                    Some(query) => match query.position_info(ctx, sign) {
+                        Ok(info) => Ok(PixelsRect::new(
+                            Point2D::new(info.left as f64, info.top as f64),
+                            PixelsSize::new(info.width as f64, info.height as f64),
+                        )),
+                        Err(err) => Err(RectQueryError::Failed(err.to_string())),
+                    },
+                },
+            };
+
+            let waker = {
+                let mut guard = slot_cb.lock().unwrap_or_else(|e| e.into_inner());
+                guard.result = Some(outcome);
+                guard.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+            Ok(())
+        });
+
+        if let Err(err) = post_res {
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.result = Some(Err(RectQueryError::Failed(err.to_string())));
+        }
+
+        Box::pin(RectQueryFuture { slot })
+    }
+}
 
 /// Raw event payload forwarded from Lynx `Event::Dom` inside [`PlatformEventData`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -147,7 +246,13 @@ impl HtmlEventConverter for LynxEventConverter {
         MediaData::new(SerializedMediaData {})
     }
 
-    fn convert_mounted_data(&self, _event: &PlatformEventData) -> MountedData {
+    fn convert_mounted_data(&self, event: &PlatformEventData) -> MountedData {
+        if let Some(payload) = event.downcast::<LynxMountedPayload>() {
+            return MountedData::new(LynxMountedElement {
+                element: payload.element,
+                dispatcher: payload.dispatcher.clone(),
+            });
+        }
         MountedData::new(())
     }
 

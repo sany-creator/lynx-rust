@@ -2,6 +2,14 @@
 
 mod app;
 
+use lynx_dioxus::prelude::*;
+
 fn main() {
-    lynx_dioxus::launch(app::App);
+    launch_with_config(
+        app::App,
+        WindowConfig::default()
+            .with_title("Dioxus 0.7 × Lynx")
+            .with_size(480.0, 800.0),
+        MountOptions::default().with_css(include_str!("app.css")),
+    );
 }

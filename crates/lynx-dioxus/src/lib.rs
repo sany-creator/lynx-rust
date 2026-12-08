@@ -15,6 +15,7 @@
 mod events;
 mod mutations;
 mod runtime;
+mod stylesheet;
 
 pub use dioxus_hooks;
 pub use dioxus_html;

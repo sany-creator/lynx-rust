@@ -481,13 +481,17 @@ impl LynxDesktopAppDelegate {
         }
 
         window.makeKeyAndOrderFront(None);
+        inner.window = Some(window);
+        drop(inner);
+
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
-        inner.window = Some(window);
     }
 
     fn handle_resize(&self) {
-        let mut inner = self.ivars().inner.borrow_mut();
+        let Ok(mut inner) = self.ivars().inner.try_borrow_mut() else {
+            return;
+        };
         if inner.lynx_view.is_null() {
             return;
         }
@@ -507,31 +511,45 @@ impl LynxDesktopAppDelegate {
         let w = size.width as f32;
         let h = size.height as f32;
         let s = inner.scale as f32;
+        let view = inner.lynx_view;
+        let update_metrics = inner.dylib.view_update_screen_metrics_v2;
+        let set_frame = inner.dylib.view_set_frame;
+        drop(inner);
+
         unsafe {
-            (inner.dylib.view_update_screen_metrics_v2)(inner.lynx_view, w, h, s);
-            (inner.dylib.view_set_frame)(inner.lynx_view, &x, &y, &w, &h);
+            update_metrics(view, w, h, s);
+            set_frame(view, &x, &y, &w, &h);
         }
     }
 
     fn handle_close(&self) {
         let mtm = MainThreadMarker::from(self);
-        let mut inner = self.ivars().inner.borrow_mut();
-        if let Some(destroy) = inner.destroy_renderer.take() {
+        let Ok(mut inner) = self.ivars().inner.try_borrow_mut() else {
+            return;
+        };
+        let destroy = inner.destroy_renderer.take();
+        let view = inner.lynx_view;
+        inner.lynx_view = std::ptr::null_mut();
+        let token = inner.host_token;
+        inner.host_token = 0;
+        let unregister = inner.dylib.view_unregister_native_renderer_host;
+        let release = inner.dylib.view_release;
+        let window = inner.window.take();
+        drop(inner);
+
+        if let Some(destroy) = destroy {
             destroy();
         }
-        if !inner.lynx_view.is_null() && inner.host_token != 0 {
-            let token = inner.host_token;
-            inner.host_token = 0;
+        if !view.is_null() && token != 0 {
             unsafe {
-                let _ = (inner.dylib.view_unregister_native_renderer_host)(inner.lynx_view, token);
+                let _ = unregister(view, token);
             }
         }
-        if !inner.lynx_view.is_null() {
-            let view = inner.lynx_view;
-            inner.lynx_view = std::ptr::null_mut();
-            unsafe { (inner.dylib.view_release)(view) };
+        if !view.is_null() {
+            unsafe { release(view) };
         }
-        inner.window = None;
+        drop(window);
+
         let app = NSApplication::sharedApplication(mtm);
         app.terminate(None);
     }

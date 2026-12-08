@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::thread;
 use std::time::Duration;
 
@@ -6,28 +7,28 @@ use lynx_dioxus::prelude::*;
 #[component]
 fn ActionButton(
     id: &'static str,
-    bg: &'static str,
-    fg: &'static str,
+    variant: &'static str,
+    light_text: bool,
     label: String,
     onclick: EventHandler<MouseEvent>,
 ) -> Element {
+    let btn_class = if variant.is_empty() {
+        "btn".to_owned()
+    } else {
+        format!("btn {variant}")
+    };
+    let label_class = if light_text {
+        "btn-label light"
+    } else {
+        "btn-label"
+    };
+
     rsx! {
         button {
             id: "{id}",
-            background_color: "{bg}",
-            border_radius: "12px",
-            padding_left: "16px",
-            padding_right: "16px",
-            padding_top: "10px",
-            padding_bottom: "10px",
-            margin_right: "10px",
+            class: "{btn_class}",
             onclick: move |e| onclick.call(e),
-            span {
-                font_size: "14px",
-                font_weight: "bold",
-                color: "{fg}",
-                "{label}"
-            }
+            span { class: "{label_class}", "{label}" }
         }
     }
 }
@@ -36,170 +37,183 @@ fn ActionButton(
 pub fn App() -> Element {
     let mut count = use_signal(|| 0i64);
     let mut show_banner = use_signal(|| true);
-    let mut mounted = use_signal(|| false);
+    let mut note = use_signal(String::new);
+    let mut card_el = use_signal(|| None::<Rc<MountedData>>);
+    let mut rect_info = use_signal(|| "Measuring card...".to_owned());
+    let mut bubble_status = use_signal(|| "Tap outer box vs Stop button".to_owned());
     let mut items = use_signal(|| {
         vec![
-            "Standard dioxus-html + dioxus-hooks (#[component], use_memo, use_effect)".to_owned(),
-            "Pure-Rust macOS Clay window via fn main() { lynx_dioxus::launch(App); }".to_owned(),
+            "External CSS stylesheet (.card, .btn.primary)".to_owned(),
+            "onmounted + get_client_rect() via ElementQuery".to_owned(),
+            "e.stop_propagation() synced to Lynx bubble".to_owned(),
+            "overflow-y: scroll -> native <scroll-view>".to_owned(),
+            "Item #5 — try scrolling this list".to_owned(),
+            "Item #6 — add/remove items dynamically".to_owned(),
         ]
     });
     let mut async_status = use_signal_sync(|| "Ready — click buttons below".to_owned());
 
     let doubled = use_memo(move || count() * 2);
 
-    let count_bg = match count().cmp(&0) {
-        std::cmp::Ordering::Greater => "#EFF6FF",
-        std::cmp::Ordering::Less => "#FEF2F2",
-        std::cmp::Ordering::Equal => "#FFFFFF",
+    let card_class = match count().cmp(&0) {
+        std::cmp::Ordering::Greater => "card positive",
+        std::cmp::Ordering::Less => "card negative",
+        std::cmp::Ordering::Equal => "card",
     };
 
     rsx! {
         div {
             id: "app-root",
-            display: "flex",
-            flex_direction: "column",
-            width: "100%",
-            height: "100%",
-            background_color: "#F5F2EA",
-            padding_left: "24px",
-            padding_right: "24px",
-            padding_top: "28px",
-            padding_bottom: "24px",
-            onmounted: move |_| mounted.set(true),
+            class: "page",
 
-            h1 {
-                font_size: "26px",
-                color: "#18222F",
-                "Dioxus 0.7 × Lynx"
-            }
+            h1 { class: "title", "Dioxus 0.7 × Lynx" }
             p {
-                font_size: "13px",
-                color: "#5B6472",
-                margin_top: "4px",
-                margin_bottom: "16px",
-                "Pure Rust fn main() · dioxus-html · mounted={mounted}"
+                class: "subtitle",
+                "CSS classes · MountedData rect · input · scroll-view · stop_propagation"
             }
 
             if show_banner() {
                 div {
                     id: "banner",
-                    background_color: "#DCFCE7",
-                    border_radius: "10px",
-                    padding_left: "14px",
-                    padding_right: "14px",
-                    padding_top: "10px",
-                    padding_bottom: "10px",
-                    margin_bottom: "14px",
+                    class: "banner",
                     p {
-                        font_size: "13px",
-                        font_weight: "bold",
-                        color: "#166534",
-                        "Conditional banner is visible (click Toggle below)"
+                        class: "banner-text",
+                        "Styled by external app.css · Card rect: {rect_info}"
                     }
                 }
             }
 
             div {
                 id: "counter-card",
-                display: "flex",
-                flex_direction: "column",
-                background_color: "{count_bg}",
-                border_radius: "16px",
-                padding_left: "20px",
-                padding_right: "20px",
-                padding_top: "18px",
-                padding_bottom: "18px",
-                margin_bottom: "16px",
+                class: "{card_class}",
+                onmounted: move |e| async move {
+                    let data = e.data();
+                    card_el.set(Some(data.clone()));
+                    if let Ok(rect) = data.get_client_rect().await {
+                        rect_info.set(format!(
+                            "{:.0}×{:.0} @ ({:.0}, {:.0})",
+                            rect.width(),
+                            rect.height(),
+                            rect.origin.x,
+                            rect.origin.y
+                        ));
+                    }
+                },
                 p {
-                    font_size: "34px",
-                    font_weight: "bold",
-                    color: "#0F172A",
+                    class: "counter-value",
                     "Count: {count}  (2× = {doubled})"
                 }
-                p {
-                    font_size: "13px",
-                    color: "#475569",
-                    margin_top: "8px",
-                    "{async_status}"
-                }
+                p { class: "muted", "{async_status}" }
             }
 
             div {
-                display: "flex",
-                flex_direction: "row",
-                margin_bottom: "12px",
+                class: "row",
                 ActionButton {
                     id: "btn-dec",
-                    bg: "#E2E8F0",
-                    fg: "#0F172A",
+                    variant: "",
+                    light_text: false,
                     label: "- 1".to_owned(),
                     onclick: move |_| {
                         count -= 1;
-                        async_status.set("Clicked -1 (onclick -> tap)".to_owned());
+                        async_status.set("Clicked -1".to_owned());
                     }
                 }
                 ActionButton {
                     id: "btn-inc",
-                    bg: "#2563EB",
-                    fg: "#FFFFFF",
+                    variant: "primary",
+                    light_text: true,
                     label: "+ 1".to_owned(),
                     onclick: move |_| {
                         count += 1;
-                        async_status.set("Clicked +1 (onclick -> tap)".to_owned());
+                        async_status.set("Clicked +1".to_owned());
                     }
                 }
                 ActionButton {
                     id: "btn-reset",
-                    bg: "#F1F5F9",
-                    fg: "#334155",
+                    variant: "",
+                    light_text: false,
                     label: "Reset".to_owned(),
                     onclick: move |_| {
                         count.set(0);
-                        async_status.set("Reset counter to 0".to_owned());
+                        async_status.set("Reset to 0".to_owned());
+                    }
+                }
+                ActionButton {
+                    id: "btn-measure",
+                    variant: "teal",
+                    light_text: true,
+                    label: "Measure".to_owned(),
+                    onclick: move |_| async move {
+                        if let Some(el) = card_el.cloned() {
+                            if let Ok(rect) = el.get_client_rect().await {
+                                rect_info.set(format!(
+                                    "{:.0}×{:.0} @ ({:.0}, {:.0})",
+                                    rect.width(),
+                                    rect.height(),
+                                    rect.origin.x,
+                                    rect.origin.y
+                                ));
+                            }
+                        }
                     }
                 }
             }
 
-            button {
-                id: "btn-async",
-                background_color: "#0D9488",
-                border_radius: "12px",
-                padding_left: "16px",
-                padding_right: "16px",
-                padding_top: "12px",
-                padding_bottom: "12px",
-                margin_bottom: "12px",
-                onclick: move |_| {
-                    async_status.set("Background thread working (300ms)...".to_owned());
-                    let mut async_status = async_status;
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(300));
-                        async_status.set("Auto-updated from bg thread via SyncSignal!".to_owned());
-                    });
-                },
-                span {
-                    font_size: "14px",
-                    font_weight: "bold",
-                    color: "#FFFFFF",
-                    "Async Update (bg thread -> SyncSignal)"
+            input {
+                id: "note-input",
+                class: "input-box",
+                placeholder: "Type here (oninput -> FormEvent::value)...",
+                value: "{note}",
+                oninput: move |e| note.set(e.value()),
+            }
+            if !note().is_empty() {
+                p { class: "muted", margin_bottom: "8px", "Input value: {note}" }
+            }
+
+            div {
+                id: "bubble-outer",
+                class: "bubble-box",
+                onclick: move |_| bubble_status.set("Outer box tapped (bubbled)".to_owned()),
+                span { class: "btn-label", "{bubble_status}" }
+                button {
+                    id: "btn-stop",
+                    class: "btn primary",
+                    margin_right: "0px",
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        bubble_status.set("Inner tapped (stop_propagation!)".to_owned());
+                    },
+                    span { class: "btn-label light", "Stop" }
                 }
             }
 
             div {
-                display: "flex",
-                flex_direction: "row",
-                margin_bottom: "12px",
+                class: "row",
+                ActionButton {
+                    id: "btn-async",
+                    variant: "teal",
+                    light_text: true,
+                    label: "Async Bg".to_owned(),
+                    onclick: move |_| {
+                        async_status.set("Background thread working (300ms)...".to_owned());
+                        let mut async_status = async_status;
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(300));
+                            async_status.set("Updated from bg thread via SyncSignal!".to_owned());
+                        });
+                    }
+                }
                 ActionButton {
                     id: "btn-toggle",
-                    bg: "#16A34A",
-                    fg: "#FFFFFF",
-                    label: "Toggle Banner".to_owned(),
+                    variant: "green",
+                    light_text: true,
+                    label: "Banner".to_owned(),
                     onclick: move |_| show_banner.toggle(),
                 }
                 ActionButton {
                     id: "btn-add-item",
-                    bg: "#D97706",
-                    fg: "#FFFFFF",
+                    variant: "amber",
+                    light_text: true,
                     label: "+ Item".to_owned(),
                     onclick: move |_| {
                         let next_idx = items.read().len() + 1;
@@ -208,8 +222,8 @@ pub fn App() -> Element {
                 }
                 ActionButton {
                     id: "btn-pop-item",
-                    bg: "#DC2626",
-                    fg: "#FFFFFF",
+                    variant: "red",
+                    light_text: true,
                     label: "- Item".to_owned(),
                     onclick: move |_| {
                         items.write().pop();
@@ -217,24 +231,14 @@ pub fn App() -> Element {
                 }
             }
 
-            ul {
+            div {
                 id: "item-list",
-                display: "flex",
-                flex_direction: "column",
-                background_color: "#FFFFFF",
-                border_radius: "12px",
-                padding_left: "14px",
-                padding_right: "14px",
-                padding_top: "10px",
-                padding_bottom: "10px",
+                class: "scroll-list",
+                overflow_y: "scroll",
                 for item in items.read().iter() {
-                    li {
-                        margin_bottom: "4px",
-                        span {
-                            font_size: "13px",
-                            color: "#334155",
-                            "• {item}"
-                        }
+                    div {
+                        class: "list-item",
+                        span { class: "list-item-text", "• {item}" }
                     }
                 }
             }

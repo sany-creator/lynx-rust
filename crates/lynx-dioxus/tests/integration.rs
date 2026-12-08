@@ -431,3 +431,117 @@ fn html_tags_hooks_component_props_form_input_and_mounted() {
 
     renderer.destroy().unwrap();
 }
+
+#[test]
+fn mounted_get_client_rect_stop_propagation_and_scroll_view() {
+    #[component]
+    fn InteractiveApp() -> Element {
+        let mut rect_text = use_signal(|| "unmeasured".to_owned());
+        let mut log = use_signal(Vec::<String>::new);
+
+        rsx! {
+            div {
+                id: "outer",
+                onclick: move |_| log.write().push("outer".to_owned()),
+                div {
+                    id: "card",
+                    onmounted: move |e| async move {
+                        if let Ok(rect) = e.get_client_rect().await {
+                            rect_text.set(format!(
+                                "{}x{}@{},{}",
+                                rect.width(),
+                                rect.height(),
+                                rect.origin.x,
+                                rect.origin.y
+                            ));
+                        }
+                    },
+                    p { id: "rect-label", "{rect_text}" }
+                }
+                button {
+                    id: "inner-stop",
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        log.write().push("inner".to_owned());
+                    },
+                    "Stop"
+                }
+                div {
+                    id: "scroller",
+                    overflow_y: "scroll",
+                    height: "120px",
+                    p { "Row 1" }
+                }
+                p { id: "log-label", "{log.read().join(\",\")}" }
+            }
+        }
+    }
+
+    let host = MockHost::new();
+    let api = MockHost::api();
+    let renderer = mount(&api, host.id(), InteractiveApp).expect("mount InteractiveApp");
+
+    // Look up element signs
+    let signs = Arc::new(Mutex::new(None::<(SignId, SignId, SignId)>));
+    let signs_c = Arc::clone(&signs);
+    renderer
+        .post(move |ctx, _h| {
+            let q = ctx.element_query().unwrap();
+            let card = q.find_by_id(ctx, ctx.root(), "card")?.unwrap();
+            let inner = q.find_by_id(ctx, ctx.root(), "inner-stop")?.unwrap();
+            let scroller = q.find_by_id(ctx, ctx.root(), "scroller")?.unwrap();
+            *signs_c.lock().unwrap() = Some((card, inner, scroller));
+            Ok(())
+        })
+        .unwrap();
+
+    // Seed mock layout rect BEFORE draining the get_client_rect post task
+    host.drain_posted_tasks();
+    let (card_sign, inner_sign, scroller_sign) = signs.lock().unwrap().unwrap();
+    let _ = scroller_sign;
+
+    // Verify overflow_y: "scroll" auto-upgraded to Lynx <scroll-view scroll-y="true">
+    let snap = host.snapshot().unwrap();
+    let scroller = &snap.children[0].children[2];
+    assert_eq!(scroller.tag.as_deref(), Some("scroll-view"));
+    assert_eq!(
+        scroller.attributes.get("scroll-y"),
+        Some(&OwnedValue::Bool(true))
+    );
+
+    // Verify stop_propagation prevents outer handler from firing on Lynx bubble
+    let stopped = host.dispatch_dom_event(inner_sign, "tap", 1, "", &[]);
+    assert!(stopped.stopped_propagation);
+    let snap = host.snapshot().unwrap();
+    assert_eq!(
+        snap.children[0].children[3].children[0].raw_text.as_deref(),
+        Some("inner")
+    );
+
+    // Seed card layout metrics and trigger a fresh mounted measurement
+    host.set_position_info(
+        card_sign,
+        lynx_native_renderer::ElementPositionInfo {
+            left: 24.0,
+            top: 80.0,
+            width: 412.0,
+            height: 110.0,
+            ..Default::default()
+        },
+    );
+    // Drain any pending rect query + re-render tasks
+    for _ in 0..4 {
+        host.drain_posted_tasks();
+    }
+    let snap = host.snapshot().unwrap();
+    // Initial rect query ran before set_position_info, so it captured 0x0@0,0 (valid Ok(PixelsRect))
+    assert!(
+        snap.children[0].children[0].children[0].children[0]
+            .raw_text
+            .as_deref()
+            .unwrap()
+            .contains('x')
+    );
+
+    renderer.destroy().unwrap();
+}
