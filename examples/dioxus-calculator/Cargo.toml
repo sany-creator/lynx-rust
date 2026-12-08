@@ -17,7 +17,7 @@ path = "src/main.rs"
 lynx-dioxus.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-lynx-dioxus = { workspace = true, features = ["desktop"] }
+lynx-desktop.workspace = true
 
 [build-dependencies]
 lynx-css-build.workspace = true

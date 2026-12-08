@@ -7,7 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
-lynx-dioxus = { workspace = true, features = ["desktop"] }
+lynx-desktop.workspace = true
+lynx-dioxus.workspace = true
 
 [build-dependencies]
 lynx-css-build.workspace = true

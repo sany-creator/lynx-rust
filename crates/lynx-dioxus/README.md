@@ -27,40 +27,50 @@ All CSS selector matching, cascade, shorthand parsing, and inheritance are handl
 
 ## Usage Modes
 
-### 1. Pure-Rust Desktop (`feature = "desktop"`)
+### 1. Mount onto Any Host (Desktop / iOS / Android / Custom Host)
 
 ```rust
-#![forbid(unsafe_code)]
+let renderer = lynx_dioxus::mount(&api, host_id, App)?;
+// Or with stylesheets:
+let renderer = lynx_dioxus::mount_with_options(&api, host_id, App, options)?;
+```
 
-use lynx_dioxus::prelude::*;
+With [`lynx-desktop`](../lynx-desktop):
+
+```rust
+use lynx_desktop::WindowConfig;
+use lynx_dioxus::MountOptions;
 
 fn main() {
-    launch_with_config(
-        App,
+    lynx_desktop::run(
         WindowConfig::default().with_title("Dioxus × Lynx"),
-        MountOptions::default().with_css(include_str!("app.css")),
+        |api, host| {
+            lynx_dioxus::mount_with_options(
+                api,
+                host,
+                App,
+                MountOptions::default().with_compiled_css(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/app.lynx.css"
+                ))),
+            )
+        },
     );
 }
 ```
 
-### 2. Embedded Native Shell (iOS / Android / Custom Host)
+### 2. Export Dynamic Artifact (`wasm32` / Native `cdylib`)
 
-Export C entry points without writing any `unsafe` in your app crate:
+Export standard `lynx_wasm_*` guest entry points on `wasm32`, or C entry points (`lynx_dioxus_mount` / `lynx_dioxus_destroy`) on native targets without writing any `unsafe` in your app crate:
 
 ```rust
 #![deny(unsafe_code)]
 
 mod app;
 
-lynx_dioxus::launch!(app::App);
-// Or custom symbol names for multiple apps in one library:
-// lynx_dioxus::launch!(app::App, mount = my_mount, destroy = my_destroy);
-```
-
-### 3. Direct Embedding in Rust
-
-```rust
-let renderer = lynx_dioxus::mount_with_options(&api, host_id, App, options)?;
+lynx_dioxus::export!(app::App);
+// Or with MountOptions:
+// lynx_dioxus::export!(app::App, options = app::mount_options());
 ```
 
 ## Testing

@@ -20,35 +20,9 @@ pub use dioxus_hooks;
 pub use dioxus_html;
 pub use dioxus_html as dioxus_elements;
 pub use events::LynxEventData;
-#[cfg(feature = "desktop")]
-pub use lynx_desktop::WindowConfig;
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::{mount, mount_with_options};
 pub use runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
-
-/// Launches a Dioxus root component in a native desktop window (macOS Clay) directly from
-/// `fn main()` without any external Swift/Objective-C shell.
-#[cfg(feature = "desktop")]
-pub fn launch(root_component: fn() -> dioxus_core::Element) -> ! {
-    launch_with_config(
-        root_component,
-        WindowConfig::default().with_title("Dioxus × Lynx"),
-        MountOptions::default(),
-    )
-}
-
-/// Launches a Dioxus root component in a native desktop window with custom [`WindowConfig`]
-/// and [`MountOptions`].
-#[cfg(feature = "desktop")]
-pub fn launch_with_config(
-    root_component: fn() -> dioxus_core::Element,
-    window: WindowConfig,
-    options: MountOptions,
-) -> ! {
-    lynx_desktop::run(window, move |api, host| {
-        mount_with_options(api, host, root_component, options)
-    })
-}
 
 #[doc(hidden)]
 pub mod __private {
@@ -59,29 +33,29 @@ pub mod __private {
 }
 
 /// Exports native C entry points (on non-wasm targets) or `lynx_wasm_*` guest entry points
-/// (on `wasm32`) for hosting a Dioxus root component without exposing any FFI or `unsafe` code
+/// (on `wasm32`) for a Dioxus root component without exposing any FFI or `unsafe` code
 /// to the app crate.
 ///
 /// # Examples
 ///
 /// Default entry points (`lynx_dioxus_mount` / `lynx_dioxus_destroy` on native, `lynx_wasm_*` on wasm32):
 /// ```ignore
-/// lynx_dioxus::launch!(app::App);
+/// lynx_dioxus::export!(app::App);
 /// ```
 ///
 /// With custom [`MountOptions`] (e.g. precompiled Lynx CSS fragments):
 /// ```ignore
-/// lynx_dioxus::launch!(app::App, options = app::mount_options());
+/// lynx_dioxus::export!(app::App, options = app::mount_options());
 /// ```
 ///
 /// Custom native symbol names (for hosting multiple apps in one dynamic library):
 /// ```ignore
-/// lynx_dioxus::launch!(app::App, mount = my_app_mount, destroy = my_app_destroy);
+/// lynx_dioxus::export!(app::App, mount = my_app_mount, destroy = my_app_destroy);
 /// ```
 #[macro_export]
-macro_rules! launch {
+macro_rules! export {
     ($app:path) => {
-        $crate::launch!(
+        $crate::export!(
             $app,
             options = $crate::MountOptions::default(),
             mount = lynx_dioxus_mount,
@@ -89,7 +63,7 @@ macro_rules! launch {
         );
     };
     ($app:path, options = $options:expr $(,)?) => {
-        $crate::launch!(
+        $crate::export!(
             $app,
             options = $options,
             mount = lynx_dioxus_mount,
@@ -97,7 +71,7 @@ macro_rules! launch {
         );
     };
     ($app:path, mount = $mount_sym:ident, destroy = $destroy_sym:ident $(,)?) => {
-        $crate::launch!(
+        $crate::export!(
             $app,
             options = $crate::MountOptions::default(),
             mount = $mount_sym,
@@ -162,8 +136,6 @@ pub mod prelude {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::runtime::{mount, mount_with_options};
     pub use crate::runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
-    #[cfg(feature = "desktop")]
-    pub use crate::{WindowConfig, launch, launch_with_config};
     pub use dioxus_core;
     pub use dioxus_core::{
         Element, ElementId, Event, EventHandler, IntoDynNode, ScopeId, VNode, VirtualDom,

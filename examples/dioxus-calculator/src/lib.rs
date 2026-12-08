@@ -15,7 +15,7 @@ pub fn mount_options() -> MountOptions {
     )))
 }
 
-lynx_dioxus::launch!(app, options = mount_options());
+lynx_dioxus::export!(app, options = mount_options());
 
 pub fn app() -> Element {
     let mut val = use_signal(|| String::from("0"));

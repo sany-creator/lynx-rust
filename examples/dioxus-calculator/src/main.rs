@@ -2,14 +2,20 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    use lynx_dioxus::prelude::*;
+    use lynx_desktop::WindowConfig;
 
-    launch_with_config(
-        lynx_dioxus_calculator::app,
+    lynx_desktop::run(
         WindowConfig::default()
             .with_title("Calculator (Dioxus 0.7 × Lynx)")
             .with_size(320.0, 525.0),
-        lynx_dioxus_calculator::mount_options(),
+        |api, host| {
+            lynx_dioxus::mount_with_options(
+                api,
+                host,
+                lynx_dioxus_calculator::app,
+                lynx_dioxus_calculator::mount_options(),
+            )
+        },
     );
 }
 
