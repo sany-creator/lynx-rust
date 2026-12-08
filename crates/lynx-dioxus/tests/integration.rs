@@ -278,8 +278,13 @@ fn background_thread_updates_sync_signal_and_deferred_mount_runs_on_tasm() {
 
     host.dispatch_dom_event(go, "tap", 1, "", &[]);
     // Wait briefly for worker thread to set SyncSignal and schedule render
-    for _ in 0..50 {
-        if host.drain_posted_tasks() > 0 {
+    for _ in 0..100 {
+        host.drain_posted_tasks();
+        if host.snapshot().unwrap().children[0].children[0].children[0]
+            .raw_text
+            .as_deref()
+            == Some("done-from-bg")
+        {
             break;
         }
         thread::sleep(std::time::Duration::from_millis(5));

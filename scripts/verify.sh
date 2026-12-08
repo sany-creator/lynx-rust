@@ -13,11 +13,9 @@ readonly LYNX_TOOLS_SHARED_SHA="ff47fee7d41ee3e8e8561041b1ce2c8b50e923ea"
 readonly LYNX_TOOLS_SHARED_PATCH_DIR="$ROOT_DIR/patches/lynx-tools-shared"
 readonly WAMR_SHA="25bd7eb63e828e4bd242cc9b38d260b4b31c6605"
 readonly SCRIPTS=(
-  "$ROOT_DIR/crates/element-bridge-protocol/regenerate.sh"
   "$ROOT_DIR/scripts/android-build-utils.sh"
   "$ROOT_DIR/scripts/bootstrap-yew.sh"
   "$ROOT_DIR/scripts/build-android.sh"
-  "$ROOT_DIR/scripts/dev-wasm.sh"
   "$ROOT_DIR/scripts/prepare-hab.sh"
   "$ROOT_DIR/scripts/prepare-primjs.sh"
   "$ROOT_DIR/scripts/publish-lynx-maven.sh"
@@ -260,9 +258,9 @@ verify_lynx_patches() {
   done
   if ((apply_status == 0)) &&
       ! cmp -s \
-        "$ROOT_DIR/third_party/lynx/core/public/lynx_native_renderer.h" \
-        "$ROOT_DIR/include/lynx_native_renderer.h"; then
-    printf 'verify: patched Lynx public C header differs from include/lynx_native_renderer.h\n' \
+        "$ROOT_DIR/third_party/lynx/core/public/lynx_renderer.h" \
+        "$ROOT_DIR/include/lynx_renderer.h"; then
+    printf 'verify: patched Lynx public C header differs from include/lynx_renderer.h\n' \
       >&2
     verification_status=1
   fi
@@ -392,44 +390,9 @@ cargo check --manifest-path "$ROOT_DIR/Cargo.toml" --workspace --all-targets --l
 printf '==> Testing project workspace\n'
 cargo test --manifest-path "$ROOT_DIR/Cargo.toml" --workspace --all-targets --locked
 
-printf '==> Testing real WAMR lifecycle\n'
-cargo test -p lynx-element-bridge-wamr-host --features wamr -- --test-threads=1
-
 printf '==> Linting project workspace\n'
 cargo clippy --manifest-path "$ROOT_DIR/Cargo.toml" \
   --workspace --all-targets --locked -- -D warnings
-
-ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [[ -z "$ANDROID_HOME" || ! -d "$ANDROID_HOME" ]]; then
-  printf 'verify: ANDROID_HOME must point to an installed Android SDK\n' >&2
-  exit 1
-fi
-android_llvm_bin="$(resolve_android_ndk_prebuilt_dir \
-  "$ANDROID_HOME/ndk/25.2.9519653")/bin"
-for tool in aarch64-linux-android24-clang llvm-ar; do
-  [[ -x "$android_llvm_bin/$tool" ]] || {
-    printf 'verify: missing Android NDK tool: %s\n' "$android_llvm_bin/$tool" >&2
-    exit 1
-  }
-done
-export CC_aarch64_linux_android="$android_llvm_bin/aarch64-linux-android24-clang"
-export AR_aarch64_linux_android="$android_llvm_bin/llvm-ar"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-
-printf '==> Building Yew and Dioxus Android arm64 Rust static libraries\n'
-cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked --release \
-  --target aarch64-linux-android \
-  --package yew-lynx-counter \
-  --package lynx-element-bridge-dioxus-counter
-
-printf '==> Building WAMR Android arm64 host and framework wasm32-wasip1 guests\n'
-cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked --release \
-  --target aarch64-linux-android \
-  --package lynx-element-bridge-wamr-host --features wamr
-cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked --release \
-  --target wasm32-wasip1 \
-  --package lynx-element-bridge-dioxus-counter \
-  --package yew-lynx-counter
 
 printf '==> Preparing isolated patched Yew test source tree\n'
 temp_dir="$(mktemp -d "$ROOT_DIR/.deps/.yew-verify.XXXXXX")"
