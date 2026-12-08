@@ -545,3 +545,111 @@ fn mounted_get_client_rect_stop_propagation_and_scroll_view() {
 
     renderer.destroy().unwrap();
 }
+
+#[test]
+fn mounted_scroll_and_get_scroll_offset_invoke_roundtrip() {
+    use std::rc::Rc;
+
+    #[component]
+    fn ScrollInvokeApp() -> Element {
+        let mut scroller_el = use_signal(|| None::<Rc<MountedData>>);
+        let mut status = use_signal(|| "init".to_owned());
+
+        rsx! {
+            div {
+                div {
+                    id: "scroller",
+                    overflow_y: "scroll",
+                    onmounted: move |e| scroller_el.set(Some(e.data())),
+                    p { "Row" }
+                }
+                button {
+                    id: "do-scroll",
+                    onclick: move |_| async move {
+                        if let Some(el) = scroller_el.cloned() {
+                            let res = el
+                                .scroll(PixelsVector2D::new(0.0, 96.0), ScrollBehavior::Smooth)
+                                .await;
+                            status.set(if res.is_ok() {
+                                "scrolled".to_owned()
+                            } else {
+                                "scroll-err".to_owned()
+                            });
+                        }
+                    },
+                }
+                button {
+                    id: "read-offset",
+                    onclick: move |_| async move {
+                        if let Some(el) = scroller_el.cloned() {
+                            if let Ok(off) = el.get_scroll_offset().await {
+                                status.set(format!("y={}", off.y));
+                            }
+                        }
+                    },
+                }
+                p { id: "status", "{status}" }
+            }
+        }
+    }
+
+    let host = MockHost::new();
+    let api = MockHost::api();
+    let renderer = mount(&api, host.id(), ScrollInvokeApp).expect("mount ScrollInvokeApp");
+
+    let signs = Arc::new(Mutex::new(None::<(SignId, SignId)>));
+    let signs_c = Arc::clone(&signs);
+    renderer
+        .post(move |ctx, _h| {
+            let q = ctx.element_query().unwrap();
+            let s1 = q.find_by_id(ctx, ctx.root(), "do-scroll")?.unwrap();
+            let s2 = q.find_by_id(ctx, ctx.root(), "read-offset")?.unwrap();
+            *signs_c.lock().unwrap() = Some((s1, s2));
+            Ok(())
+        })
+        .unwrap();
+    host.drain_posted_tasks();
+    let (do_scroll, read_offset) = signs.lock().unwrap().unwrap();
+
+    // Trigger scrollTo invoke
+    host.dispatch_dom_event(do_scroll, "tap", 1, "", &[]);
+    host.drain_posted_tasks();
+    let calls = host.take_invokes();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "scrollTo");
+    host.dispatch_invoke_result(
+        calls[0].tag,
+        lynx_renderer::Status::Ok,
+        "application/json",
+        b"{}",
+    );
+    host.drain_posted_tasks();
+    assert_eq!(
+        host.snapshot().unwrap().children[0].children[3].children[0]
+            .raw_text
+            .as_deref(),
+        Some("scrolled")
+    );
+
+    // Trigger getScrollInfo invoke
+    host.dispatch_dom_event(read_offset, "tap", 2, "", &[]);
+    host.drain_posted_tasks();
+    let calls = host.take_invokes();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "getScrollInfo");
+    host.dispatch_invoke_result(
+        calls[0].tag,
+        lynx_renderer::Status::Ok,
+        "application/json",
+        br#"{"scrollLeft":0,"scrollTop":96,"scrollWidth":300,"scrollHeight":420}"#,
+    );
+    host.drain_posted_tasks();
+    assert_eq!(
+        host.snapshot().unwrap().children[0].children[3].children[0]
+            .raw_text
+            .as_deref(),
+        Some("y=96")
+    );
+
+    renderer.destroy().unwrap();
+}

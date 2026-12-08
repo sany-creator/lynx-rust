@@ -129,10 +129,12 @@ pub mod prelude {
     pub use dioxus_core_macro::{Props, component, rsx};
     pub use dioxus_hooks::*;
     pub use dioxus_html as dioxus_elements;
+    pub use dioxus_html::geometry::PixelsVector2D;
     pub use dioxus_html::{
         FormData, FormEvent, GlobalAttributesExtension, Key, KeyboardData, KeyboardEvent,
-        MountedData, MountedEvent, MouseData, MouseEvent, PointerData, PointerEvent, ScrollData,
-        ScrollEvent, SvgAttributesExtension, TouchData, TouchEvent, events::*, extensions::*,
+        MountedData, MountedEvent, MouseData, MouseEvent, PointerData, PointerEvent,
+        ScrollBehavior, ScrollData, ScrollEvent, SvgAttributesExtension, TouchData, TouchEvent,
+        events::*, extensions::*,
     };
     pub use dioxus_signals;
     pub use dioxus_signals::*;

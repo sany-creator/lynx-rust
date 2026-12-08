@@ -39,16 +39,21 @@ pub fn App() -> Element {
     let mut show_banner = use_signal(|| true);
     let mut note = use_signal(String::new);
     let mut card_el = use_signal(|| None::<Rc<MountedData>>);
+    let mut list_el = use_signal(|| None::<Rc<MountedData>>);
     let mut rect_info = use_signal(|| "Measuring card...".to_owned());
     let mut bubble_status = use_signal(|| "Tap outer box vs Stop button".to_owned());
     let mut items = use_signal(|| {
         vec![
-            "External CSS stylesheet (.card, .btn.primary)".to_owned(),
+            "Compiled Lynx CSS fragment via lynx-cssc".to_owned(),
             "onmounted + get_client_rect() via ElementQuery".to_owned(),
             "e.stop_propagation() synced to Lynx bubble".to_owned(),
             "overflow-y: scroll -> native <scroll-view>".to_owned(),
-            "Item #5 — try scrolling this list".to_owned(),
-            "Item #6 — add/remove items dynamically".to_owned(),
+            "scroll() -> ctx.invoke(\"scrollTo\")".to_owned(),
+            "get_scroll_offset() -> ctx.invoke(\"getScrollInfo\")".to_owned(),
+            "Item #7 — scroll down to see me".to_owned(),
+            "Item #8 — smooth scrollTo test".to_owned(),
+            "Item #9 — native Clay ScrollWrapper".to_owned(),
+            "Item #10 — bottom of list".to_owned(),
         ]
     });
     let mut async_status = use_signal_sync(|| "Ready — click buttons below".to_owned());
@@ -232,9 +237,70 @@ pub fn App() -> Element {
             }
 
             div {
+                class: "row",
+                ActionButton {
+                    id: "btn-scroll-down",
+                    variant: "primary",
+                    light_text: true,
+                    label: "Scroll ↓".to_owned(),
+                    onclick: move |_| async move {
+                        if let Some(el) = list_el.cloned() {
+                            match el
+                                .scroll(PixelsVector2D::new(0.0, 120.0), ScrollBehavior::Smooth)
+                                .await
+                            {
+                                Ok(()) => async_status
+                                    .set("invoke(scrollTo, offset=120) -> OK".to_owned()),
+                                Err(e) => async_status.set(format!("scrollTo error: {e}")),
+                            }
+                        }
+                    }
+                }
+                ActionButton {
+                    id: "btn-scroll-top",
+                    variant: "",
+                    light_text: false,
+                    label: "Top ↑".to_owned(),
+                    onclick: move |_| async move {
+                        if let Some(el) = list_el.cloned() {
+                            match el
+                                .scroll(PixelsVector2D::new(0.0, 0.0), ScrollBehavior::Smooth)
+                                .await
+                            {
+                                Ok(()) => {
+                                    async_status.set("invoke(scrollTo, offset=0) -> OK".to_owned())
+                                }
+                                Err(e) => async_status.set(format!("scrollTo error: {e}")),
+                            }
+                        }
+                    }
+                }
+                ActionButton {
+                    id: "btn-scroll-info",
+                    variant: "teal",
+                    light_text: true,
+                    label: "ScrollInfo".to_owned(),
+                    onclick: move |_| async move {
+                        if let Some(el) = list_el.cloned() {
+                            match (el.get_scroll_offset().await, el.get_scroll_size().await) {
+                                (Ok(off), Ok(sz)) => async_status.set(format!(
+                                    "invoke(getScrollInfo) -> y={:.0}, content={:.0}×{:.0}",
+                                    off.y, sz.width, sz.height
+                                )),
+                                (Err(e), _) | (_, Err(e)) => {
+                                    async_status.set(format!("getScrollInfo error: {e}"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div {
                 id: "item-list",
                 class: "scroll-list",
                 overflow_y: "scroll",
+                onmounted: move |e| list_el.set(Some(e.data())),
                 for item in items.read().iter() {
                     div {
                         class: "list-item",

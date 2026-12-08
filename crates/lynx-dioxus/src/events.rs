@@ -8,8 +8,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use dioxus_core::ElementId;
 use dioxus_html::geometry::{
-    ClientPoint, Coordinates, ElementPoint, PagePoint, PixelsRect, PixelsSize, ScreenPoint,
-    WheelDelta, euclid::Point2D,
+    ClientPoint, Coordinates, ElementPoint, PagePoint, PixelsRect, PixelsSize, PixelsVector2D,
+    ScreenPoint, WheelDelta, euclid::Point2D,
 };
 use dioxus_html::input_data::{MouseButton, MouseButtonSet};
 use dioxus_html::{
@@ -20,14 +20,51 @@ use dioxus_html::{
     HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation, Key,
     KeyboardData, Location, MediaData, Modifiers, ModifiersInteraction, MountedData, MountedError,
     MountedResult, MouseData, PlatformEventData, PointerData, PointerInteraction,
-    RenderedElementBacking, ResizeData, ScrollData, SelectionData, SerializedCancelData,
-    SerializedClipboardData, SerializedFocusData, SerializedFormData, SerializedMediaData,
-    SerializedMouseData, SerializedScrollData, SerializedSelectionData, SerializedToggleData,
-    ToggleData, TouchData, TouchPoint, TransitionData, VisibleData, WheelData,
+    RenderedElementBacking, ResizeData, ScrollBehavior, ScrollData, SelectionData,
+    SerializedCancelData, SerializedClipboardData, SerializedFocusData, SerializedFormData,
+    SerializedMediaData, SerializedMouseData, SerializedScrollData, SerializedSelectionData,
+    SerializedToggleData, ToggleData, TouchData, TouchPoint, TransitionData, VisibleData,
+    WheelData,
 };
-use lynx_renderer::Dispatcher;
+use lynx_renderer::{Dispatcher, Value};
 
 use crate::runtime::DioxusHandler;
+
+#[derive(Default)]
+pub(crate) struct InvokeSlot {
+    result: Option<Result<Vec<u8>, String>>,
+    waker: Option<Waker>,
+}
+
+impl InvokeSlot {
+    pub(crate) fn complete(slot: &Arc<Mutex<Self>>, outcome: Result<Vec<u8>, String>) {
+        let waker = {
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.result = Some(outcome);
+            guard.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+struct InvokeFuture {
+    slot: Arc<Mutex<InvokeSlot>>,
+}
+
+impl Future for InvokeFuture {
+    type Output = Result<Vec<u8>, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(result) = guard.result.take() {
+            return Poll::Ready(result);
+        }
+        guard.waker = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
 
 /// Internal payload carried inside [`PlatformEventData`] for synthetic `onmounted` events.
 pub(crate) struct LynxMountedPayload {
@@ -73,9 +110,84 @@ impl Future for RectQueryFuture {
     }
 }
 
+impl LynxMountedElement {
+    fn invoke_json(&self, method: &'static str, params_json: Option<String>) -> InvokeFuture {
+        let slot = Arc::new(Mutex::new(InvokeSlot::default()));
+        let slot_cb = Arc::clone(&slot);
+        let element = self.element;
+
+        let post_res = self.dispatcher.post(move |ctx, handler| {
+            let value = match params_json.as_deref() {
+                Some(json) => Value::Json(json),
+                None => Value::Null,
+            };
+            handler.start_invoke(ctx, element, method, value, slot_cb);
+            Ok(())
+        });
+        if let Err(err) = post_res {
+            InvokeSlot::complete(&slot, Err(err.to_string()));
+        }
+        InvokeFuture { slot }
+    }
+}
+
 impl RenderedElementBacking for LynxMountedElement {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn get_scroll_offset(&self) -> Pin<Box<dyn Future<Output = MountedResult<PixelsVector2D>>>> {
+        let fut = self.invoke_json("getScrollInfo", None);
+        Box::pin(async move {
+            let bytes = fut.await.map_err(|msg| {
+                MountedError::OperationFailed(Box::new(std::io::Error::other(msg)))
+            })?;
+            let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                MountedError::OperationFailed(Box::new(std::io::Error::other(e.to_string())))
+            })?;
+            let x = json_f64(&json, &["scrollLeft", "scrollX"]).unwrap_or(0.0);
+            let y = json_f64(&json, &["scrollTop", "scrollY"]).unwrap_or(0.0);
+            Ok(PixelsVector2D::new(x, y))
+        })
+    }
+
+    fn get_scroll_size(&self) -> Pin<Box<dyn Future<Output = MountedResult<PixelsSize>>>> {
+        let fut = self.invoke_json("getScrollInfo", None);
+        Box::pin(async move {
+            let bytes = fut.await.map_err(|msg| {
+                MountedError::OperationFailed(Box::new(std::io::Error::other(msg)))
+            })?;
+            let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                MountedError::OperationFailed(Box::new(std::io::Error::other(e.to_string())))
+            })?;
+            let w = json_f64(&json, &["scrollWidth"]).unwrap_or(0.0);
+            let h = json_f64(&json, &["scrollHeight"]).unwrap_or(0.0);
+            Ok(PixelsSize::new(w, h))
+        })
+    }
+
+    fn scroll(
+        &self,
+        coordinates: PixelsVector2D,
+        behavior: ScrollBehavior,
+    ) -> Pin<Box<dyn Future<Output = MountedResult<()>>>> {
+        let offset = if coordinates.y != 0.0 {
+            coordinates.y
+        } else {
+            coordinates.x
+        };
+        let smooth = matches!(behavior, ScrollBehavior::Smooth);
+        let params = serde_json::json!({
+            "offset": offset,
+            "smooth": smooth,
+        })
+        .to_string();
+        let fut = self.invoke_json("scrollTo", Some(params));
+        Box::pin(async move {
+            fut.await
+                .map(|_| ())
+                .map_err(|msg| MountedError::OperationFailed(Box::new(std::io::Error::other(msg))))
+        })
     }
 
     fn get_client_rect(&self) -> Pin<Box<dyn Future<Output = MountedResult<PixelsRect>>>> {

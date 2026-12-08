@@ -1,19 +1,21 @@
 //! TASM-thread `lynx_renderer::Handler` hosting a Dioxus `VirtualDom` on the TASM thread.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
 use lynx_renderer::{
-    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId,
+    Context, Dispatcher, Error, Event, Handler, HostId, Renderer, RendererApi, SignId, Value,
 };
 
-use crate::events::{LynxEventData, LynxMountedPayload, ensure_event_converter};
+use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};
 
 /// Options passed to [`mount_with_options`].
@@ -116,6 +118,8 @@ pub struct DioxusHandler {
     vdom: VirtualDom,
     bridge: BridgeState,
     waker: Arc<DioxusWaker>,
+    pending_invokes: HashMap<NonZeroU64, Arc<Mutex<InvokeSlot>>>,
+    next_invoke_tag: u64,
 }
 
 impl DioxusHandler {
@@ -153,6 +157,8 @@ impl DioxusHandler {
             vdom,
             bridge,
             waker,
+            pending_invokes: HashMap::new(),
+            next_invoke_tag: 1,
         };
         // Poll any immediately-ready futures (e.g. `use_future` / `spawn` created during mount)
         // and arm our coalescing waker with the Dioxus runtime.
@@ -164,6 +170,32 @@ impl DioxusHandler {
     /// Returns the live Lynx [`SignId`] currently mapped to a Dioxus [`ElementId`], if any.
     pub fn sign_for(&self, id: ElementId) -> Option<SignId> {
         self.bridge.sign_for(id)
+    }
+
+    pub(crate) fn start_invoke(
+        &mut self,
+        ctx: &mut Context,
+        element: ElementId,
+        method: &str,
+        params: Value<'_>,
+        slot: Arc<Mutex<InvokeSlot>>,
+    ) {
+        let Some(sign) = self.bridge.sign_for(element) else {
+            InvokeSlot::complete(
+                &slot,
+                Err(format!("element {:?} is no longer mounted", element)),
+            );
+            return;
+        };
+        let raw_tag = self.next_invoke_tag;
+        self.next_invoke_tag = self.next_invoke_tag.wrapping_add(1).max(1);
+        let tag = NonZeroU64::new(raw_tag).expect("non-zero invoke tag");
+        self.pending_invokes.insert(tag, Arc::clone(&slot));
+
+        if let Err(err) = ctx.invoke(sign, method, params, Some(tag)) {
+            self.pending_invokes.remove(&tag);
+            InvokeSlot::complete(&slot, Err(err.to_string()));
+        }
     }
 
     /// Runs a closure inside the Dioxus root scope (e.g. to read or mutate a signal captured
@@ -243,32 +275,48 @@ impl DioxusHandler {
 
 impl Handler for DioxusHandler {
     fn on_event(&mut self, ctx: &mut Context, event: Event<'_>) -> Result<(), Error> {
-        let Event::Dom(mut dom) = event else {
-            return Ok(());
-        };
-        let Some(binding) = self.bridge.resolve_tag(dom.tag) else {
-            return Ok(());
-        };
+        match event {
+            Event::Dom(mut dom) => {
+                let Some(binding) = self.bridge.resolve_tag(dom.tag) else {
+                    return Ok(());
+                };
 
-        let payload = LynxEventData {
-            name: dom.name.to_owned(),
-            content_type: dom.payload.content_type.to_owned(),
-            payload: dom.payload.bytes.to_vec(),
-            timestamp_ms: dom.timestamp_ms,
-        };
-        let platform_event = PlatformEventData::new(Box::new(payload));
-        let dx_event = DioxusEvent::new(Rc::new(platform_event), true);
-        let propagation_probe = dx_event.map(|_| ());
-        self.vdom
-            .runtime()
-            .handle_event(binding.dioxus_name, dx_event.into_any(), binding.element);
-        if !propagation_probe.propagates() {
-            dom.stop_propagation();
+                let payload = LynxEventData {
+                    name: dom.name.to_owned(),
+                    content_type: dom.payload.content_type.to_owned(),
+                    payload: dom.payload.bytes.to_vec(),
+                    timestamp_ms: dom.timestamp_ms,
+                };
+                let platform_event = PlatformEventData::new(Box::new(payload));
+                let dx_event = DioxusEvent::new(Rc::new(platform_event), true);
+                let propagation_probe = dx_event.map(|_| ());
+                self.vdom.runtime().handle_event(
+                    binding.dioxus_name,
+                    dx_event.into_any(),
+                    binding.element,
+                );
+                if !propagation_probe.propagates() {
+                    dom.stop_propagation();
+                }
+
+                self.drain_ready_work(ctx)?;
+                ctx.flush()?;
+                Ok(())
+            }
+            Event::InvokeResult(res) => {
+                if let Some(slot) = self.pending_invokes.remove(&res.tag) {
+                    let outcome = match res.result {
+                        Ok(payload) => Ok(payload.bytes.to_vec()),
+                        Err(err) => Err(err.to_string()),
+                    };
+                    InvokeSlot::complete(&slot, outcome);
+                    self.drain_ready_work(ctx)?;
+                    ctx.flush()?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
-
-        self.drain_ready_work(ctx)?;
-        ctx.flush()?;
-        Ok(())
     }
 }
 
