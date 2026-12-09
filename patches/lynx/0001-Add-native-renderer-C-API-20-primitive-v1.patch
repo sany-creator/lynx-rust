@@ -645,7 +645,7 @@ new file mode 100644
 index 000000000..d06dcc32b
 --- /dev/null
 +++ b/core/renderer/native_renderer.cc
-@@ -0,0 +1,2408 @@
+@@ -0,0 +1,2409 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
