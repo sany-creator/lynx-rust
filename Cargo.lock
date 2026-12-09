@@ -498,6 +498,7 @@ dependencies = [
 name = "lynx-host"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "lynx-dioxus",
  "lynx-renderer",
  "objc2",

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use block2::RcBlock;
 use lynx_renderer::sys::LynxRendererGetApiFn;
 use lynx_renderer::{Error, HostId, RendererApi, Status};
 use objc2::rc::Retained;
@@ -14,7 +15,8 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
-    NSMenu, NSMenuItem, NSScreen, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSMenu, NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
@@ -385,6 +387,7 @@ struct WindowInner {
     host: Option<Host>,
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     scale: f64,
+    closing: bool,
 }
 
 struct WindowIvars {
@@ -433,6 +436,7 @@ impl LynxWindowController {
                 host: None,
                 on_close: config.on_close.clone(),
                 scale: 2.0,
+                closing: false,
             }),
         });
         let controller: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -591,12 +595,21 @@ impl LynxWindowController {
         }
 
         if let Some(parent) = sheet_parent {
+            let window_id = inner.window_id;
             inner.sheet_parent = Some(parent.clone());
             inner.window = Some(window.clone());
             drop(inner);
 
             // Attach as a native macOS sheet sliding down from the parent window's titlebar.
-            parent.beginSheet_completionHandler(&window, None);
+            // Defer LynxView/host teardown until dismissal completes so AppKit does not dispatch
+            // `mouseExited:` into a torn-down ClayViewProvider during the slide-up animation.
+            let completion = RcBlock::new(move |_response: NSModalResponse| {
+                let controller = MAC_WINDOWS.with(|map| map.borrow().get(&window_id).cloned());
+                if let Some(controller) = controller {
+                    controller.handle_close();
+                }
+            });
+            parent.beginSheet_completionHandler(&window, Some(&completion));
         } else {
             if defer_reveal {
                 window.setAlphaValue(0.0);
@@ -628,15 +641,18 @@ impl LynxWindowController {
 
     fn close_window(&self) {
         let (window, sheet_parent) = {
-            let Ok(inner) = self.ivars().inner.try_borrow() else {
+            let Ok(mut inner) = self.ivars().inner.try_borrow_mut() else {
                 return;
             };
+            if inner.closing {
+                return;
+            }
+            inner.closing = true;
             (inner.window.clone(), inner.sheet_parent.clone())
         };
         if let Some(window) = window {
             if let Some(parent) = sheet_parent {
                 parent.endSheet(&window);
-                self.handle_close();
             } else {
                 window.close();
             }
@@ -714,6 +730,9 @@ impl LynxWindowController {
 
         if let Some(ref win) = window {
             win.setDelegate(None);
+            // Detach ClayViewProvider before tearing down LynxView so AppKit unregisters its
+            // NSTrackingAreas immediately and cannot deliver late `mouseExited:` events.
+            win.setContentView(None);
         }
         drop(sheet_parent);
         drop(host);
