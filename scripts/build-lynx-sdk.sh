@@ -108,7 +108,17 @@ sync_lynx_deps() {
     # shellcheck disable=SC1091
     source tools/envsetup.sh
     set -u
-    "$HAB_EXECUTABLE" sync .
+    local attempt
+    for attempt in 1 2 3; do
+      if "$HAB_EXECUTABLE" sync .; then
+        break
+      fi
+      if ((attempt == 3)); then
+        exit 1
+      fi
+      printf '==> hab sync failed (attempt %d/3), retrying in 5s...\n' "$attempt" >&2
+      sleep 5
+    done
   )
 }
 

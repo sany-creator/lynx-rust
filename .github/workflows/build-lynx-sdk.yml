@@ -183,9 +183,7 @@ jobs:
     if: >-
       always() &&
       needs.plan.result == 'success' &&
-      (needs.build-macos.result == 'success' || needs.build-android.result == 'success') &&
-      needs.build-macos.result != 'failure' &&
-      needs.build-android.result != 'failure'
+      (needs.build-macos.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download newly built SDK archives
