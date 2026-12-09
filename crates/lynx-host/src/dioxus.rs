@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use lynx_dioxus::prelude::*;
 use lynx_renderer::Mountable;
 
-use crate::{BoxedMountable, HostApp, WindowConfig, WindowHandle, erase_mountable};
+use crate::{
+    BoxedMountable, HostApp, WindowConfig, WindowHandle, WindowPresentation, erase_mountable,
+};
 
 static NEXT_CONTENT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -71,6 +73,7 @@ pub fn Window(
     #[props(default = "Lynx Window".to_owned())] title: String,
     #[props(default = 360.0)] width: f64,
     #[props(default = 520.0)] height: f64,
+    #[props(default)] presentation: WindowPresentation,
     #[props(default)] background_color: Option<u32>,
     #[props(default)] onclose: Option<EventHandler<()>>,
     content: WindowContent,
@@ -111,7 +114,8 @@ pub fn Window(
     if handle_slot.handle.borrow().is_none() {
         let mut cfg = WindowConfig::default()
             .with_title(title)
-            .with_size(width, height);
+            .with_size(width, height)
+            .with_presentation(presentation);
         if let Some(bg) = background_color {
             cfg = cfg.with_background_color(bg);
         }

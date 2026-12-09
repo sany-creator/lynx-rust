@@ -19,7 +19,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
-use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig};
+use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
 
 const RTLD_NOW: c_int = 0x2;
 const RTLD_GLOBAL: c_int = 0x8;
@@ -375,6 +375,7 @@ struct WindowInner {
     window_id: u64,
     dylib: LynxDylib,
     window: Option<Retained<NSWindow>>,
+    sheet_parent: Option<Retained<NSWindow>>,
     lynx_view: *mut LynxViewOpaque,
     lynx_client: *mut LynxViewClientOpaque,
     first_frame_gate: Option<Arc<FirstFrameGate>>,
@@ -422,6 +423,7 @@ impl LynxWindowController {
                 window_id,
                 dylib,
                 window: None,
+                sheet_parent: None,
                 lynx_view: std::ptr::null_mut(),
                 lynx_client: std::ptr::null_mut(),
                 first_frame_gate: None,
@@ -447,10 +449,17 @@ impl LynxWindowController {
             CGPoint::new(0.0, 0.0),
             CGSize::new(config.width, config.height),
         );
-        let style_mask = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
+        let style_mask = match config.presentation {
+            WindowPresentation::Window => {
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable
+                    | NSWindowStyleMask::Resizable
+            }
+            WindowPresentation::Dialog | WindowPresentation::Sheet => {
+                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
+            }
+        };
 
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -461,6 +470,9 @@ impl LynxWindowController {
                 false,
             )
         };
+        // Required whenever `NSWindow` is owned by `Retained<NSWindow>`; otherwise AppKit
+        // over-releases on close and crashes during `_NSWindowTransformAnimation dealloc`.
+        unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(&config.title));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.center();
@@ -562,15 +574,39 @@ impl LynxWindowController {
             }
         }
 
-        if defer_reveal {
-            window.setAlphaValue(0.0);
-        }
-        window.makeKeyAndOrderFront(None);
-        inner.window = Some(window);
-        drop(inner);
+        let sheet_parent = if config.presentation == WindowPresentation::Sheet {
+            app.keyWindow().or_else(|| app.mainWindow())
+        } else {
+            None
+        };
 
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+        if let Some(parent) = sheet_parent {
+            // Attach as a native macOS sheet sliding down from the parent window's titlebar.
+            unsafe {
+                let _: () = msg_send![
+                    &*parent,
+                    beginSheet: &*window,
+                    completionHandler: std::ptr::null::<c_void>()
+                ];
+            }
+            inner.sheet_parent = Some(parent);
+            inner.window = Some(window);
+            drop(inner);
+        } else {
+            if defer_reveal {
+                window.setAlphaValue(0.0);
+            }
+            if config.presentation == WindowPresentation::Dialog {
+                // Float dialog above standard app windows.
+                window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            }
+            window.makeKeyAndOrderFront(None);
+            inner.window = Some(window);
+            drop(inner);
+
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
         Ok(())
     }
 
@@ -586,14 +622,21 @@ impl LynxWindowController {
     }
 
     fn close_window(&self) {
-        let window = {
+        let (window, sheet_parent) = {
             let Ok(inner) = self.ivars().inner.try_borrow() else {
                 return;
             };
-            inner.window.clone()
+            (inner.window.clone(), inner.sheet_parent.clone())
         };
         if let Some(window) = window {
-            window.close();
+            if let Some(parent) = sheet_parent {
+                unsafe {
+                    let _: () = msg_send![&*parent, endSheet: &*window];
+                }
+                self.handle_close();
+            } else {
+                window.close();
+            }
         }
     }
 
@@ -662,9 +705,14 @@ impl LynxWindowController {
         let release_client = inner.dylib.view_client_release;
         let release = inner.dylib.view_release;
         let window = inner.window.take();
+        let sheet_parent = inner.sheet_parent.take();
         let on_close = inner.on_close.take();
         drop(inner);
 
+        if let Some(ref win) = window {
+            win.setDelegate(None);
+        }
+        drop(sheet_parent);
         drop(host);
         if !view.is_null() && !client.is_null() {
             if let Some(remove) = remove_client {

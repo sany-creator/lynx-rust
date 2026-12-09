@@ -48,12 +48,26 @@ pub(crate) trait PlatformApp: Send + Sync {
     fn close(&self, id: u64);
 }
 
+/// Cross-platform presentation style for [`WindowConfig`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WindowPresentation {
+    /// Standard top-level OS window (PC) or full-screen `Activity` (Android).
+    #[default]
+    Window,
+    /// System modal dialog (macOS floating dialog window, Android system `Dialog`).
+    Dialog,
+    /// System sheet (macOS attached sheet, Android bottom-anchored system `Dialog`).
+    Sheet,
+}
+
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
     pub title: String,
     pub width: f64,
     pub height: f64,
+    /// Presentation style (`Window`, `Dialog`, or `Sheet`).
+    pub presentation: WindowPresentation,
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
     /// desktop windows where supported.
     pub background_color: Option<u32>,
@@ -72,6 +86,7 @@ impl std::fmt::Debug for WindowConfig {
             .field("title", &self.title)
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("presentation", &self.presentation)
             .field("background_color", &self.background_color)
             .field("lynx_dylib_path", &self.lynx_dylib_path)
             .field("icu_data_path", &self.icu_data_path)
@@ -86,6 +101,7 @@ impl Default for WindowConfig {
             title: "Lynx Host".to_owned(),
             width: 460.0,
             height: 760.0,
+            presentation: WindowPresentation::Window,
             background_color: None,
             lynx_dylib_path: None,
             icu_data_path: None,
@@ -103,6 +119,11 @@ impl WindowConfig {
     pub fn with_size(mut self, width: f64, height: f64) -> Self {
         self.width = width;
         self.height = height;
+        self
+    }
+
+    pub fn with_presentation(mut self, presentation: WindowPresentation) -> Self {
+        self.presentation = presentation;
         self
     }
 

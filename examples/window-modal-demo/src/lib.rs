@@ -1,8 +1,10 @@
-//! Cross-platform `<Window>` + `<Modal>` demo running identically on macOS Clay and Android.
+//! Cross-platform `<Window>` demo showcasing system `Dialog`, system `Sheet`, and independent
+//! child `Window` identically on macOS Clay and Android.
 
 #![forbid(unsafe_code)]
 
 use lynx_dioxus::prelude::*;
+use lynx_host::WindowPresentation;
 use lynx_host::dioxus::{Window, WindowContent, with_host_app};
 
 /// Builds the root [`DioxusApp`] with [`lynx_host::HostApp`] injected into context.
@@ -12,11 +14,12 @@ pub fn root_app(app: &lynx_host::HostApp) -> DioxusApp {
 
 #[component]
 pub fn MainPage() -> Element {
-    let mut count = use_signal(|| 0i64);
     let mut show_dialog = use_signal(|| false);
     let mut show_sheet = use_signal(|| false);
     let mut show_window = use_signal(|| false);
 
+    let dialog_content = use_hook(|| WindowContent::new(|| DioxusApp::new(SystemDialogPage)));
+    let sheet_content = use_hook(|| WindowContent::new(|| DioxusApp::new(SystemSheetPage)));
     let child_content = use_hook(|| WindowContent::new(|| DioxusApp::new(ChildWindowPage)));
 
     rsx! {
@@ -35,10 +38,10 @@ pub fn MainPage() -> Element {
                 "Window & Modal Demo"
             }
             p {
-                font_size: "15px",
+                font_size: "14px",
                 color: "#475569",
                 margin_bottom: "20px",
-                "Local signal count: {count}"
+                "Native OS Dialog, Sheet, and Multi-Window via <Window>"
             }
             button {
                 padding: "14px 18px",
@@ -47,8 +50,12 @@ pub fn MainPage() -> Element {
                 border_radius: "10px",
                 color: "#FFFFFF",
                 font_size: "16px",
-                onclick: move |_| show_dialog.set(true),
-                "Open Dialog Modal"
+                onclick: move |_| show_dialog.toggle(),
+                if show_dialog() {
+                    "Close System Dialog"
+                } else {
+                    "Open System Dialog"
+                }
             }
             button {
                 padding: "14px 18px",
@@ -57,8 +64,12 @@ pub fn MainPage() -> Element {
                 border_radius: "10px",
                 color: "#FFFFFF",
                 font_size: "16px",
-                onclick: move |_| show_sheet.set(true),
-                "Open Bottom Sheet"
+                onclick: move |_| show_sheet.toggle(),
+                if show_sheet() {
+                    "Close System Sheet"
+                } else {
+                    "Open System Sheet"
+                }
             }
             button {
                 padding: "14px 18px",
@@ -78,66 +89,121 @@ pub fn MainPage() -> Element {
                 font_size: "13px",
                 color: "#64748B",
                 margin_top: "8px",
-                if show_window() {
-                    "Child <Window> state: OPEN"
-                } else {
-                    "Child <Window> state: CLOSED"
+                "Dialog: {show_dialog()} | Sheet: {show_sheet()} | Window: {show_window()}"
+            }
+
+            if show_dialog() {
+                Window {
+                    title: "System Dialog",
+                    width: 340.0,
+                    height: 240.0,
+                    presentation: WindowPresentation::Dialog,
+                    background_color: 0xFFFF_FFFFu32,
+                    onclose: move |_| show_dialog.set(false),
+                    content: dialog_content.clone(),
                 }
             }
 
-            Modal {
-                open: show_dialog(),
-                presentation: ModalPresentation::Dialog,
-                title: "Dialog Modal",
-                onclose: move |_| show_dialog.set(false),
-                p {
-                    font_size: "15px",
-                    color: "#334155",
-                    margin_bottom: "14px",
-                    "Shares parent local signal directly: {count}"
-                }
-                button {
-                    padding: "12px 16px",
-                    background_color: "#2563EB",
-                    border_radius: "8px",
-                    color: "#FFFFFF",
-                    font_size: "15px",
-                    onclick: move |_| count += 1,
-                    "+1 Local Count"
-                }
-            }
-
-            Modal {
-                open: show_sheet(),
-                presentation: ModalPresentation::Sheet,
-                title: "Bottom Sheet",
-                onclose: move |_| show_sheet.set(false),
-                p {
-                    font_size: "15px",
-                    color: "#334155",
-                    margin_bottom: "14px",
-                    "Anchored bottom sheet inside the same LynxView. Count = {count}"
-                }
-                button {
-                    padding: "12px 16px",
-                    background_color: "#0D9488",
-                    border_radius: "8px",
-                    color: "#FFFFFF",
-                    font_size: "15px",
-                    onclick: move |_| count += 10,
-                    "+10 Local Count"
+            if show_sheet() {
+                Window {
+                    title: "System Sheet",
+                    width: 360.0,
+                    height: 280.0,
+                    presentation: WindowPresentation::Sheet,
+                    background_color: 0xFFFF_FFFFu32,
+                    onclose: move |_| show_sheet.set(false),
+                    content: sheet_content.clone(),
                 }
             }
 
             if show_window() {
                 Window {
-                    title: "Child Window (Independent LynxView)",
+                    title: "Child Window",
                     width: 340.0,
                     height: 420.0,
+                    presentation: WindowPresentation::Window,
                     background_color: 0xFF0F_172Au32,
                     onclose: move |_| show_window.set(false),
                     content: child_content.clone(),
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn SystemDialogPage() -> Element {
+    let mut taps = use_signal(|| 0i64);
+
+    rsx! {
+        div {
+            width: "100%",
+            height: "100%",
+            background_color: "#FFFFFF",
+            padding: "22px",
+            display: "flex",
+            flex_direction: "column",
+            justify_content: "center",
+            p {
+                font_size: "20px",
+                font_weight: "bold",
+                color: "#0F172A",
+                margin_bottom: "8px",
+                "System Dialog"
+            }
+            p {
+                font_size: "14px",
+                color: "#475569",
+                margin_bottom: "16px",
+                "Android system Dialog / macOS floating dialog (taps: {taps})"
+            }
+            button {
+                padding: "12px 16px",
+                background_color: "#2563EB",
+                border_radius: "8px",
+                color: "#FFFFFF",
+                font_size: "15px",
+                onclick: move |_| taps += 1,
+                "+1 inside System Dialog"
+            }
+        }
+    }
+}
+
+#[component]
+fn SystemSheetPage() -> Element {
+    let mut taps = use_signal(|| 0i64);
+
+    rsx! {
+        div {
+            width: "100%",
+            height: "100%",
+            background_color: "#FFFFFF",
+            padding: "22px",
+            display: "flex",
+            flex_direction: "column",
+            justify_content: "center",
+            p {
+                font_size: "20px",
+                font_weight: "bold",
+                color: "#0F172A",
+                margin_bottom: "8px",
+                "System Sheet"
+            }
+            p {
+                font_size: "14px",
+                color: "#475569",
+                margin_bottom: "16px",
+                "Android bottom Dialog / macOS attached sheet (taps: {taps})"
+            }
+            button {
+                padding: "12px 16px",
+                background_color: "#0D9488",
+                border_radius: "8px",
+                color: "#FFFFFF",
+                font_size: "15px",
+                onclick: move |_| taps += 1,
+                "+1 inside System Sheet"
             }
         }
     }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lynx_renderer::{Error, HostId, RendererApi, Status, sys};
 
-use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig};
+use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
 
 const RTLD_LAZY: c_int = 0x0001;
 const RTLD_NOLOAD: c_int = 0x0004;
@@ -239,6 +239,11 @@ impl PlatformApp for AndroidRuntimeBridge {
 
         let c_title = CString::new(config.title).unwrap_or_else(|_| CString::new("Lynx").unwrap());
         let j_title = unsafe { new_str(env, c_title.as_ptr()) };
+        let presentation_code: i32 = match config.presentation {
+            WindowPresentation::Window => 0,
+            WindowPresentation::Dialog => 1,
+            WindowPresentation::Sheet => 2,
+        };
         let (has_bg, bg_argb) = match config.background_color {
             Some(c) => (1u8, c as i32),
             None => (0u8, 0i32),
@@ -246,6 +251,9 @@ impl PlatformApp for AndroidRuntimeBridge {
         let args = [
             JValue { j: id as i64 },
             JValue { l: j_title },
+            JValue {
+                i: presentation_code,
+            },
             JValue { z: has_bg },
             JValue { i: bg_argb },
         ];
@@ -352,7 +360,7 @@ pub mod __jni_runtime {
                 env,
                 cls,
                 c"openWindow".as_ptr(),
-                c"(JLjava/lang/String;ZI)V".as_ptr(),
+                c"(JLjava/lang/String;IZI)V".as_ptr(),
             )
         };
         let close_mid = unsafe { get_mid(env, cls, c"closeWindow".as_ptr(), c"(J)V".as_ptr()) };
