@@ -325,7 +325,7 @@ thread_local! {
 struct FirstFrameGate {
     revealed: AtomicBool,
     closed: AtomicBool,
-    controller_ptr: usize,
+    window_id: u64,
 }
 
 impl FirstFrameGate {
@@ -367,8 +367,10 @@ extern "C" fn reveal_window_on_main(ctx: *mut c_void) {
     if gate.closed.load(Ordering::Acquire) {
         return;
     }
-    let controller = unsafe { &*(gate.controller_ptr as *const LynxWindowController) };
-    controller.reveal_window();
+    let controller = MAC_WINDOWS.with(|map| map.borrow().get(&gate.window_id).cloned());
+    if let Some(controller) = controller {
+        controller.reveal_window();
+    }
 }
 
 struct WindowInner {
@@ -543,44 +545,50 @@ impl LynxWindowController {
         host.mount_erased(page)?;
         inner.host = Some(host);
 
-        let mut defer_reveal = false;
-        if let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
-            inner.dylib.view_client_create,
-            inner.dylib.view_client_get_user_data,
-            inner.dylib.view_client_bind_on_frame_timing,
-            inner.dylib.view_add_client,
-        ) {
-            let _ = CLIENT_GET_USER_DATA.set(get_ud);
-            let gate = Arc::new(FirstFrameGate {
-                revealed: AtomicBool::new(false),
-                closed: AtomicBool::new(false),
-                controller_ptr: (self as *const Self) as usize,
-            });
-            let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
-            let client = unsafe { client_create(gate_ptr) };
-            if !client.is_null() {
-                unsafe {
-                    bind_frame_timing(client, on_first_frame_timing);
-                    add_client(view, client);
-                }
-                inner.lynx_client = client;
-                let timeout_gate = Arc::clone(&gate);
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(250));
-                    timeout_gate.trigger_reveal();
-                });
-                inner.first_frame_gate = Some(gate);
-                defer_reveal = true;
-            }
-        }
-
         let sheet_parent = if config.presentation == WindowPresentation::Sheet {
             app.keyWindow().or_else(|| app.mainWindow())
         } else {
             None
         };
 
+        let mut defer_reveal = false;
+        if sheet_parent.is_none() {
+            if let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
+                inner.dylib.view_client_create,
+                inner.dylib.view_client_get_user_data,
+                inner.dylib.view_client_bind_on_frame_timing,
+                inner.dylib.view_add_client,
+            ) {
+                let _ = CLIENT_GET_USER_DATA.set(get_ud);
+                let gate = Arc::new(FirstFrameGate {
+                    revealed: AtomicBool::new(false),
+                    closed: AtomicBool::new(false),
+                    window_id: inner.window_id,
+                });
+                let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
+                let client = unsafe { client_create(gate_ptr) };
+                if !client.is_null() {
+                    unsafe {
+                        bind_frame_timing(client, on_first_frame_timing);
+                        add_client(view, client);
+                    }
+                    inner.lynx_client = client;
+                    let timeout_gate = Arc::clone(&gate);
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(250));
+                        timeout_gate.trigger_reveal();
+                    });
+                    inner.first_frame_gate = Some(gate);
+                    defer_reveal = true;
+                }
+            }
+        }
+
         if let Some(parent) = sheet_parent {
+            inner.sheet_parent = Some(parent.clone());
+            inner.window = Some(window.clone());
+            drop(inner);
+
             // Attach as a native macOS sheet sliding down from the parent window's titlebar.
             unsafe {
                 let _: () = msg_send![
@@ -589,9 +597,6 @@ impl LynxWindowController {
                     completionHandler: std::ptr::null::<c_void>()
                 ];
             }
-            inner.sheet_parent = Some(parent);
-            inner.window = Some(window);
-            drop(inner);
         } else {
             if defer_reveal {
                 window.setAlphaValue(0.0);
@@ -600,10 +605,10 @@ impl LynxWindowController {
                 // Float dialog above standard app windows.
                 window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
             }
-            window.makeKeyAndOrderFront(None);
-            inner.window = Some(window);
+            inner.window = Some(window.clone());
             drop(inner);
 
+            window.makeKeyAndOrderFront(None);
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
         }

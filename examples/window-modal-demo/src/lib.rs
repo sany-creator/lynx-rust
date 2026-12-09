@@ -3,9 +3,14 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use lynx_dioxus::prelude::*;
 use lynx_host::WindowPresentation;
 use lynx_host::dioxus::{Window, WindowContent, with_host_app};
+
+#[derive(Clone)]
+struct DismissCallback(Arc<dyn Fn() + Send + Sync>);
 
 /// Builds the root [`DioxusApp`] with [`lynx_host::HostApp`] injected into context.
 pub fn root_app(app: &lynx_host::HostApp) -> DioxusApp {
@@ -14,12 +19,33 @@ pub fn root_app(app: &lynx_host::HostApp) -> DioxusApp {
 
 #[component]
 pub fn MainPage() -> Element {
-    let mut show_dialog = use_signal(|| false);
-    let mut show_sheet = use_signal(|| false);
+    let mut show_dialog = use_signal_sync(|| false);
+    let mut show_sheet = use_signal_sync(|| false);
     let mut show_window = use_signal(|| false);
+    let bridge = use_lynx_bridge();
 
-    let dialog_content = use_hook(|| WindowContent::new(|| DioxusApp::new(SystemDialogPage)));
-    let sheet_content = use_hook(|| WindowContent::new(|| DioxusApp::new(SystemSheetPage)));
+    let dialog_content = use_hook(|| {
+        let bridge_cb = bridge.clone();
+        WindowContent::new(move || {
+            let b = bridge_cb.clone();
+            DioxusApp::new(SystemDialogPage).with_context(DismissCallback(Arc::new(move || {
+                let mut sig = show_dialog;
+                sig.set(false);
+                let _ = b.schedule_render();
+            })))
+        })
+    });
+    let sheet_content = use_hook(|| {
+        let bridge_cb = bridge.clone();
+        WindowContent::new(move || {
+            let b = bridge_cb.clone();
+            DioxusApp::new(SystemSheetPage).with_context(DismissCallback(Arc::new(move || {
+                let mut sig = show_sheet;
+                sig.set(false);
+                let _ = b.schedule_render();
+            })))
+        })
+    });
     let child_content = use_hook(|| WindowContent::new(|| DioxusApp::new(ChildWindowPage)));
 
     rsx! {
@@ -134,6 +160,7 @@ pub fn MainPage() -> Element {
 #[component]
 fn SystemDialogPage() -> Element {
     let mut taps = use_signal(|| 0i64);
+    let dismiss = use_context::<DismissCallback>();
 
     rsx! {
         div {
@@ -159,12 +186,22 @@ fn SystemDialogPage() -> Element {
             }
             button {
                 padding: "12px 16px",
+                margin_bottom: "10px",
                 background_color: "#2563EB",
                 border_radius: "8px",
                 color: "#FFFFFF",
                 font_size: "15px",
                 onclick: move |_| taps += 1,
                 "+1 inside System Dialog"
+            }
+            button {
+                padding: "10px 16px",
+                background_color: "#E2E8F0",
+                border_radius: "8px",
+                color: "#0F172A",
+                font_size: "14px",
+                onclick: move |_| (dismiss.0)(),
+                "Close Dialog"
             }
         }
     }
@@ -173,6 +210,7 @@ fn SystemDialogPage() -> Element {
 #[component]
 fn SystemSheetPage() -> Element {
     let mut taps = use_signal(|| 0i64);
+    let dismiss = use_context::<DismissCallback>();
 
     rsx! {
         div {
@@ -198,12 +236,22 @@ fn SystemSheetPage() -> Element {
             }
             button {
                 padding: "12px 16px",
+                margin_bottom: "10px",
                 background_color: "#0D9488",
                 border_radius: "8px",
                 color: "#FFFFFF",
                 font_size: "15px",
                 onclick: move |_| taps += 1,
                 "+1 inside System Sheet"
+            }
+            button {
+                padding: "10px 16px",
+                background_color: "#E2E8F0",
+                border_radius: "8px",
+                color: "#0F172A",
+                font_size: "14px",
+                onclick: move |_| (dismiss.0)(),
+                "Done"
             }
         }
     }
