@@ -18,7 +18,6 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly ROOT_DIR
 readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
 readonly HAB_EXECUTABLE="$ROOT_DIR/.deps/android/hab/hab.pex"
-readonly PRIMJS_REPOSITORY="$ROOT_DIR/.deps/android/primjs-m2"
 readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-0df14207}"
 
 PLATFORM=""
@@ -263,7 +262,6 @@ EOF
 
 build_android() {
   apply_lynx_patches
-  "$ROOT_DIR/scripts/prepare-primjs.sh" "$PRIMJS_REPOSITORY"
   sync_lynx_deps
 
   printf '==> Building Android native-renderer AARs (arm64-v8a)\n'
@@ -273,9 +271,7 @@ build_android() {
     # shellcheck disable=SC1091
     source tools/envsetup.sh
     set -u
-    export YEW_LYNX_PRIMJS_REPO="$PRIMJS_REPOSITORY"
     platform/android/gradlew -p platform/android \
-      --init-script "$ROOT_DIR/android/lynx-repositories.init.gradle" \
       :ServiceAPI:assembleNoasanRelease \
       :LynxBase:assembleNoasanRelease \
       :LynxGfx:assembleNoasanRelease \
