@@ -25,6 +25,11 @@ class LauncherActivity : Activity() {
                 finish()
                 return
             }
+            MODE_DEMO -> {
+                nativeOpenWindowModalDemo()
+                finish()
+                return
+            }
         }
 
         val padding = (24 * resources.displayMetrics.density).toInt()
@@ -50,6 +55,10 @@ class LauncherActivity : Activity() {
                     nativeOpenWasm(bytes)
                 }
             }, buttonLayout(padding / 2))
+            addView(Button(this@LauncherActivity).apply {
+                text = "Open <Window> + <Modal> Demo"
+                setOnClickListener { nativeOpenWindowModalDemo() }
+            }, buttonLayout(padding / 2))
         })
     }
 
@@ -62,11 +71,15 @@ class LauncherActivity : Activity() {
         const val EXTRA_MODE = "mode"
         const val MODE_NATIVE = "native"
         const val MODE_WASM = "wasm"
+        const val MODE_DEMO = "demo"
 
         @JvmStatic
         private external fun nativeOpenCalculator()
 
         @JvmStatic
         private external fun nativeOpenWasm(wasmBytes: ByteArray)
+
+        @JvmStatic
+        private external fun nativeOpenWindowModalDemo()
     }
 }

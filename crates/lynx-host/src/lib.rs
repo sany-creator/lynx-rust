@@ -17,6 +17,8 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(feature = "dioxus")]
+pub mod dioxus;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -47,7 +49,7 @@ pub(crate) trait PlatformApp: Send + Sync {
 }
 
 /// Cross-platform window / activity configuration for [`HostApp::open`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WindowConfig {
     pub title: String,
     pub width: f64,
@@ -59,6 +61,23 @@ pub struct WindowConfig {
     pub lynx_dylib_path: Option<PathBuf>,
     /// Optional explicit path to `icudtl.dat` (desktop).
     pub icu_data_path: Option<PathBuf>,
+    /// Optional callback invoked when the window / activity is closed (e.g. macOS close button
+    /// or Android Back navigation).
+    pub on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for WindowConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowConfig")
+            .field("title", &self.title)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("background_color", &self.background_color)
+            .field("lynx_dylib_path", &self.lynx_dylib_path)
+            .field("icu_data_path", &self.icu_data_path)
+            .field("on_close", &self.on_close.is_some())
+            .finish()
+    }
 }
 
 impl Default for WindowConfig {
@@ -70,6 +89,7 @@ impl Default for WindowConfig {
             background_color: None,
             lynx_dylib_path: None,
             icu_data_path: None,
+            on_close: None,
         }
     }
 }
@@ -88,6 +108,11 @@ impl WindowConfig {
 
     pub fn with_background_color(mut self, argb: u32) -> Self {
         self.background_color = Some(argb);
+        self
+    }
+
+    pub fn with_on_close(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_close = Some(Arc::new(callback));
         self
     }
 }

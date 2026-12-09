@@ -19,13 +19,25 @@ use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_
 use crate::mutations::{BridgeState, MutationWriter};
 
 /// Options passed to [`mount_with_options`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct MountOptions {
     /// Compiled Lynx CSS fragments (`application/vnd.lynx.css-fragment+v1`) to install on the
     /// renderer before the initial `VirtualDom::rebuild`.
     pub compiled_style_sheets: Vec<Vec<u8>>,
     /// Plain CSS stylesheets (`text/css`, supported on hosts advertising `Capabilities::TEXT_CSS`).
     pub text_style_sheets: Vec<String>,
+    /// Closures invoked inside `ScopeId::ROOT` before initial rebuild to provide root contexts.
+    pub(crate) context_providers: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for MountOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MountOptions")
+            .field("compiled_style_sheets", &self.compiled_style_sheets.len())
+            .field("text_style_sheets", &self.text_style_sheets.len())
+            .field("context_providers", &self.context_providers.len())
+            .finish()
+    }
 }
 
 impl MountOptions {
@@ -38,6 +50,15 @@ impl MountOptions {
     /// Adds a precompiled Lynx CSS fragment (`application/vnd.lynx.css-fragment+v1`).
     pub fn with_compiled_css(mut self, fragment: impl Into<Vec<u8>>) -> Self {
         self.compiled_style_sheets.push(fragment.into());
+        self
+    }
+
+    /// Provides a `Clone + Send + Sync + 'static` value into the Dioxus root scope context
+    /// (`use_context::<T>()`).
+    pub fn with_context<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.context_providers.push(Arc::new(move || {
+            dioxus_core::provide_context(value.clone());
+        }));
         self
     }
 }
@@ -143,6 +164,9 @@ impl DioxusHandler {
         };
         vdom.in_scope(ScopeId::ROOT, || {
             dioxus_core::provide_context(lynx_bridge);
+            for provider in &options.context_providers {
+                provider();
+            }
         });
 
         let mut bridge = BridgeState::new(ctx.root());
@@ -349,6 +373,11 @@ impl DioxusApp {
 
     pub fn with_compiled_css(mut self, fragment: impl Into<Vec<u8>>) -> Self {
         self.options = self.options.with_compiled_css(fragment);
+        self
+    }
+
+    pub fn with_context<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.options = self.options.with_context(value);
         self
     }
 }

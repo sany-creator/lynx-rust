@@ -11,6 +11,7 @@ members = [
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",
   "examples/wasm-runner",
+  "examples/window-modal-demo",
   "examples/android-bridge",
 ]
 exclude = [".deps/yew"]

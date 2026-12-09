@@ -12,10 +12,12 @@
 
 #![forbid(unsafe_code)]
 
+mod components;
 mod events;
 mod mutations;
 mod runtime;
 
+pub use components::{Modal, ModalPresentation};
 pub use dioxus_hooks;
 pub use dioxus_html;
 pub use dioxus_html as dioxus_elements;
@@ -132,6 +134,7 @@ macro_rules! export {
 }
 
 pub mod prelude {
+    pub use crate::components::{Modal, ModalPresentation};
     pub use crate::events::LynxEventData;
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::runtime::{DioxusApp, mount, mount_with_options};

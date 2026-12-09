@@ -29,6 +29,21 @@ mod demo_triggers {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWindowModalDemo(
+        _env: *mut c_void,
+        _class: *mut c_void,
+    ) {
+        if let Some(app) = lynx_host::android::app() {
+            let _ = app.open(
+                WindowConfig::default()
+                    .with_title("Window & Modal Demo")
+                    .with_background_color(0xFFF8_FAFC),
+                lynx_window_modal_demo::root_app(&app),
+            );
+        }
+    }
+
+    #[unsafe(no_mangle)]
     pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWasm(
         env: *mut c_void,
         _class: *mut c_void,

@@ -175,6 +175,11 @@ pub unsafe fn read_jbyte_array(env: *mut c_void, array: *mut c_void) -> Vec<u8> 
 
 // ---- Android PlatformApp Implementation ----
 
+struct WindowEntry {
+    slot: WindowSlot,
+    on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
 enum WindowSlot {
     Pending(BoxedMountable),
     Live(Host),
@@ -185,7 +190,7 @@ struct AndroidRuntimeBridge {
     runtime_global: *mut c_void,
     open_window_mid: *mut c_void,
     close_window_mid: *mut c_void,
-    windows: Mutex<HashMap<u64, WindowSlot>>,
+    windows: Mutex<HashMap<u64, WindowEntry>>,
 }
 
 // SAFETY: `vm`, `runtime_global` (GlobalRef), and `jmethodID`s are process-wide and thread-safe
@@ -205,7 +210,13 @@ impl PlatformApp for AndroidRuntimeBridge {
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
         {
             let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-            map.insert(id, WindowSlot::Pending(page));
+            map.insert(
+                id,
+                WindowEntry {
+                    slot: WindowSlot::Pending(page),
+                    on_close: config.on_close.clone(),
+                },
+            );
         }
         let Some(env) = (unsafe { get_jni_env(self.vm) }) else {
             self.windows
@@ -259,7 +270,7 @@ impl PlatformApp for AndroidRuntimeBridge {
 
     fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error> {
         let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get_mut(&id) {
+        match map.get_mut(&id).map(|e| &mut e.slot) {
             Some(WindowSlot::Pending(slot)) => {
                 *slot = page;
                 Ok(())
@@ -372,13 +383,16 @@ pub mod __jni_runtime {
             return 0;
         };
         let id = window_id as u64;
-        let pending = {
+        let (pending, on_close) = {
             let mut map = bridge.windows.lock().unwrap_or_else(|e| e.into_inner());
             match map.remove(&id) {
-                Some(WindowSlot::Pending(page)) => page,
+                Some(WindowEntry {
+                    slot: WindowSlot::Pending(page),
+                    on_close,
+                }) => (page, on_close),
                 other => {
-                    if let Some(slot) = other {
-                        map.insert(id, slot);
+                    if let Some(entry) = other {
+                        map.insert(id, entry);
                     }
                     log_error(&format!("attach_window: no pending page for window {id}"));
                     return 0;
@@ -397,11 +411,13 @@ pub mod __jni_runtime {
             log_error(&format!("attach_window({id}) mount failed: {err}"));
             return 0;
         }
-        bridge
-            .windows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, WindowSlot::Live(host));
+        bridge.windows.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            id,
+            WindowEntry {
+                slot: WindowSlot::Live(host),
+                on_close,
+            },
+        );
         1
     }
 
@@ -415,6 +431,12 @@ pub mod __jni_runtime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&(window_id as u64));
-        drop(removed);
+        if let Some(entry) = removed {
+            let on_close = entry.on_close;
+            drop(entry.slot);
+            if let Some(cb) = on_close {
+                cb();
+            }
+        }
     }
 }

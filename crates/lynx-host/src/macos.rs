@@ -380,6 +380,7 @@ struct WindowInner {
     first_frame_gate: Option<Arc<FirstFrameGate>>,
     host_token: u64,
     host: Option<Host>,
+    on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     scale: f64,
 }
 
@@ -426,6 +427,7 @@ impl LynxWindowController {
                 first_frame_gate: None,
                 host_token: 0,
                 host: None,
+                on_close: config.on_close.clone(),
                 scale: 2.0,
             }),
         });
@@ -660,6 +662,7 @@ impl LynxWindowController {
         let release_client = inner.dylib.view_client_release;
         let release = inner.dylib.view_release;
         let window = inner.window.take();
+        let on_close = inner.on_close.take();
         drop(inner);
 
         drop(host);
@@ -687,6 +690,9 @@ impl LynxWindowController {
         MAC_WINDOWS.with(|map| {
             map.borrow_mut().remove(&window_id);
         });
+        if let Some(on_close) = on_close {
+            on_close();
+        }
     }
 }
 

@@ -443,6 +443,7 @@ dependencies = [
  "lynx-dioxus-calculator",
  "lynx-host",
  "lynx-wasm-host",
+ "lynx-window-modal-demo",
 ]
 
 [[package]]
@@ -488,6 +489,7 @@ dependencies = [
 name = "lynx-host"
 version = "0.1.0"
 dependencies = [
+ "lynx-dioxus",
  "lynx-renderer",
  "objc2",
  "objc2-app-kit",
@@ -526,6 +528,14 @@ version = "0.1.0"
 dependencies = [
  "lynx-host",
  "lynx-wasm-host",
+]
+
+[[package]]
+name = "lynx-window-modal-demo"
+version = "0.1.0"
+dependencies = [
+ "lynx-dioxus",
+ "lynx-host",
 ]
 
 [[package]]
