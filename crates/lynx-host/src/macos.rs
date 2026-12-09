@@ -546,7 +546,13 @@ impl LynxWindowController {
         inner.host = Some(host);
 
         let sheet_parent = if config.presentation == WindowPresentation::Sheet {
-            app.keyWindow().or_else(|| app.mainWindow())
+            app.keyWindow().or_else(|| app.mainWindow()).or_else(|| {
+                MAC_WINDOWS.with(|map| {
+                    map.borrow()
+                        .values()
+                        .find_map(|ctrl| ctrl.ivars().inner.try_borrow().ok()?.window.clone())
+                })
+            })
         } else {
             None
         };
@@ -590,13 +596,7 @@ impl LynxWindowController {
             drop(inner);
 
             // Attach as a native macOS sheet sliding down from the parent window's titlebar.
-            unsafe {
-                let _: () = msg_send![
-                    &*parent,
-                    beginSheet: &*window,
-                    completionHandler: std::ptr::null::<c_void>()
-                ];
-            }
+            parent.beginSheet_completionHandler(&window, None);
         } else {
             if defer_reveal {
                 window.setAlphaValue(0.0);
@@ -635,9 +635,7 @@ impl LynxWindowController {
         };
         if let Some(window) = window {
             if let Some(parent) = sheet_parent {
-                unsafe {
-                    let _: () = msg_send![&*parent, endSheet: &*window];
-                }
+                parent.endSheet(&window);
                 self.handle_close();
             } else {
                 window.close();
