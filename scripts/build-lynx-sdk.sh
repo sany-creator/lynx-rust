@@ -100,7 +100,8 @@ sync_lynx_deps() {
     printf '==> Skipping hab sync (--skip-sync)\n'
     return 0
   fi
-  printf '==> Materializing Habitat and syncing third_party/lynx dependencies\n'
+  local -a extra_args=("$@")
+  printf '==> Materializing Habitat and syncing third_party/lynx dependencies (%s)\n' "${extra_args[*]:-default}"
   "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
   (
     cd -- "$LYNX_SOURCE_DIR"
@@ -110,7 +111,7 @@ sync_lynx_deps() {
     set -u
     local attempt
     for attempt in 1 2 3; do
-      if "$HAB_EXECUTABLE" sync .; then
+      if "$HAB_EXECUTABLE" sync . ${extra_args[@]+"${extra_args[@]}"}; then
         break
       fi
       if ((attempt == 3)); then
@@ -154,7 +155,7 @@ build_macos() {
   fi
 
   apply_lynx_patches
-  sync_lynx_deps
+  sync_lynx_deps --target clay
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
   mkdir -p -- "$out_dir"
