@@ -259,6 +259,11 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
                 out.push(local);
             }
             if let Some(found) =
+                find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/libLynx.dylib")
+            {
+                out.push(found);
+            }
+            if let Some(found) =
                 find_upwards(exe_dir, "third_party/lynx/out/clay_macos/libLynx.dylib")
             {
                 out.push(found);
@@ -266,9 +271,14 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        if let Some(found) = find_upwards(&cwd, "third_party/lynx/out/clay_macos/libLynx.dylib") {
-            if !out.contains(&found) {
-                out.push(found);
+        for rel in [
+            ".deps/lynx-sdk/current/macos/libLynx.dylib",
+            "third_party/lynx/out/clay_macos/libLynx.dylib",
+        ] {
+            if let Some(found) = find_upwards(&cwd, rel) {
+                if !out.contains(&found) {
+                    out.push(found);
+                }
             }
         }
     }
@@ -294,6 +304,11 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             if res.is_file() {
                 return Some(res);
             }
+            if let Some(found) =
+                find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/icudtl.dat")
+            {
+                return Some(found);
+            }
             if let Some(found) = find_upwards(
                 exe_dir,
                 "third_party/lynx/third_party/icu/flutter/icudtl.dat",
@@ -303,10 +318,13 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        if let Some(found) =
-            find_upwards(&cwd, "third_party/lynx/third_party/icu/flutter/icudtl.dat")
-        {
-            return Some(found);
+        for rel in [
+            ".deps/lynx-sdk/current/macos/icudtl.dat",
+            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
+        ] {
+            if let Some(found) = find_upwards(&cwd, rel) {
+                return Some(found);
+            }
         }
     }
     None

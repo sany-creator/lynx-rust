@@ -32,6 +32,12 @@ val cargoExecutable = localProperties.getProperty("cargo.path")
 
 allprojects {
     repositories {
+        val prebuiltMavenDir = repositoryRoot.resolve(".deps/lynx-sdk/current/android/maven")
+        if (prebuiltMavenDir.isDirectory) {
+            maven {
+                url = uri(prebuiltMavenDir)
+            }
+        }
         maven {
             url = uri(
                 repositoryRoot.resolve(
