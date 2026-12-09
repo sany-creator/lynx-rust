@@ -110,6 +110,14 @@ jobs:
       - name: Initialize third_party/lynx submodule
         run: git submodule update --init --depth 1 third_party/lynx
 
+      - name: Install Node.js and pnpm
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pnpm
+        run: corepack enable || npm install -g pnpm
+
       - name: Install Lynx Python dependencies
         run: >-
           python3 -m pip install --break-system-packages -r third_party/lynx/tools/vpython_tools/requirements.txt

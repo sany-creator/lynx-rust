@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly ROOT_DIR
-readonly LYNX_DIR="$ROOT_DIR/third_party/lynx"
+readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
 readonly HAB_EXECUTABLE="$ROOT_DIR/.deps/android/hab/hab.pex"
 readonly PRIMJS_REPOSITORY="$ROOT_DIR/.deps/android/primjs-m2"
 readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-0df14207}"
@@ -87,9 +87,9 @@ apply_lynx_patches() {
     patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
     [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
     local patch_file="$ROOT_DIR/patches/lynx/$patch_name"
-    if git -C "$LYNX_DIR" apply --check "$patch_file" 2>/dev/null; then
+    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
       printf '    applying %s\n' "$patch_name"
-      git -C "$LYNX_DIR" apply "$patch_file"
+      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
     else
       printf '    already applied (or present in working tree): %s\n' "$patch_name"
     fi
@@ -104,7 +104,7 @@ sync_lynx_deps() {
   printf '==> Materializing Habitat and syncing third_party/lynx dependencies\n'
   "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
   (
-    cd -- "$LYNX_DIR"
+    cd -- "$LYNX_SOURCE_DIR"
     set +u
     # shellcheck disable=SC1091
     source tools/envsetup.sh
@@ -147,7 +147,7 @@ build_macos() {
   apply_lynx_patches
   sync_lynx_deps
 
-  local out_dir="$LYNX_DIR/out/clay_macos"
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
   mkdir -p -- "$out_dir"
   cat >"$out_dir/args.gn" <<'EOF'
 desktop_enable_embedder_layer = true
@@ -190,7 +190,7 @@ EOF
 
   printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
   (
-    cd -- "$LYNX_DIR"
+    cd -- "$LYNX_SOURCE_DIR"
     set +u
     # shellcheck disable=SC1091
     source tools/envsetup.sh
@@ -200,7 +200,7 @@ EOF
   )
 
   local dylib_src="$out_dir/libLynx.dylib"
-  local icu_src="$LYNX_DIR/third_party/icu/flutter/icudtl.dat"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
   [[ -f "$dylib_src" ]] || { printf 'Missing %s\n' "$dylib_src" >&2; exit 1; }
   [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
 
@@ -268,7 +268,7 @@ build_android() {
 
   printf '==> Building Android native-renderer AARs (arm64-v8a)\n'
   (
-    cd -- "$LYNX_DIR"
+    cd -- "$LYNX_SOURCE_DIR"
     set +u
     # shellcheck disable=SC1091
     source tools/envsetup.sh
@@ -296,19 +296,19 @@ build_android() {
   mkdir -p -- "$maven_dir" "$jni_dir"
 
   publish_android_aar "$maven_dir" service-api \
-    "$LYNX_DIR/platform/android/service_api/build/outputs/aar/ServiceAPI-noasan-release.aar" \
+    "$LYNX_SOURCE_DIR/platform/android/service_api/build/outputs/aar/ServiceAPI-noasan-release.aar" \
     "$(maven_dep androidx.annotation annotation 1.0.0 runtime)"
 
   publish_android_aar "$maven_dir" lynx-base \
-    "$LYNX_DIR/base/platform/android/build/outputs/aar/LynxBase-noasan-release.aar" \
+    "$LYNX_SOURCE_DIR/base/platform/android/build/outputs/aar/LynxBase-noasan-release.aar" \
     "$(maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile)"
 
   publish_android_aar "$maven_dir" lynx-gfx \
-    "$LYNX_DIR/gfx/platform/android/build/outputs/aar/LynxGfx-noasan-release.aar" \
+    "$LYNX_SOURCE_DIR/gfx/platform/android/build/outputs/aar/LynxGfx-noasan-release.aar" \
     "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
 
   publish_android_aar "$maven_dir" lynx-trace \
-    "$LYNX_DIR/base/trace/android/build/outputs/aar/LynxTrace-noasan-release.aar" \
+    "$LYNX_SOURCE_DIR/base/trace/android/build/outputs/aar/LynxTrace-noasan-release.aar" \
     "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
 
   local native_deps
@@ -320,10 +320,10 @@ build_android() {
     maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile
   })"
   publish_android_aar "$maven_dir" lynx-native-renderer \
-    "$LYNX_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar" \
+    "$LYNX_SOURCE_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar" \
     "$native_deps"
 
-  local primjs_src="$LYNX_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
+  local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
   for lib in libquick.so libnapi.so; do
     [[ -f "$primjs_src/$lib" ]] || { printf 'Missing %s\n' "$primjs_src/$lib" >&2; exit 1; }
     cp -- "$primjs_src/$lib" "$jni_dir/$lib"
