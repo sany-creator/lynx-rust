@@ -198,10 +198,10 @@ jobs:
           SDK_TAG: ${{ needs.plan.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "$SDK_TAG" >/dev/null 2>&1; then
+          if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for asset in lynx-sdk-macos-arm64.tar.gz lynx-sdk-android-arm64.tar.gz; do
               if [[ ! -f "dist/$asset" ]]; then
-                gh release download "$SDK_TAG" -p "$asset" -D dist || true
+                gh release download "$SDK_TAG" -R "$GITHUB_REPOSITORY" -p "$asset" -D dist || true
               fi
             done
           fi
@@ -217,10 +217,12 @@ jobs:
         run: |
           set -euo pipefail
           NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `yew-lynx`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
-          if gh release view "$SDK_TAG" >/dev/null 2>&1; then
-            gh release upload "$SDK_TAG" dist/* --clobber
+          if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
           else
             gh release create "$SDK_TAG" dist/* \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "Lynx SDK ($SDK_TAG)" \
               --notes "$NOTES" \
               --prerelease
