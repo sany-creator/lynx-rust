@@ -19,7 +19,7 @@ Dioxus 0.7 backend built directly on [`lynx-renderer`](../lynx-renderer).
 
 ## Styling & CSS Stylesheets
 
-All CSS selector matching, cascade, shorthand parsing, and inheritance are handled natively by **Lynx C++** (zero CSS engine logic in Rust):
+All CSS selector matching, cascade, shorthand parsing, and inheritance are handled natively by **LynxEngine** (zero CSS engine logic in Rust):
 
 - **Compiled CSS (`application/vnd.lynx.css-fragment+v1`)**: Compile `.css` files at build time with [`lynx-css-build`](../lynx-css-build) + `lynx-cssc` (see [`LYNX_CSSC.md`](../../LYNX_CSSC.md)) and install via `MountOptions::with_compiled_css(...)`.
 - **Inline styles**: Both Dioxus style attribute sugar (`background_color: "#2563EB"`, `padding_left: "12px"`) and `style: "..."` map directly to `ctx.set_style` / `ctx.reset_style`.

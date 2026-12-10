@@ -44,7 +44,7 @@
 
 ### 核心设计原则
 
-1. **C++ 单数据源（SSOT）**：节点直接使用 Lynx Core 原生 `int32_t` sign（`SignId`），Rust 与 Wasm 侧不维护 Shadow DOM，不做指令批处理序列化。
+1. **LynxEngine 单数据源（SSOT）**：节点直接使用 LynxEngine 原生 `int32_t` sign（`SignId`），Rust 与 Wasm 侧不维护 Shadow DOM，不做指令批处理序列化。
 2. **20 个正交原语 + 版本化扩展**：`include/lynx_renderer.h` 只保留不可再分的保留模式原语；只读查询（`"lynx.element_query"` v1）与后续能力通过 `get_extension` 扩展。
 3. **静/动双模式统一挂载（`Mountable`）**：静态编译的 `DioxusApp` 与动态加载的 `WasmApp`（WAMR Fast-Interp 解释执行）均实现 `lynx_renderer::Mountable`，`lynx-host` 在 macOS 与 Android 上以完全一致的方式打开和热替换页面。
 4. **跨平台窗口与原生弹窗抽象**：`HostApp::open(WindowConfig, impl Mountable)` 与声明式 `<Window presentation={Window | Dialog | Sheet}>` 在 macOS 上映射为原生 `NSWindow` / 浮动 Dialog / 附着 Sheet，在 Android 上映射为 `LynxHostActivity` 与系统居中/底部 `Dialog`。
@@ -63,7 +63,7 @@
 | **SDK 分发** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh)、[`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | 预编译 macOS / Android Lynx SDK 拉取与 CI/本地构建脚本 | [体积优化方案](docs/lynx-sdk-size-optimization.md) |
 | **示例** | [`examples/window-modal-demo`](examples/window-modal-demo)、[`examples/dioxus-calculator`](examples/dioxus-calculator)、[`examples/wasm-runner`](examples/wasm-runner)、[`examples/android`](examples/android) | 多窗口/弹窗示例、原生+Wasm 计算器、Android 示例 App | — |
 
-## 快速开始（无需本地编译 C++）
+## 快速开始（无需本地编译 LynxEngine）
 
 ### 1. 运行全套单测与 Lint
 
@@ -77,7 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ### 2. 拉取预编译 SDK 并在 macOS Clay 运行
 
-从 GitHub Releases 下载与当前提交匹配的预编译 Lynx SDK（无需克隆 `third_party/lynx` submodule，无需编译 C++）：
+从 GitHub Releases 下载与当前提交匹配的预编译 Lynx SDK（无需克隆 `third_party/lynx` submodule，无需本地编译 LynxEngine）：
 
 ```bash
 ./scripts/fetch-lynx-sdk.sh --platform macos
@@ -112,7 +112,7 @@ cargo build -p lynx-android-bridge --target aarch64-linux-android --release
 3. `0003-Add-Android-native-renderer-host-LynxJNI.patch` — Android `LynxView` 宿主注册
 4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` — Clay embedder 宿主 CAPI（`lynx_view_register_native_renderer_host`）
 
-当 `third_party/lynx` 或 `patches/lynx/` 发生变更时，GitHub Actions（[`.github/workflows/build-lynx-sdk.yml`](.github/workflows/build-lynx-sdk.yml)）会自动构建并发布按内容寻址的 SDK Release（`lynx-sdk-<lynx_sha8>-<patches_sha8>`）；本地改动 C++ 时也可直接运行 `./scripts/build-lynx-sdk.sh --platform macos|android`。
+当 `third_party/lynx` 或 `patches/lynx/` 发生变更时，GitHub Actions（[`.github/workflows/build-lynx-sdk.yml`](.github/workflows/build-lynx-sdk.yml)）会自动构建并发布按内容寻址的 SDK Release（`lynx-sdk-<lynx_sha8>-<patches_sha8>`）；本地改动 LynxEngine 源码或补丁时也可直接运行 `./scripts/build-lynx-sdk.sh --platform macos|android`。
 
 ## 许可证
 

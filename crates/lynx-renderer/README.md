@@ -6,7 +6,7 @@ Full ABI and threading contract specification: **[`docs/native-renderer-api.md`]
 
 ## Architecture Highlights
 
-- **C++ Single Source of Truth (SSOT)**: Elements are addressed directly by Lynx Core's native `sign` (`SignId`, wrapping `int32_t`). No shadow DOM tree or intermediate `CommandBatch`.
+- **LynxEngine Single Source of Truth (SSOT)**: Elements are addressed directly by LynxEngine's native `sign` (`SignId`, wrapping `int32_t`). No shadow DOM tree or intermediate `CommandBatch`.
 - **20 Core Primitives + Versioned Extensions**: Irreducible retained-mode tree, attribute, inline style, stylesheet, event, `invoke`, `flush`, and cross-thread `post` primitives, plus typed read-only layout/tree queries via `"lynx.element_query"` v1 (`ElementQuery`).
 - **Threading Model (Cross-Thread Host, TASM-Affinity State)**:
   - `Renderer<H>` and `Dispatcher<H>` are **`Send + Sync`** — construct, post tasks, and destroy from any thread (UI, Tokio, background workers).

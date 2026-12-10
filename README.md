@@ -44,7 +44,7 @@ The workspace is organized into four clean, independent layers:
 
 ### Core Design Principles
 
-1. **C++ Single Source of Truth (SSOT)**: Elements use Lynx Core's native `int32_t` sign (`SignId`) directly. Rust and Wasm guests never duplicate the DOM tree or buffer commands into a batch wire format.
+1. **LynxEngine Single Source of Truth (SSOT)**: Elements use LynxEngine's native `int32_t` sign (`SignId`) directly. Rust and Wasm guests never duplicate the DOM tree or buffer commands into a batch wire format.
 2. **20 Core Primitives + Versioned Extensions**: Only irreducible retained-mode primitives live in `include/lynx_renderer.h`; read-only queries (`"lynx.element_query"` v1) and future capabilities plug in via `get_extension`.
 3. **Unified Static + Dynamic Mounting (`Mountable`)**: Both `DioxusApp` (compiled natively) and `WasmApp` (`.wasm` bytecode interpreted by WAMR) implement `lynx_renderer::Mountable`, so `lynx-host` opens and hot-replaces them identically across macOS and Android.
 4. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` and declarative `<Window presentation={Window | Dialog | Sheet}>` map cleanly to native `NSWindow` / floating dialog / attached sheet on macOS and `LynxHostActivity` / system `Dialog` on Android.
@@ -63,7 +63,7 @@ The workspace is organized into four clean, independent layers:
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | Prebuilt macOS & Android Lynx SDK download and CI/local build scripts | [Size Optimization Plan](docs/lynx-sdk-size-optimization.md) |
 | **Examples** | [`examples/window-modal-demo`](examples/window-modal-demo), [`examples/dioxus-calculator`](examples/dioxus-calculator), [`examples/wasm-runner`](examples/wasm-runner), [`examples/android`](examples/android) | Multi-window/dialog/sheet demo, native + Wasm calculator, Android APK | — |
 
-## Quick Start (No C++ Build Required)
+## Quick Start (No LynxEngine Build Required)
 
 ### 1. Run Workspace Tests & Lint
 
@@ -77,7 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ### 2. Fetch Prebuilt Lynx SDK & Run on macOS Clay
 
-Download the prebuilt Lynx SDK archive matching the current checkout from GitHub Releases (no `third_party/lynx` submodule clone or C++ build required):
+Download the prebuilt Lynx SDK archive matching the current checkout from GitHub Releases (no `third_party/lynx` submodule clone or local LynxEngine build required):
 
 ```bash
 ./scripts/fetch-lynx-sdk.sh --platform macos
