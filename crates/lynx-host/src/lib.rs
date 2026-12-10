@@ -208,6 +208,7 @@ pub struct HostApp {
 }
 
 impl HostApp {
+    #[cfg_attr(not(any(target_os = "macos", target_os = "android")), allow(dead_code))]
     pub(crate) fn new(backend: Arc<dyn PlatformApp>) -> Self {
         Self {
             backend,
