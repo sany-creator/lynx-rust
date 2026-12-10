@@ -75,13 +75,11 @@ cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-### 2. Fetch Prebuilt Lynx SDK & Run on macOS Clay
+### 2. Run on macOS Clay (Auto-Fetches Prebuilt Lynx SDK)
 
-Download the prebuilt Lynx SDK archive matching the current checkout from GitHub Releases (no `third_party/lynx` submodule clone or local LynxEngine build required):
+On first run, `crates/lynx-host/build.rs` automatically downloads the matching prebuilt macOS Lynx SDK from GitHub Releases into `.deps/lynx-sdk/current/macos/` (no `third_party/lynx` submodule clone or local LynxEngine build required; set `LYNX_SDK_NO_AUTO_FETCH=1` to disable):
 
 ```bash
-./scripts/fetch-lynx-sdk.sh --platform macos
-
 # Multi-window + native macOS Dialog / Sheet demo
 cargo run -p lynx-window-modal-demo
 
@@ -92,12 +90,13 @@ cargo run -p lynx-dioxus-calculator
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 ```
 
-`lynx-host` automatically discovers `libLynx.dylib` and `icudtl.dat` in `.deps/lynx-sdk/current/macos/` (falling back to `third_party/lynx/out/clay_macos/` or `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`).
+`lynx-host` automatically discovers `libLynx.dylib` and `icudtl.dat` in `.deps/lynx-sdk/current/macos/` (falling back to `third_party/lynx/out/clay_macos/` or `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`). You can also pre-fetch manually via `./scripts/fetch-lynx-sdk.sh --platform macos`.
 
 ### 3. Build & Run on Android (`arm64-v8a`)
 
+`examples/android/build.gradle.kts` automatically fetches the prebuilt Android Lynx SDK into `.deps/lynx-sdk/current/android/` on first build when missing:
+
 ```bash
-./scripts/fetch-lynx-sdk.sh --platform android
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo build -p lynx-android-bridge --target aarch64-linux-android --release
 (cd examples/android && ./gradlew :app:assembleDebug)

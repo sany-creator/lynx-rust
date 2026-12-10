@@ -30,20 +30,40 @@ val cargoExecutable = localProperties.getProperty("cargo.path")
         ?.absolutePath
     ?: File(System.getProperty("user.home"), ".cargo/bin/cargo").absolutePath
 
+val prebuiltAndroidMavenDir = repositoryRoot.resolve(".deps/lynx-sdk/current/android/maven")
+val localAndroidMavenDir = repositoryRoot.resolve(
+    "third_party/lynx/platform/android/build/release/$lynxVersion"
+)
+val truthyEnv = setOf("1", "true", "TRUE", "yes", "YES")
+val noAutoFetch = System.getenv("LYNX_SDK_NO_AUTO_FETCH") in truthyEnv
+val inCi = System.getenv("CI") in truthyEnv
+if (!prebuiltAndroidMavenDir.isDirectory && !localAndroidMavenDir.isDirectory && !noAutoFetch && !inCi) {
+    val fetchScript = repositoryRoot.resolve("scripts/fetch-lynx-sdk.sh")
+    if (fetchScript.isFile) {
+        logger.lifecycle("==> Auto-fetching prebuilt Android Lynx SDK...")
+        val proc = ProcessBuilder("bash", fetchScript.absolutePath, "--platform", "android")
+            .directory(repositoryRoot)
+            .inheritIO()
+            .start()
+        val exitCode = proc.waitFor()
+        if (exitCode != 0) {
+            throw GradleException(
+                "Auto-fetch of prebuilt Android Lynx SDK failed (exit $exitCode). " +
+                    "Run `./scripts/fetch-lynx-sdk.sh --platform android` manually or build locally."
+            )
+        }
+    }
+}
+
 allprojects {
     repositories {
-        val prebuiltMavenDir = repositoryRoot.resolve(".deps/lynx-sdk/current/android/maven")
-        if (prebuiltMavenDir.isDirectory) {
+        if (prebuiltAndroidMavenDir.isDirectory) {
             maven {
-                url = uri(prebuiltMavenDir)
+                url = uri(prebuiltAndroidMavenDir)
             }
         }
         maven {
-            url = uri(
-                repositoryRoot.resolve(
-                    "third_party/lynx/platform/android/build/release/$lynxVersion"
-                )
-            )
+            url = uri(localAndroidMavenDir)
         }
         maven {
             url = uri(repositoryRoot.resolve(".deps/android/primjs-maven"))

@@ -75,13 +75,11 @@ cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-### 2. 拉取预编译 SDK 并在 macOS Clay 运行
+### 2. 在 macOS Clay 上直接运行（首次自动拉取预编译 SDK）
 
-从 GitHub Releases 下载与当前提交匹配的预编译 Lynx SDK（无需克隆 `third_party/lynx` submodule，无需本地编译 LynxEngine）：
+首次构建时，`crates/lynx-host/build.rs` 会自动从 GitHub Releases 下载与当前提交匹配的预编译 macOS Lynx SDK 到 `.deps/lynx-sdk/current/macos/`（无需克隆 `third_party/lynx` submodule，无需本地编译 LynxEngine；设置 `LYNX_SDK_NO_AUTO_FETCH=1` 可关闭自动拉取）：
 
 ```bash
-./scripts/fetch-lynx-sdk.sh --platform macos
-
 # 多窗口 + macOS 原生 Dialog / Sheet 示例
 cargo run -p lynx-window-modal-demo
 
@@ -92,12 +90,13 @@ cargo run -p lynx-dioxus-calculator
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 ```
 
-`lynx-host` 会自动从 `.deps/lynx-sdk/current/macos/` 查找 `libLynx.dylib` 与 `icudtl.dat`（未拉取时回退到 `third_party/lynx/out/clay_macos/` 或 `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`）。
+`lynx-host` 会自动从 `.deps/lynx-sdk/current/macos/` 查找 `libLynx.dylib` 与 `icudtl.dat`（未拉取时回退到 `third_party/lynx/out/clay_macos/` 或 `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`）；也可手动执行 `./scripts/fetch-lynx-sdk.sh --platform macos` 预先拉取。
 
 ### 3. 构建并运行 Android（`arm64-v8a`）
 
+`examples/android/build.gradle.kts` 在本地缺少预编译 SDK 时也会在首次构建自动拉取到 `.deps/lynx-sdk/current/android/`：
+
 ```bash
-./scripts/fetch-lynx-sdk.sh --platform android
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo build -p lynx-android-bridge --target aarch64-linux-android --release
 (cd examples/android && ./gradlew :app:assembleDebug)
