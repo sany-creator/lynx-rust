@@ -65,6 +65,12 @@
 
 ## 快速开始（无需本地编译 LynxEngine）
 
+如果克隆时未加 `--recursive`，只需初始化轻量的 WAMR 子模块（无需初始化 `third_party/lynx`）：
+
+```bash
+git submodule update --init --depth 1 third_party/wasm-micro-runtime
+```
+
 ### 1. 运行全套单测与 Lint
 
 所有 Core、DSL、CSS 与真实 WAMR 集成测试均可基于纯 Rust 内存 `MockHost` 运行：
@@ -94,11 +100,11 @@ cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_diox
 
 ### 3. 构建并运行 Android（`arm64-v8a`）
 
-`examples/android/build.gradle.kts` 在本地缺少预编译 SDK 时也会在首次构建自动拉取到 `.deps/lynx-sdk/current/android/`：
+环境要求：JDK 11、Android SDK 33、Android NDK r23+（推荐 `25.2.9519653`，通过 `ANDROID_NDK_HOME` 指定或安装在 `$ANDROID_HOME/ndk/` 下）、CMake 3.22+，以及 Rust 目标 `wasm32-unknown-unknown` 与 `aarch64-linux-android`。
+
+`examples/android` 会在构建时自动拉取预编译 Android Lynx SDK 到 `.deps/lynx-sdk/current/android/`、自动配置 NDK Clang 链接器并编译两个 Rust 产物（`lynx-dioxus-calculator` + `lynx-android-bridge`），一条命令即可打包 APK（如需跳过 Cargo 复用已有产物，可传 `-PskipCargoBuild=true` 或设 `LYNX_SKIP_CARGO_BUILD=1`）：
 
 ```bash
-cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
-cargo build -p lynx-android-bridge --target aarch64-linux-android --release
 (cd examples/android && ./gradlew :app:assembleDebug)
 ```
 

@@ -65,6 +65,12 @@ The workspace is organized into four clean, independent layers:
 
 ## Quick Start (No LynxEngine Build Required)
 
+If you cloned without `--recursive`, initialize only the lightweight WAMR submodule (no need to initialize `third_party/lynx`):
+
+```bash
+git submodule update --init --depth 1 third_party/wasm-micro-runtime
+```
+
 ### 1. Run Workspace Tests & Lint
 
 All Core, DSL, CSS, and WAMR integration tests run against the pure-Rust in-memory `MockHost`:
@@ -94,11 +100,11 @@ cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_diox
 
 ### 3. Build & Run on Android (`arm64-v8a`)
 
-`examples/android/build.gradle.kts` automatically fetches the prebuilt Android Lynx SDK into `.deps/lynx-sdk/current/android/` on first build when missing:
+Prerequisites: JDK 11, Android SDK 33, Android NDK r23+ (`25.2.9519653` recommended, via `ANDROID_NDK_HOME` or installed under `$ANDROID_HOME/ndk/`), CMake 3.22+, and Rust targets `wasm32-unknown-unknown` & `aarch64-linux-android`.
+
+`examples/android` automatically fetches the prebuilt Android Lynx SDK into `.deps/lynx-sdk/current/android/`, wires the NDK Clang linker, builds both Rust artifacts (`lynx-dioxus-calculator` + `lynx-android-bridge`), and packages the APK in a single command (pass `-PskipCargoBuild=true` or `LYNX_SKIP_CARGO_BUILD=1` to reuse prebuilt Rust outputs):
 
 ```bash
-cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
-cargo build -p lynx-android-bridge --target aarch64-linux-android --release
 (cd examples/android && ./gradlew :app:assembleDebug)
 ```
 

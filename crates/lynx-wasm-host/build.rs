@@ -15,11 +15,17 @@ fn main() {
     let submodule_wamr = manifest_dir.join("../../third_party/wasm-micro-runtime");
     let wamr_dir = if vendor_wamr.join("CMakeLists.txt").is_file() {
         vendor_wamr.canonicalize().expect("vendor/wamr is readable")
+    } else if submodule_wamr.join("CMakeLists.txt").is_file() {
+        submodule_wamr
+            .canonicalize()
+            .expect("third_party/wasm-micro-runtime is readable")
     } else {
-        submodule_wamr.canonicalize().expect(
-            "WAMR sources not found in vendor/wamr or ../../third_party/wasm-micro-runtime; \
-             run `git submodule update --init third_party/wasm-micro-runtime`",
-        )
+        panic!(
+            "WAMR sources (CMakeLists.txt) not found in {} or {}; \
+             run `git submodule update --init --depth 1 third_party/wasm-micro-runtime`",
+            vendor_wamr.display(),
+            submodule_wamr.display()
+        );
     };
 
     println!(
@@ -61,8 +67,16 @@ fn main() {
     if target_os == "android" {
         let ndk_root = env::var("ANDROID_NDK_HOME")
             .or_else(|_| env::var("ANDROID_NDK_ROOT"))
-            .expect("ANDROID_NDK_HOME or ANDROID_NDK_ROOT must be set for Android builds");
+            .expect(
+                "ANDROID_NDK_HOME or ANDROID_NDK_ROOT must be set for Android builds \
+                 (NDK r23+ / 25.2.9519653 recommended)",
+            );
         let toolchain = PathBuf::from(&ndk_root).join("build/cmake/android.toolchain.cmake");
+        assert!(
+            toolchain.is_file(),
+            "Android NDK toolchain not found at {} (check ANDROID_NDK_HOME / ANDROID_NDK_ROOT; NDK r23+ required)",
+            toolchain.display()
+        );
         let abi = match target_arch.as_str() {
             "aarch64" => "arm64-v8a",
             "arm" => "armeabi-v7a",
