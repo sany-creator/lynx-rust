@@ -208,7 +208,8 @@ impl WasmHandler {
             ));
         }
 
-        let exec_env = unsafe { wamr::wasm_runtime_create_exec_env(module_inst, options.stack_size) };
+        let exec_env =
+            unsafe { wamr::wasm_runtime_create_exec_env(module_inst, options.stack_size) };
         if exec_env.is_null() {
             unsafe {
                 wamr::wasm_runtime_deinstantiate(module_inst);
@@ -360,7 +361,9 @@ impl WasmHandler {
         let msg = if exc.is_null() {
             format!("WAMR `{op}` trapped")
         } else {
-            let text = unsafe { CStr::from_ptr(exc) }.to_string_lossy().into_owned();
+            let text = unsafe { CStr::from_ptr(exc) }
+                .to_string_lossy()
+                .into_owned();
             unsafe { wamr::wasm_runtime_clear_exception(self.module_inst) };
             format!("WAMR `{op}` trapped: {text}")
         };
@@ -580,12 +583,7 @@ impl Handler for WasmHandler {
 
 impl Drop for WasmHandler {
     fn drop(&mut self) {
-        let _ = self.call_wasm(
-            self.fn_unmount,
-            &mut [],
-            &mut [],
-            wasm_abi::EXPORT_UNMOUNT,
-        );
+        let _ = self.call_wasm(self.fn_unmount, &mut [], &mut [], wasm_abi::EXPORT_UNMOUNT);
         unsafe {
             wamr::wasm_runtime_destroy_exec_env(self.exec_env);
             wamr::wasm_runtime_deinstantiate(self.module_inst);
@@ -655,16 +653,8 @@ fn ensure_wamr_initialized() -> Result<(), Error> {
                 host_create_raw_text as *mut c_void,
                 c"(iii)i",
             ),
-            sym(
-                c"set_raw_text",
-                host_set_raw_text as *mut c_void,
-                c"(iii)i",
-            ),
-            sym(
-                c"append_child",
-                host_append_child as *mut c_void,
-                c"(ii)i",
-            ),
+            sym(c"set_raw_text", host_set_raw_text as *mut c_void, c"(iii)i"),
+            sym(c"append_child", host_append_child as *mut c_void, c"(ii)i"),
             sym(
                 c"insert_before",
                 host_insert_before as *mut c_void,
@@ -682,11 +672,7 @@ fn ensure_wamr_initialized() -> Result<(), Error> {
                 host_set_attribute as *mut c_void,
                 c"(iiiiIFii)i",
             ),
-            sym(
-                c"set_style",
-                host_set_style as *mut c_void,
-                c"(iiiiIFii)i",
-            ),
+            sym(c"set_style", host_set_style as *mut c_void, c"(iiiiIFii)i"),
             sym(
                 c"add_style_sheet",
                 host_add_style_sheet as *mut c_void,
@@ -707,11 +693,7 @@ fn ensure_wamr_initialized() -> Result<(), Error> {
                 host_remove_event_listener as *mut c_void,
                 c"(i)i",
             ),
-            sym(
-                c"invoke",
-                host_invoke as *mut c_void,
-                c"(iiiiIFiiI)i",
-            ),
+            sym(c"invoke", host_invoke as *mut c_void, c"(iiiiIFiiI)i"),
             sym(c"flush", host_flush as *mut c_void, c"()i"),
             sym(c"post", host_post as *mut c_void, c"(I)i"),
             sym(
@@ -933,8 +915,12 @@ unsafe extern "C" fn host_set_raw_text(
         Ok(s) => s,
         Err(code) => return code,
     };
-    unsafe { with_active(exec_env, |a| result_to_status(a.ctx.set_raw_text(sign, text))) }
-        .unwrap_or(sys::LYNX_STATUS_INVALID_RENDERER)
+    unsafe {
+        with_active(exec_env, |a| {
+            result_to_status(a.ctx.set_raw_text(sign, text))
+        })
+    }
+    .unwrap_or(sys::LYNX_STATUS_INVALID_RENDERER)
 }
 
 unsafe extern "C" fn host_append_child(exec_env: wasm_exec_env_t, parent: i32, child: i32) -> u32 {

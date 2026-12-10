@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Generic renderer verification
+    name: Workspace & Wasm verification
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -28,13 +28,9 @@ jobs:
         run: |
           rustup toolchain install 1.97.1 --profile minimal \
             --component clippy,rustfmt \
-            --target aarch64-linux-android
+            --target wasm32-unknown-unknown,aarch64-linux-android
           rustup default 1.97.1
           rustc --version
-
-      - name: Install Android NDK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;25.2.9519653"
 
       - name: Run repository verification
         run: ./scripts/verify.sh

@@ -258,8 +258,7 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             if local.is_file() {
                 out.push(local);
             }
-            if let Some(found) =
-                find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/libLynx.dylib")
+            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/libLynx.dylib")
             {
                 out.push(found);
             }
@@ -304,9 +303,7 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             if res.is_file() {
                 return Some(res);
             }
-            if let Some(found) =
-                find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/icudtl.dat")
-            {
+            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/icudtl.dat") {
                 return Some(found);
             }
             if let Some(found) = find_upwards(
@@ -518,7 +515,10 @@ impl LynxWindowController {
 
         let builder = unsafe { (inner.dylib.view_builder_create)() };
         if builder.is_null() {
-            return Err(Error::new(Status::HostError, "lynx_view_builder_create failed"));
+            return Err(Error::new(
+                Status::HostError,
+                "lynx_view_builder_create failed",
+            ));
         }
 
         if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path {

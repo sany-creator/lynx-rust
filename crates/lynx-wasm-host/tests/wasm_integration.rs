@@ -99,7 +99,10 @@ fn mounts_dioxus_calculator_wasm_and_handles_click_events() {
     // Verify compiled CSS fragment was installed by the Wasm guest
     let sheets = host.style_sheets();
     assert_eq!(sheets.len(), 1);
-    assert_eq!(sheets[0].content_type, "application/vnd.lynx.css-fragment+v1");
+    assert_eq!(
+        sheets[0].content_type,
+        "application/vnd.lynx.css-fragment+v1"
+    );
     assert!(!sheets[0].data.is_empty());
 
     let display_text = || {

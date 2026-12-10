@@ -11,9 +11,7 @@ on:
       - scripts/build-lynx-sdk.sh
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh
-      - scripts/prepare-primjs.sh
       - android/hab.lock
-      - android/primjs.lock
       - .github/workflows/build-lynx-sdk.yml
   workflow_dispatch:
     inputs:

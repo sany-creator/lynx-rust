@@ -366,16 +366,7 @@ impl Context {
     pub fn remove_attr(&mut self, sign: SignId, name: &str) -> Result<(), Error> {
         let (np, nl) = str_parts(name);
         let status = unsafe {
-            host_set_attribute(
-                sign.get(),
-                np,
-                nl,
-                wasm_abi::VALUE_TAG_REMOVE,
-                0,
-                0.0,
-                0,
-                0,
-            )
+            host_set_attribute(sign.get(), np, nl, wasm_abi::VALUE_TAG_REMOVE, 0, 0.0, 0, 0)
         };
         check_status(status, "set_attribute")
     }
@@ -394,18 +385,8 @@ impl Context {
 
     pub fn reset_style(&mut self, sign: SignId, property: &str) -> Result<(), Error> {
         let (pp, pl) = str_parts(property);
-        let status = unsafe {
-            host_set_style(
-                sign.get(),
-                pp,
-                pl,
-                wasm_abi::VALUE_TAG_REMOVE,
-                0,
-                0.0,
-                0,
-                0,
-            )
-        };
+        let status =
+            unsafe { host_set_style(sign.get(), pp, pl, wasm_abi::VALUE_TAG_REMOVE, 0, 0.0, 0, 0) };
         check_status(status, "set_style")
     }
 

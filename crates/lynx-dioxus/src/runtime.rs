@@ -11,9 +11,9 @@ use std::task::{Context as TaskContext, Poll, Wake, Waker};
 
 use dioxus_core::{Element, ElementId, Event as DioxusEvent, ScopeId, VirtualDom};
 use dioxus_html::PlatformEventData;
+use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, SignId, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use lynx_renderer::{HostId, Mountable, Renderer, RendererApi};
-use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, SignId, Value};
 
 use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_converter};
 use crate::mutations::{BridgeState, MutationWriter};

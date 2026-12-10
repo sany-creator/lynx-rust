@@ -32,8 +32,9 @@ impl<H: Handler> ErasedRenderer for Renderer<H> {
     }
 }
 
-pub(crate) type BoxedMountable =
-    Box<dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn ErasedRenderer>, Error> + Send + 'static>;
+pub(crate) type BoxedMountable = Box<
+    dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn ErasedRenderer>, Error> + Send + 'static,
+>;
 
 pub(crate) fn erase_mountable<M: Mountable>(page: M) -> BoxedMountable {
     Box::new(move |api, host| {
@@ -215,11 +216,7 @@ impl HostApp {
     }
 
     /// Opens a new window (PC) or activity (Android) and mounts `page` into its `LynxView`.
-    pub fn open<M: Mountable>(
-        &self,
-        config: WindowConfig,
-        page: M,
-    ) -> Result<WindowHandle, Error> {
+    pub fn open<M: Mountable>(&self, config: WindowConfig, page: M) -> Result<WindowHandle, Error> {
         self.open_erased(config, erase_mountable(page))
     }
 

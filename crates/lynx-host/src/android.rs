@@ -258,7 +258,12 @@ impl PlatformApp for AndroidRuntimeBridge {
             JValue { i: bg_argb },
         ];
         unsafe {
-            call_void(env, self.runtime_global, self.open_window_mid, args.as_ptr());
+            call_void(
+                env,
+                self.runtime_global,
+                self.open_window_mid,
+                args.as_ptr(),
+            );
             if !j_title.is_null() {
                 del_local(env, j_title);
             }
@@ -334,8 +339,12 @@ pub mod __jni_runtime {
         type GetJavaVmFn = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> c_int;
         type NewGlobalRefFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
         type GetObjectClassFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-        type GetMethodIdFn =
-            unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char, *const c_char) -> *mut c_void;
+        type GetMethodIdFn = unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *const c_char,
+            *const c_char,
+        ) -> *mut c_void;
         type DeleteLocalRefFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
         let get_vm: GetJavaVmFn = unsafe { std::mem::transmute(*table.add(219)) };
@@ -419,13 +428,17 @@ pub mod __jni_runtime {
             log_error(&format!("attach_window({id}) mount failed: {err}"));
             return 0;
         }
-        bridge.windows.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            id,
-            WindowEntry {
-                slot: WindowSlot::Live(host),
-                on_close,
-            },
-        );
+        bridge
+            .windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                WindowEntry {
+                    slot: WindowSlot::Live(host),
+                    on_close,
+                },
+            );
         1
     }
 
