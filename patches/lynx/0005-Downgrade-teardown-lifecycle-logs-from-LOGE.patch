@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Thu, 10 Dec 2026 23:04:00 +0800
+Subject: [PATCH] Downgrade routine teardown lifecycle logs from LOGE
+
+ElementManager::WillDestroy() is a normal lifecycle event during view
+teardown, and LayoutContext::UnlinkNodeFromParent/UnlinkNodeFromChildren
+already clean up parent/child layout links safely when a subtree is
+destroyed as a batch. Downgrade these logs from LOGE to LOGI/LOGD so
+normal window/view shutdown does not emit spurious ERROR logs.
+---
+ core/renderer/dom/element_manager.cc              | 2 +-
+ core/renderer/ui_wrapper/layout/layout_context.cc | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/core/renderer/dom/element_manager.cc b/core/renderer/dom/element_manager.cc
+index 1111111111..2222222222 100644
+--- a/core/renderer/dom/element_manager.cc
++++ b/core/renderer/dom/element_manager.cc
+@@ -468,7 +468,7 @@ ElementManager::~ElementManager() {
+ }
+ 
+ void ElementManager::WillDestroy() {
+-  LOGE(GetLogContext() << " ElementManager::WillDestroy this:" << this);
++  LOGI(GetLogContext() << " ElementManager::WillDestroy this:" << this);
+   node_manager_->WillDestroy();
+   EXEC_EXPR_FOR_INSPECTOR({ OnElementManagerWillDestroy(); });
+ }
+diff --git a/core/renderer/ui_wrapper/layout/layout_context.cc b/core/renderer/ui_wrapper/layout/layout_context.cc
+index 1111111111..2222222222 100644
+--- a/core/renderer/ui_wrapper/layout/layout_context.cc
++++ b/core/renderer/ui_wrapper/layout/layout_context.cc
+@@ -558,7 +558,7 @@ void LayoutContext::UnlinkNodeFromParent(LayoutNode* node) {
+   if (node == nullptr) return;
+   auto parent = node->parent();
+   if (parent != nullptr) {
+-    LOGE(log_context_ << " DestroyLayoutNodeBeforeRemoveFromParent tag:"
++    LOGD(log_context_ << " DestroyLayoutNodeBeforeRemoveFromParent tag:"
+                       << node->tag().str());
+     int index = GetIndexForChild(parent, node);
+     if (index >= 0) {
+@@ -569,7 +569,7 @@ void LayoutContext::UnlinkNodeFromParent(LayoutNode* node) {
+ 
+ void LayoutContext::UnlinkNodeFromChildren(LayoutNode* node) {
+   if (node == nullptr || node->children().empty()) return;
+-  LOGE(log_context_ << " DestroyLayoutNodeBeforeRemoveFromChildren tag:"
++  LOGD(log_context_ << " DestroyLayoutNodeBeforeRemoveFromChildren tag:"
+                     << node->tag().str());
+   int count = static_cast<int>(node->children().size());
+   for (int i = count - 1; i >= 0; --i) {
+-- 
+2.43.0
