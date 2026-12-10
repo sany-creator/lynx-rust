@@ -5,8 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+homepage.workspace = true
+publish = true
 description = "WAMR Fast-Interp host implementing lynx_renderer::Handler for dynamic Wasm pages"
+keywords = ["lynx", "wasm", "wamr", "renderer", "gui"]
+categories = ["gui", "wasm"]
 
 [dependencies]
 lynx-renderer.workspace = true

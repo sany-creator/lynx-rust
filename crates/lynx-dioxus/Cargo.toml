@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish = false
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Dioxus VirtualDom renderer backend for LynxEngine"
+keywords = ["lynx", "dioxus", "gui", "ui", "renderer"]
+categories = ["gui", "rendering"]
 
 [dependencies]
 dioxus-core.workspace = true

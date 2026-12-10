@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+keywords = ["lynx", "css", "stylist"]
+categories = ["development-tools::build-utils", "gui"]
 
 [dependencies]
 serde.workspace = true

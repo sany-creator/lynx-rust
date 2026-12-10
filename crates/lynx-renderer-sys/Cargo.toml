@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
-description = "Raw C ABI bindings for Lynx Native Renderer (include/lynx_renderer.h)"
+homepage.workspace = true
+publish = true
+description = "Raw C ABI bindings for Lynx Native Renderer"
+keywords = ["lynx", "ffi", "renderer", "gui", "ui"]
+categories = ["external-ffi-bindings", "gui"]
 
 [dependencies]

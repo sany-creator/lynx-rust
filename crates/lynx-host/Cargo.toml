@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish = false
-description = "Cross-platform host runtime for lynx-renderer (macOS Clay desktop + Android LynxView)"
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Cross-platform host runtime for lynx-renderer (macOS desktop + Android LynxView)"
+keywords = ["lynx", "host", "gui", "macos", "android"]
+categories = ["gui", "os"]
 
 [features]
 default = []

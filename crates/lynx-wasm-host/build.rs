@@ -3,16 +3,25 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+
+    if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
+
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
-    let wamr_dir = manifest_dir
-        .join("../../third_party/wasm-micro-runtime")
-        .canonicalize()
-        .expect(
-            "third_party/wasm-micro-runtime not found; run `git submodule update --init third_party/wasm-micro-runtime`",
-        );
+    let vendor_wamr = manifest_dir.join("vendor/wamr");
+    let submodule_wamr = manifest_dir.join("../../third_party/wasm-micro-runtime");
+    let wamr_dir = if vendor_wamr.join("CMakeLists.txt").is_file() {
+        vendor_wamr.canonicalize().expect("vendor/wamr is readable")
+    } else {
+        submodule_wamr.canonicalize().expect(
+            "WAMR sources not found in vendor/wamr or ../../third_party/wasm-micro-runtime; \
+             run `git submodule update --init third_party/wasm-micro-runtime`",
+        )
+    };
 
-    println!("cargo:rerun-if-changed=build.rs");
     println!(
         "cargo:rerun-if-changed={}",
         wamr_dir.join("CMakeLists.txt").display()

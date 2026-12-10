@@ -23,15 +23,17 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 repository = "https://github.com/ykai55/lynx-rust"
+homepage = "https://github.com/ykai55/lynx-rust"
 publish = false
 
 [workspace.dependencies]
-lynx-renderer-sys = { path = "crates/lynx-renderer-sys" }
-lynx-renderer = { path = "crates/lynx-renderer" }
-lynx-wasm-host = { path = "crates/lynx-wasm-host" }
-lynx-host = { path = "crates/lynx-host" }
-lynx-dioxus = { path = "crates/lynx-dioxus" }
-lynx-css-build = { path = "crates/lynx-css-build" }
+lynx-renderer-sys = { version = "0.1.0", path = "crates/lynx-renderer-sys" }
+lynx-renderer = { version = "0.1.0", path = "crates/lynx-renderer" }
+lynx-wasm-host = { version = "0.1.0", path = "crates/lynx-wasm-host" }
+lynx-host = { version = "0.1.0", path = "crates/lynx-host" }
+lynx-dioxus = { version = "0.1.0", path = "crates/lynx-dioxus" }
+lynx-css-build = { version = "0.1.0", path = "crates/lynx-css-build" }
+stylist-lynx-cssc = { version = "0.1.0", path = "tools/stylist-lynx-cssc" }
 dioxus-core = "=0.7.10"
 dioxus-core-macro = "=0.7.10"
 dioxus-hooks = "=0.7.10"
