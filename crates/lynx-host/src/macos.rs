@@ -281,6 +281,12 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             }
         }
     }
+    if let Some(out_dylib) = option_env!("LYNX_HOST_OUT_DYLIB") {
+        let p = PathBuf::from(out_dylib);
+        if p.is_file() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
     out.push(PathBuf::from("libLynx.dylib"));
     out
 }
@@ -322,6 +328,12 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             if let Some(found) = find_upwards(&cwd, rel) {
                 return Some(found);
             }
+        }
+    }
+    if let Some(out_icu) = option_env!("LYNX_HOST_OUT_ICU") {
+        let p = PathBuf::from(out_icu);
+        if p.is_file() {
+            return Some(p);
         }
     }
     None
