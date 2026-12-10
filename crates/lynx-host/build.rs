@@ -4,9 +4,41 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
-const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-7b82c3a2";
+const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-7b3ee809";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
-const MACOS_ARM64_SHA256: &str = "d7ff4379360085465399d8bd0d86c1f45e736461c1deb83abafedc30be87144a";
+const MACOS_ARM64_SHA256: &str = "b0558a0196044148ff2f3ec4a880869d65e42b6b74815b1a7bb28da9c0489400";
+const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
+
+struct DesktopTarget {
+    platform: &'static str,
+    lib_name: &'static str,
+    local_out_rel: &'static str,
+    supported_arch: &'static str,
+    asset_name: &'static str,
+    pinned_sha256: Option<&'static str>,
+}
+
+fn desktop_target() -> Option<DesktopTarget> {
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => Some(DesktopTarget {
+            platform: "macos",
+            lib_name: "libLynx.dylib",
+            local_out_rel: "third_party/lynx/out/clay_macos/libLynx.dylib",
+            supported_arch: "aarch64",
+            asset_name: MACOS_ARM64_ASSET,
+            pinned_sha256: Some(MACOS_ARM64_SHA256),
+        }),
+        Ok("linux") => Some(DesktopTarget {
+            platform: "linux",
+            lib_name: "liblynx.so",
+            local_out_rel: "third_party/lynx/out/clay_linux/liblynx.so",
+            supported_arch: "x86_64",
+            asset_name: LINUX_X86_64_ASSET,
+            pinned_sha256: None,
+        }),
+        _ => None,
+    }
+}
 
 fn main() {
     println!("cargo:rerun-if-env-changed=LYNX_DYLIB_PATH");
@@ -17,9 +49,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     println!("cargo:rerun-if-env-changed=CI");
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    let Some(target) = desktop_target() else {
         return;
-    }
+    };
 
     if env::var_os("DOCS_RS").is_some() || is_truthy("LYNX_SDK_NO_AUTO_FETCH") {
         return;
@@ -35,8 +67,11 @@ fn main() {
             println!("cargo:rerun-if-changed={}", series_path.display());
         }
 
-        let prebuilt_dylib = repo_root.join(".deps/lynx-sdk/current/macos/libLynx.dylib");
-        let local_dylib = repo_root.join("third_party/lynx/out/clay_macos/libLynx.dylib");
+        let prebuilt_dylib = repo_root
+            .join(".deps/lynx-sdk/current")
+            .join(target.platform)
+            .join(target.lib_name);
+        let local_dylib = repo_root.join(target.local_out_rel);
         if prebuilt_dylib.is_file() || local_dylib.is_file() {
             return;
         }
@@ -46,15 +81,16 @@ fn main() {
             if is_truthy("CI") {
                 return;
             }
-            fetch_via_monorepo_script(repo_root, &fetch_script);
+            fetch_via_monorepo_script(repo_root, &fetch_script, target.platform);
             return;
         }
     }
 
-    // Standalone (crates.io) build: fetch prebuilt macOS SDK into OUT_DIR.
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
+    // Standalone (crates.io) build: fetch prebuilt desktop SDK into OUT_DIR.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok(target.supported_arch) {
         println!(
-            "cargo:warning=Prebuilt macOS Lynx SDK is currently published for aarch64 only; set LYNX_DYLIB_PATH to provide a custom libLynx.dylib."
+            "cargo:warning=Prebuilt {} Lynx SDK is currently published for {} only; set LYNX_DYLIB_PATH to provide a custom {}.",
+            target.platform, target.supported_arch, target.lib_name
         );
         return;
     }
@@ -74,13 +110,14 @@ fn main() {
         .unwrap_or_else(|| DEFAULT_SDK_TAG.to_owned());
 
     let sdk_dir = out_dir.join("lynx-sdk").join(&tag);
-    let dylib_path = sdk_dir.join("libLynx.dylib");
+    let dylib_path = sdk_dir.join(target.lib_name);
     let icu_path = sdk_dir.join("icudtl.dat");
 
     if !dylib_path.is_file() {
-        if let Err(err) = fetch_prebuilt_into_out_dir(&out_dir, &sdk_dir, &repo, &tag) {
+        if let Err(err) = fetch_prebuilt_into_out_dir(&out_dir, &sdk_dir, &repo, &tag, &target) {
             println!(
-                "cargo:warning=Failed to auto-fetch prebuilt macOS Lynx SDK ({err}); set LYNX_DYLIB_PATH or LYNX_SDK_NO_AUTO_FETCH=1."
+                "cargo:warning=Failed to auto-fetch prebuilt {} Lynx SDK ({err}); set LYNX_DYLIB_PATH or LYNX_SDK_NO_AUTO_FETCH=1.",
+                target.platform
             );
             return;
         }
@@ -97,11 +134,11 @@ fn main() {
     }
 }
 
-fn fetch_via_monorepo_script(repo_root: &Path, fetch_script: &Path) {
+fn fetch_via_monorepo_script(repo_root: &Path, fetch_script: &Path, platform: &str) {
     let status = Command::new("bash")
         .arg(fetch_script)
         .arg("--platform")
-        .arg("macos")
+        .arg(platform)
         .current_dir(repo_root)
         .status();
 
@@ -109,12 +146,12 @@ fn fetch_via_monorepo_script(repo_root: &Path, fetch_script: &Path) {
         Ok(s) if s.success() => {}
         Ok(s) => {
             println!(
-                "cargo:warning=Auto-fetch of prebuilt macOS Lynx SDK exited with {s}; run `./scripts/fetch-lynx-sdk.sh --platform macos` or set LYNX_DYLIB_PATH."
+                "cargo:warning=Auto-fetch of prebuilt {platform} Lynx SDK exited with {s}; run `./scripts/fetch-lynx-sdk.sh --platform {platform}` or set LYNX_DYLIB_PATH."
             );
         }
         Err(err) => {
             println!(
-                "cargo:warning=Failed to invoke scripts/fetch-lynx-sdk.sh ({err}); run `./scripts/fetch-lynx-sdk.sh --platform macos` or set LYNX_DYLIB_PATH."
+                "cargo:warning=Failed to invoke scripts/fetch-lynx-sdk.sh ({err}); run `./scripts/fetch-lynx-sdk.sh --platform {platform}` or set LYNX_DYLIB_PATH."
             );
         }
     }
@@ -125,15 +162,19 @@ fn fetch_prebuilt_into_out_dir(
     sdk_dir: &Path,
     repo: &str,
     tag: &str,
+    target: &DesktopTarget,
 ) -> Result<(), String> {
     let base_url = format!("https://github.com/{repo}/releases/download/{tag}");
-    let archive_url = format!("{base_url}/{MACOS_ARM64_ASSET}");
-    let archive_path = out_dir.join(format!("{MACOS_ARM64_ASSET}.part"));
+    let archive_url = format!("{base_url}/{}", target.asset_name);
+    let archive_path = out_dir.join(format!("{}.part", target.asset_name));
 
     download_file(&archive_url, &archive_path)?;
 
-    let expected_sha = if repo == DEFAULT_SDK_REPO && tag == DEFAULT_SDK_TAG {
-        MACOS_ARM64_SHA256.to_owned()
+    let expected_sha = if let (true, Some(pinned)) = (
+        repo == DEFAULT_SDK_REPO && tag == DEFAULT_SDK_TAG,
+        target.pinned_sha256,
+    ) {
+        pinned.to_owned()
     } else {
         let sums_url = format!("{base_url}/SHA256SUMS.txt");
         let sums_path = out_dir.join("SHA256SUMS.txt.part");
@@ -141,15 +182,20 @@ fn fetch_prebuilt_into_out_dir(
         let sums = fs::read_to_string(&sums_path)
             .map_err(|e| format!("failed to read SHA256SUMS.txt: {e}"))?;
         let _ = fs::remove_file(&sums_path);
-        parse_sha256_entry(&sums, MACOS_ARM64_ASSET)
-            .ok_or_else(|| format!("no checksum entry for {MACOS_ARM64_ASSET} in SHA256SUMS.txt"))?
+        parse_sha256_entry(&sums, target.asset_name).ok_or_else(|| {
+            format!(
+                "no checksum entry for {} in SHA256SUMS.txt",
+                target.asset_name
+            )
+        })?
     };
 
     let actual_sha = sha256_file(&archive_path)?;
     if actual_sha != expected_sha {
         let _ = fs::remove_file(&archive_path);
         return Err(format!(
-            "checksum mismatch for {MACOS_ARM64_ASSET}: expected {expected_sha}, got {actual_sha}"
+            "checksum mismatch for {}: expected {expected_sha}, got {actual_sha}",
+            target.asset_name
         ));
     }
 
@@ -222,11 +268,19 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
+    if let Ok(output) = Command::new("sha256sum").arg(path).output() {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Some(hash) = stdout.split_whitespace().next() {
+                return Ok(hash.to_owned());
+            }
+        }
+    }
     let output = Command::new("shasum")
         .args(["-a", "256"])
         .arg(path)
         .output()
-        .map_err(|e| format!("failed to invoke shasum: {e}"))?;
+        .map_err(|e| format!("failed to invoke sha256sum or shasum: {e}"))?;
     if !output.status.success() {
         return Err(format!("shasum exited with {}", output.status));
     }
