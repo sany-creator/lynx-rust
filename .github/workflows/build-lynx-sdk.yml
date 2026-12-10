@@ -214,7 +214,7 @@ jobs:
           PATCHES_HASH: ${{ needs.plan.outputs.patches_hash }}
         run: |
           set -euo pipefail
-          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `yew-lynx`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
+          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
           else

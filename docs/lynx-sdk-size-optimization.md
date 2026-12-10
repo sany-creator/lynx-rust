@@ -4,7 +4,7 @@
 
 ## 1. 当前体积基线
 
-基于 GitHub Actions 构建并发布的 [`lynx-sdk-fb3beae2-7b82c3a2`](https://github.com/ykai55/yew-lynx/releases/tag/lynx-sdk-fb3beae2-7b82c3a2) 实测数据：
+基于 GitHub Actions 构建并发布的 [`lynx-sdk-fb3beae2-7b82c3a2`](https://github.com/ykai55/lynx-rust/releases/tag/lynx-sdk-fb3beae2-7b82c3a2) 实测数据：
 
 | 平台 | 归档体积（`.tar.gz`） | 核心产物（未压缩） | 主要体积来源 |
 | --- | --- | --- | --- |
