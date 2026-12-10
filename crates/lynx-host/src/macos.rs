@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -85,6 +85,65 @@ type ViewSetFrameFn =
 type ViewUpdateScreenMetricsV2Fn = unsafe extern "C" fn(*mut LynxViewOpaque, f32, f32, f32);
 type ViewRegisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque) -> u64;
 type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> bool;
+type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
+type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
+type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
+
+const LYNX_LOG_VERBOSE: c_int = 0;
+const LYNX_LOG_DEBUG: c_int = 1;
+const LYNX_LOG_INFO: c_int = 2;
+const LYNX_LOG_WARNING: c_int = 3;
+const LYNX_LOG_ERROR: c_int = 4;
+const LYNX_LOG_FATAL: c_int = 5;
+
+static MIN_LOG_LEVEL: AtomicI32 = AtomicI32::new(LYNX_LOG_WARNING);
+
+fn configured_min_log_level() -> c_int {
+    match std::env::var("LYNX_LOG_LEVEL")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("verbose" | "trace" | "0") => LYNX_LOG_VERBOSE,
+        Some("debug" | "1") => LYNX_LOG_DEBUG,
+        Some("info" | "2") => LYNX_LOG_INFO,
+        Some("warn" | "warning" | "3") => LYNX_LOG_WARNING,
+        Some("error" | "4") => LYNX_LOG_ERROR,
+        Some("fatal" | "off" | "5") => LYNX_LOG_FATAL,
+        _ => LYNX_LOG_WARNING,
+    }
+}
+
+unsafe extern "C" fn lynx_log_callback(level: c_int, tag: *const c_char, msg: *const c_char) {
+    if level < MIN_LOG_LEVEL.load(Ordering::Relaxed) {
+        return;
+    }
+    let level_name = match level {
+        LYNX_LOG_VERBOSE => "VERBOSE",
+        LYNX_LOG_DEBUG => "DEBUG",
+        LYNX_LOG_INFO => "INFO",
+        LYNX_LOG_WARNING => "WARN",
+        LYNX_LOG_ERROR => "ERROR",
+        LYNX_LOG_FATAL => "FATAL",
+        _ => "LOG",
+    };
+    let tag_str = if tag.is_null() {
+        "lynx"
+    } else {
+        unsafe { CStr::from_ptr(tag) }.to_str().unwrap_or("lynx")
+    };
+    let msg_str = if msg.is_null() {
+        ""
+    } else {
+        unsafe { CStr::from_ptr(msg) }
+            .to_str()
+            .unwrap_or("")
+            .trim_end()
+    };
+    eprintln!("[{tag_str}/{level_name}] {msg_str}");
+}
 
 #[derive(Clone, Copy)]
 struct LynxDylib {
@@ -163,6 +222,20 @@ impl LynxDylib {
         }
 
         unsafe {
+            let min_level = configured_min_log_level();
+            MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
+            if let Some(log_init) =
+                Self::try_load_symbol::<LogInitFn>(loaded_handle, "lynx_log_init")
+            {
+                log_init(lynx_log_callback);
+            }
+            if let Some(set_min_log_level) = Self::try_load_symbol::<LogSetMinimumLevelFn>(
+                loaded_handle,
+                "lynx_log_set_minimum_level",
+            ) {
+                set_min_log_level(min_level);
+            }
+
             Ok(Self {
                 _handle: loaded_handle,
                 renderer_get_api: Self::load_symbol(loaded_handle, "lynx_renderer_get_api")?,
