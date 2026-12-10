@@ -748,11 +748,10 @@ impl LynxWindowController {
 
         if let Some(ref win) = window {
             win.setDelegate(None);
-            // Detach ClayViewProvider before tearing down LynxView so AppKit unregisters its
-            // NSTrackingAreas immediately and cannot deliver late `mouseExited:` events.
-            win.setContentView(None);
         }
         drop(sheet_parent);
+        // Unmount the Rust/Dioxus host BEFORE detaching `contentView` so `NativeRenderer::ClearRootState`
+        // still sees a live Clay `ShadowNodeOwner` during layout flush.
         drop(host);
         if !view.is_null() && !client.is_null() {
             if let Some(remove) = remove_client {
@@ -769,6 +768,11 @@ impl LynxWindowController {
             unsafe {
                 let _ = unregister(view, token);
             }
+        }
+        // Detach ClayViewProvider before releasing LynxView so AppKit unregisters its
+        // NSTrackingAreas and cannot deliver late `mouseExited:` events into freed views.
+        if let Some(ref win) = window {
+            win.setContentView(None);
         }
         if !view.is_null() {
             unsafe { release(view) };
