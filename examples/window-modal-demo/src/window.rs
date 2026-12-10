@@ -1,29 +1,24 @@
-//! Declarative Dioxus [`Window`] component backed by [`HostApp::open`] / [`WindowHandle::close`].
-//!
-//! Renders an independent OS window (macOS `NSWindow`) or Android `LynxHostActivity` whenever the
-//! `<Window>` component is mounted, automatically closing it on unmount and forwarding OS-driven
-//! close events (macOS close button / Android Back) back to `onclose`.
+//! Declarative Dioxus `<Window>` helper built on top of `lynx-host`'s imperative
+//! [`HostApp::open`] / [`WindowHandle::replace`] / [`WindowHandle::close`] primitives.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lynx_dioxus::prelude::*;
-use lynx_renderer::Mountable;
-
-use crate::{
-    BoxedMountable, HostApp, WindowConfig, WindowHandle, WindowPresentation, erase_mountable,
-};
+use lynx_host::{HostApp, WindowConfig, WindowHandle, WindowPresentation};
+use lynx_renderer::{Error, Mountable};
 
 static NEXT_CONTENT_ID: AtomicU64 = AtomicU64::new(1);
 
+type OpenFn = Arc<dyn Fn(&HostApp, WindowConfig) -> Result<WindowHandle, Error> + Send + Sync>;
+type ReplaceFn = Arc<dyn Fn(&WindowHandle) -> Result<(), Error> + Send + Sync>;
+
 /// Mountable page content passed to [`Window`].
-///
-/// Wraps a factory producing any [`Mountable`] (such as `DioxusApp` or `WasmApp`) while
-/// implementing `Clone + PartialEq` for Dioxus component props.
 #[derive(Clone)]
 pub struct WindowContent {
     id: u64,
-    factory: Arc<dyn Fn() -> BoxedMountable + Send + Sync>,
+    opener: OpenFn,
+    replacer: ReplaceFn,
 }
 
 impl WindowContent {
@@ -32,14 +27,22 @@ impl WindowContent {
         M: Mountable,
         F: Fn() -> M + Send + Sync + 'static,
     {
+        let factory = Arc::new(factory);
+        let open_factory = Arc::clone(&factory);
+        let replace_factory = factory;
         Self {
             id: NEXT_CONTENT_ID.fetch_add(1, Ordering::Relaxed),
-            factory: Arc::new(move || erase_mountable(factory())),
+            opener: Arc::new(move |app, cfg| app.open(cfg, open_factory())),
+            replacer: Arc::new(move |win| win.replace(replace_factory())),
         }
     }
 
-    pub(crate) fn build(&self) -> BoxedMountable {
-        (self.factory)()
+    fn open(&self, app: &HostApp, cfg: WindowConfig) -> Result<WindowHandle, Error> {
+        (self.opener)(app, cfg)
+    }
+
+    fn replace(&self, win: &WindowHandle) -> Result<(), Error> {
+        (self.replacer)(win)
     }
 }
 
@@ -49,25 +52,12 @@ impl PartialEq for WindowContent {
     }
 }
 
-/// Injects [`HostApp`] into a [`DioxusApp`]'s root context so any descendant component can use
-/// [`Window`] or [`use_host_app`].
+/// Injects [`HostApp`] into a [`DioxusApp`]'s root context so descendants can open windows.
 pub fn with_host_app(app: &HostApp, dioxus_app: DioxusApp) -> DioxusApp {
     dioxus_app.with_context(app.clone())
 }
 
-/// Hook returning the current [`HostApp`] from Dioxus root context.
-pub fn use_host_app() -> HostApp {
-    use_context::<HostApp>()
-}
-
-/// Declarative multi-window / multi-activity component.
-///
-/// - Mounting `<Window>` calls `HostApp::open(config, content)`.
-/// - Updating `content` hot-replaces the page inside the same window/activity via
-///   [`WindowHandle::replace`].
-/// - Unmounting `<Window>` calls [`WindowHandle::close`].
-/// - External close (macOS red close button / Android Back) invokes `onclose` on the parent
-///   renderer's TASM thread.
+/// Declarative multi-window / dialog / sheet demo component.
 #[component]
 pub fn Window(
     #[props(default = "Lynx Window".to_owned())] title: String,
@@ -78,7 +68,7 @@ pub fn Window(
     #[props(default)] onclose: Option<EventHandler<()>>,
     content: WindowContent,
 ) -> Element {
-    let app = use_host_app();
+    let app = use_context::<HostApp>();
     let bridge = use_lynx_bridge();
     let handle_slot = use_hook(|| {
         struct WindowSlot {
@@ -109,7 +99,6 @@ pub fn Window(
         }
     });
 
-    // Open once on first render; if `content` identity changes later, hot-replace in place.
     let current_id = content.id;
     if handle_slot.handle.borrow().is_none() {
         let mut cfg = WindowConfig::default()
@@ -128,13 +117,13 @@ pub fn Window(
                 let _ = bridge_cb.schedule_render();
             }
         });
-        if let Ok(win) = app.open_erased(cfg, content.build()) {
+        if let Ok(win) = content.open(&app, cfg) {
             *handle_slot.handle.borrow_mut() = Some(win);
             mounted_content_id.set(current_id);
         }
     } else if mounted_content_id.get() != current_id {
         if let Some(win) = handle_slot.handle.borrow().as_ref() {
-            let _ = win.backend.replace(win.id, content.build());
+            let _ = content.replace(win);
             mounted_content_id.set(current_id);
         }
     }

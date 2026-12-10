@@ -8,4 +8,5 @@ publish = false
 
 [dependencies]
 lynx-dioxus.workspace = true
-lynx-host = { workspace = true, features = ["dioxus"] }
+lynx-host.workspace = true
+lynx-renderer.workspace = true

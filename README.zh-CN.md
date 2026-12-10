@@ -23,7 +23,7 @@
 +-----------------------------------v----------------------------------+
 |  DSL 与动态运行时层                                                    |
 |    crates/lynx-dioxus     — Dioxus 0.7 (dioxus-html + dioxus-hooks)  |
-|    crates/lynx-wasm-host  — WAMR Fast-Interp 宿主 (WasmApp/Handler)  |
+|    crates/lynx-wasm       — WAMR Fast-Interp 运行时 (WasmApp/Handler)  |
 +-----------------------------------+----------------------------------+
                                     |
 +-----------------------------------v----------------------------------+
@@ -57,7 +57,7 @@
 | **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | 最小 `#[repr(C)]` FFI 绑定 | [API 规范](docs/native-renderer-api.md) |
 | **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | 安全 Rust API、`Mountable`、`ElementQuery`、`MockHost`、`wasm32` Guest ABI | [Core README](crates/lynx-renderer/README.md) |
 | **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 后端（`dioxus-html`、`dioxus-hooks`、`<Modal>`、`MountedData`） | [Dioxus README](crates/lynx-dioxus/README.md) |
-| **Wasm Host** | [`crates/lynx-wasm-host`](crates/lynx-wasm-host) | WAMR Fast-Interp 运行时（`WasmApp`、`WasmHandler`） | — |
+| **Wasm 运行时** | [`crates/lynx-wasm`](crates/lynx-wasm) | WAMR Fast-Interp 运行时（`WasmApp`、`WasmHandler`） | — |
 | **Host** | [`crates/lynx-host`](crates/lynx-host) | macOS Clay 与 Android 跨平台宿主（`Host`、`HostApp`、`WindowHandle`、`<Window>`） | — |
 | **CSS 工具链** | [`crates/lynx-css-build`](crates/lynx-css-build)、[`tools/stylist-lynx-cssc`](tools/stylist-lynx-cssc) | 构建期编译 Lynx 二进制 CSS 片段 | [LYNX_CSSC.md](LYNX_CSSC.md) |
 | **SDK 分发** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh)、[`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | 预编译 macOS / Android Lynx SDK 拉取与 CI/本地构建脚本 | [体积优化方案](docs/lynx-sdk-size-optimization.md) |

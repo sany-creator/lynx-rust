@@ -8,4 +8,4 @@ publish = false
 
 [dependencies]
 lynx-host.workspace = true
-lynx-wasm-host.workspace = true
+lynx-wasm.workspace = true

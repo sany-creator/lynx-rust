@@ -3,11 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+mod window;
+
 use std::sync::Arc;
 
 use lynx_dioxus::prelude::*;
 use lynx_host::WindowPresentation;
-use lynx_host::dioxus::{Window, WindowContent, with_host_app};
+use window::{Window, WindowContent, with_host_app};
 
 #[derive(Clone)]
 struct DismissCallback(Arc<dyn Fn() + Send + Sync>);

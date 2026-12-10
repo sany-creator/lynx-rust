@@ -10,7 +10,7 @@ mod demo_triggers {
 
     use lynx_dioxus::DioxusApp;
     use lynx_host::WindowConfig;
-    use lynx_wasm_host::WasmApp;
+    use lynx_wasm::WasmApp;
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenCalculator(

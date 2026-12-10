@@ -12,6 +12,6 @@ crate-type = ["cdylib"]
 [dependencies]
 lynx-dioxus.workspace = true
 lynx-dioxus-calculator = { path = "../dioxus-calculator" }
-lynx-host = { workspace = true, features = ["dioxus"] }
-lynx-wasm-host.workspace = true
+lynx-host.workspace = true
+lynx-wasm.workspace = true
 lynx-window-modal-demo = { path = "../window-modal-demo" }

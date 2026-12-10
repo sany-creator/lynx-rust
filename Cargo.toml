@@ -2,7 +2,7 @@
 members = [
   "crates/lynx-renderer-sys",
   "crates/lynx-renderer",
-  "crates/lynx-wasm-host",
+  "crates/lynx-wasm",
   "crates/lynx-host",
   "crates/lynx-dioxus",
   "crates/lynx-css-build",
@@ -29,7 +29,7 @@ publish = false
 [workspace.dependencies]
 lynx-renderer-sys = { version = "0.1.0", path = "crates/lynx-renderer-sys" }
 lynx-renderer = { version = "0.1.0", path = "crates/lynx-renderer" }
-lynx-wasm-host = { version = "0.1.0", path = "crates/lynx-wasm-host" }
+lynx-wasm = { version = "0.1.0", path = "crates/lynx-wasm" }
 lynx-host = { version = "0.1.0", path = "crates/lynx-host" }
 lynx-dioxus = { version = "0.1.0", path = "crates/lynx-dioxus" }
 lynx-css-build = { version = "0.1.0", path = "crates/lynx-css-build" }

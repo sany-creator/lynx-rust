@@ -23,7 +23,7 @@ The workspace is organized into four clean, independent layers:
 +-----------------------------------v----------------------------------+
 |  DSL & Dynamic Runtime Layer                                         |
 |    crates/lynx-dioxus     — Dioxus 0.7 (dioxus-html + dioxus-hooks)  |
-|    crates/lynx-wasm-host  — WAMR Fast-Interp host (WasmApp/Handler)  |
+|    crates/lynx-wasm       — WAMR Fast-Interp runtime (WasmApp/Handler) |
 +-----------------------------------+----------------------------------+
                                     |
 +-----------------------------------v----------------------------------+
@@ -57,7 +57,7 @@ The workspace is organized into four clean, independent layers:
 | **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](docs/native-renderer-api.md) |
 | **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](crates/lynx-renderer/README.md) |
 | **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`) | [Dioxus README](crates/lynx-dioxus/README.md) |
-| **Wasm Host** | [`crates/lynx-wasm-host`](crates/lynx-wasm-host) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
+| **Wasm Runtime** | [`crates/lynx-wasm`](crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
 | **Host** | [`crates/lynx-host`](crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `WindowHandle`, `<Window>`) for macOS Clay & Android | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](crates/lynx-css-build), [`tools/stylist-lynx-cssc`](tools/stylist-lynx-cssc) | Build-time compiler for Lynx CSS fragments | [LYNX_CSSC.md](LYNX_CSSC.md) |
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | Prebuilt macOS & Android Lynx SDK download and CI/local build scripts | [Size Optimization Plan](docs/lynx-sdk-size-optimization.md) |

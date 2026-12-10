@@ -30,7 +30,7 @@ jobs:
         with:
           submodules: false
 
-      - name: Check out WAMR submodule for lynx-wasm-host
+      - name: Check out WAMR submodule for lynx-wasm
         run: git submodule update --init --depth 1 third_party/wasm-micro-runtime
 
       - name: Install pinned Rust toolchain
@@ -87,7 +87,7 @@ jobs:
             lynx-css-build \
             lynx-renderer \
             lynx-dioxus \
-            lynx-wasm-host \
+            lynx-wasm \
             lynx-host
           do
             code="$(curl -sS -A "lynx-rust-ci (https://github.com/ykai55/lynx-rust)" \

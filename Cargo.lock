@@ -451,7 +451,7 @@ dependencies = [
  "lynx-dioxus",
  "lynx-dioxus-calculator",
  "lynx-host",
- "lynx-wasm-host",
+ "lynx-wasm",
  "lynx-window-modal-demo",
 ]
 
@@ -499,7 +499,6 @@ name = "lynx-host"
 version = "0.1.0"
 dependencies = [
  "block2",
- "lynx-dioxus",
  "lynx-renderer",
  "objc2",
  "objc2-app-kit",
@@ -526,7 +525,7 @@ name = "lynx-renderer-sys"
 version = "0.1.0"
 
 [[package]]
-name = "lynx-wasm-host"
+name = "lynx-wasm"
 version = "0.1.0"
 dependencies = [
  "lynx-renderer",
@@ -537,7 +536,7 @@ name = "lynx-wasm-runner"
 version = "0.1.0"
 dependencies = [
  "lynx-host",
- "lynx-wasm-host",
+ "lynx-wasm",
 ]
 
 [[package]]
@@ -546,6 +545,7 @@ version = "0.1.0"
 dependencies = [
  "lynx-dioxus",
  "lynx-host",
+ "lynx-renderer",
 ]
 
 [[package]]

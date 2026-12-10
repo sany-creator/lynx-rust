@@ -1,5 +1,5 @@
 [package]
-name = "lynx-wasm-host"
+name = "lynx-wasm"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish = true
-description = "WAMR Fast-Interp host implementing lynx_renderer::Handler for dynamic Wasm pages"
+description = "WAMR Fast-Interp runtime implementing lynx_renderer::Handler for dynamic Wasm pages"
 keywords = ["lynx", "wasm", "wamr", "renderer", "gui"]
 categories = ["gui", "wasm"]
 

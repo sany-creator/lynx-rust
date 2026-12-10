@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use lynx_host::WindowConfig;
-use lynx_wasm_host::WasmApp;
+use lynx_wasm::WasmApp;
 
 fn main() {
     let path = std::env::args()

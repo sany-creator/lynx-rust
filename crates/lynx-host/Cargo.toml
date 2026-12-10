@@ -11,12 +11,7 @@ description = "Cross-platform host runtime for lynx-renderer (macOS desktop + An
 keywords = ["lynx", "host", "gui", "macos", "android"]
 categories = ["gui", "os"]
 
-[features]
-default = []
-dioxus = ["dep:lynx-dioxus"]
-
 [dependencies]
-lynx-dioxus = { workspace = true, optional = true }
 lynx-renderer.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

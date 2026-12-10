@@ -17,8 +17,6 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
 
 #[cfg(target_os = "android")]
 pub mod android;
-#[cfg(feature = "dioxus")]
-pub mod dioxus;
 #[cfg(target_os = "macos")]
 mod macos;
 

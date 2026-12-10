@@ -3,7 +3,7 @@ use std::process::Command;
 
 use lynx_renderer::mock::{MockHost, NodeSnapshot};
 use lynx_renderer::{OwnedValue, Renderer, SignId};
-use lynx_wasm_host::{WasmHandler, mount};
+use lynx_wasm::{WasmHandler, mount};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
