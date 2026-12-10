@@ -11,6 +11,10 @@ description = "Dioxus VirtualDom renderer backend for LynxEngine"
 keywords = ["lynx", "dioxus", "gui", "ui", "renderer"]
 categories = ["gui", "rendering"]
 
+[features]
+default = ["host"]
+host = ["dep:lynx-host"]
+
 [dependencies]
 dioxus-core.workspace = true
 dioxus-core-macro.workspace = true
@@ -19,3 +23,6 @@ dioxus-html.workspace = true
 dioxus-signals.workspace = true
 lynx-renderer.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lynx-host = { workspace = true, optional = true }

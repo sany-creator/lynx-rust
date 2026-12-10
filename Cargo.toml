@@ -18,7 +18,7 @@ exclude = [".deps/yew"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -27,13 +27,13 @@ homepage = "https://github.com/ykai55/lynx-rust"
 publish = false
 
 [workspace.dependencies]
-lynx-renderer-sys = { version = "0.1.0", path = "crates/lynx-renderer-sys" }
-lynx-renderer = { version = "0.1.0", path = "crates/lynx-renderer" }
-lynx-wasm = { version = "0.1.0", path = "crates/lynx-wasm" }
-lynx-host = { version = "0.1.0", path = "crates/lynx-host" }
-lynx-dioxus = { version = "0.1.0", path = "crates/lynx-dioxus" }
-lynx-css-build = { version = "0.1.0", path = "crates/lynx-css-build" }
-stylist-lynx-cssc = { version = "0.1.0", path = "tools/stylist-lynx-cssc" }
+lynx-renderer-sys = { version = "0.1.1", path = "crates/lynx-renderer-sys" }
+lynx-renderer = { version = "0.1.1", path = "crates/lynx-renderer" }
+lynx-wasm = { version = "0.1.1", path = "crates/lynx-wasm" }
+lynx-host = { version = "0.1.1", path = "crates/lynx-host" }
+lynx-dioxus = { version = "0.1.1", path = "crates/lynx-dioxus" }
+lynx-css-build = { version = "0.1.1", path = "crates/lynx-css-build" }
+stylist-lynx-cssc = { version = "0.1.1", path = "tools/stylist-lynx-cssc" }
 dioxus-core = "=0.7.10"
 dioxus-core-macro = "=0.7.10"
 dioxus-hooks = "=0.7.10"

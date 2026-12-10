@@ -26,6 +26,21 @@ pub use events::LynxEventData;
 pub use runtime::{DioxusApp, mount, mount_with_options};
 pub use runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "host"))]
+pub use lynx_host::{Host, HostApp, WindowConfig, WindowHandle, WindowPresentation};
+
+/// Launches a desktop window running `root` with the default [`WindowConfig`].
+#[cfg(all(not(target_arch = "wasm32"), feature = "host"))]
+pub fn launch(root: fn() -> dioxus_core::Element) -> ! {
+    launch_with_config(WindowConfig::default(), DioxusApp::new(root))
+}
+
+/// Launches a desktop window running `app` with an explicit [`WindowConfig`].
+#[cfg(all(not(target_arch = "wasm32"), feature = "host"))]
+pub fn launch_with_config(config: WindowConfig, app: DioxusApp) -> ! {
+    lynx_host::run_window(config, app)
+}
+
 #[doc(hidden)]
 pub mod __private {
     pub use crate::runtime::mount_handler;
@@ -139,6 +154,8 @@ pub mod prelude {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::runtime::{DioxusApp, mount, mount_with_options};
     pub use crate::runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
+    #[cfg(all(not(target_arch = "wasm32"), feature = "host"))]
+    pub use crate::{WindowConfig, launch, launch_with_config};
     pub use dioxus_core;
     pub use dioxus_core::{
         Element, ElementId, Event, EventHandler, IntoDynNode, ScopeId, VNode, VirtualDom,
