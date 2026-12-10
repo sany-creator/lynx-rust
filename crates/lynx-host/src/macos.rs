@@ -14,9 +14,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
-    NSMenu, NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSBackingStoreType, NSMenu, NSMenuItem, NSModalResponse, NSScreen,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
@@ -906,6 +906,28 @@ define_class!(
             _sender: &NSApplication,
         ) -> bool {
             true
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn application_should_terminate(
+            &self,
+            _sender: &NSApplication,
+        ) -> NSApplicationTerminateReply {
+            // Tear down all open windows in reverse creation order (sheets/children before
+            // parents) BEFORE AppKit enters `-[NSApplication _deallocHardCore:]` and
+            // `-[NSWindow _closeForTermination]`, where Clay's `ShadowNodeOwner` is already
+            // torn down before `NSWindowWillCloseNotification` fires.
+            let mut entries: Vec<(u64, Retained<LynxWindowController>)> = MAC_WINDOWS.with(|map| {
+                map.borrow()
+                    .iter()
+                    .map(|(&id, c)| (id, c.clone()))
+                    .collect()
+            });
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, controller) in entries {
+                controller.handle_close();
+            }
+            NSApplicationTerminateReply::TerminateNow
         }
     }
 );
