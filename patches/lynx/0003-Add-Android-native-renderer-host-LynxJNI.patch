@@ -1,0 +1,259 @@
+diff --git a/core/shell/android/lynx_template_render_android.cc b/core/shell/android/lynx_template_render_android.cc
+index e1b1cb9fc..3bdeffba6 100644
+--- a/core/shell/android/lynx_template_render_android.cc
++++ b/core/shell/android/lynx_template_render_android.cc
+@@ -17,6 +17,7 @@
+ #include "core/public/ui_delegate.h"
+ #include "core/renderer/data/android/platform_data_android.h"
+ #include "core/renderer/dom/android/lepus_message_consumer.h"
++#include "core/renderer/native_renderer.h"
+ #include "core/renderer/utils/android/event_converter_android.h"
+ #include "core/renderer/utils/android/value_converter_android.h"
+ #include "core/renderer/utils/base/base_def.h"
+@@ -442,6 +443,57 @@ void Destroy(JNIEnv* env, jclass jcaller, jlong ptr) {
+   delete shell;
+ }
+ 
++jlong RegisterNativeRendererHost(JNIEnv* env, jclass jcaller, jlong ptr,
++                                 jlong lifecycle) {
++  AtomicLifecycle* lifecycle_ptr =
++      reinterpret_cast<AtomicLifecycle*>(lifecycle);
++  if (!TryLockLifecycle(lifecycle_ptr)) {
++    return 0;
++  }
++  auto* shell = reinterpret_cast<LynxShell*>(ptr);
++  LynxHost host = 0;
++  if (shell != nullptr &&
++      shell->ThreadStrategy() ==
++          lynx::base::ThreadStrategyForRendering::ALL_ON_UI &&
++      shell->CanRunOnTasmThreadNow()) {
++    host = lynx::tasm::RegisterNativeRendererHost(shell->GetTasm());
++  }
++  TryFreeLifecycle(lifecycle_ptr);
++  return static_cast<jlong>(host);
++}
++
++jboolean UnregisterNativeRendererHost(JNIEnv* env, jclass jcaller, jlong ptr,
++                                      jlong lifecycle, jlong host) {
++  AtomicLifecycle* lifecycle_ptr =
++      reinterpret_cast<AtomicLifecycle*>(lifecycle);
++  if (!TryLockLifecycle(lifecycle_ptr)) {
++    return JNI_FALSE;
++  }
++  auto* shell = reinterpret_cast<LynxShell*>(ptr);
++  const bool unregistered =
++      shell != nullptr && shell->CanRunOnTasmThreadNow() &&
++      lynx::tasm::UnregisterNativeRendererHost(static_cast<LynxHost>(host),
++                                               shell->GetTasm());
++  TryFreeLifecycle(lifecycle_ptr);
++  return unregistered ? JNI_TRUE : JNI_FALSE;
++}
++
++jboolean DestroyNativeRendererHost(JNIEnv* env, jclass jcaller, jlong ptr,
++                                   jlong lifecycle, jlong host) {
++  AtomicLifecycle* lifecycle_ptr =
++      reinterpret_cast<AtomicLifecycle*>(lifecycle);
++  if (!TryLockLifecycle(lifecycle_ptr)) {
++    return JNI_FALSE;
++  }
++  auto* shell = reinterpret_cast<LynxShell*>(ptr);
++  const bool destroyed =
++      shell != nullptr && shell->CanRunOnTasmThreadNow() &&
++      lynx::tasm::DestroyNativeRendererHost(static_cast<LynxHost>(host),
++                                            shell->GetTasm());
++  TryFreeLifecycle(lifecycle_ptr);
++  return destroyed ? JNI_TRUE : JNI_FALSE;
++}
++
+ jlong LifecycleCreate(JNIEnv* env, jclass jclass) {
+   return reinterpret_cast<jlong>(new AtomicLifecycle());
+ }
+diff --git a/core/shell/lynx_shell.cc b/core/shell/lynx_shell.cc
+index 40582112c..9b89fa3da 100644
+--- a/core/shell/lynx_shell.cc
++++ b/core/shell/lynx_shell.cc
+@@ -1921,6 +1921,11 @@ void LynxShell::RunOnTasmThread(std::function<void(void)>&& task) {
+   engine_actor_->Act([task = std::move(task)](auto& engine) { task(); });
+ }
+ 
++bool LynxShell::CanRunOnTasmThreadNow() {
++  return !is_destroyed_ && engine_actor_ != nullptr &&
++         engine_actor_->CanRunNow();
++}
++
+ void LynxShell::AttachEngineToUIThread() {
+   RECORD(SwitchEngineFromUIThread, GetLogContextSnapshot(), true,
+          reinterpret_cast<int64_t>(this));
+diff --git a/core/shell/lynx_shell.h b/core/shell/lynx_shell.h
+index 5cf2875fb..752fb7263 100644
+--- a/core/shell/lynx_shell.h
++++ b/core/shell/lynx_shell.h
+@@ -392,6 +392,8 @@ class LynxShell {
+ 
+   void RunOnTasmThread(std::function<void(void)>&& task);
+ 
++  bool CanRunOnTasmThreadNow();
++
+   tasm::LynxGetUIResult GetLynxUI(const tasm::NodeSelectRoot& root,
+                                   const tasm::NodeSelectOptions& options);
+ 
+diff --git a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java
+index 1f8de7108..b56c04b1a 100644
+--- a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java
++++ b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java
+@@ -35,6 +35,14 @@ final class LynxJNI {
+ 
+   static native void nativeDestroy(long ptr);
+ 
++  static native long nativeRegisterNativeRendererHost(long ptr, long lifecycle);
++
++  static native boolean nativeUnregisterNativeRendererHost(
++      long ptr, long lifecycle, long host);
++
++  static native boolean nativeDestroyNativeRendererHost(
++      long ptr, long lifecycle, long host);
++
+   static native long nativeLifecycleCreate();
+ 
+   static native boolean nativeLifecycleTryTerminate(long lifecycle);
+diff --git a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxTemplateRender.java b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxTemplateRender.java
+index 1a29b83bb..66e9ea909 100644
+--- a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxTemplateRender.java
++++ b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxTemplateRender.java
+@@ -324,6 +324,7 @@ public class LynxTemplateRender implements ILynxEngine, EventEmitter.LynxEventFa
+ 
+   private volatile NativeFacade mNativeFacade;
+   private long mNativePtr = 0;
++  private long mNativeRendererHost = 0;
+   private volatile LynxLogContext mLogContext = LynxLogContext.UNAVAILABLE;
+ 
+   private int mEmbeddedMode;
+@@ -2726,6 +2727,52 @@ public class LynxTemplateRender implements ILynxEngine, EventEmitter.LynxEventFa
+     return mThreadStrategyForRendering;
+   }
+ 
++  /** Registers this renderer for use through the Native Renderer C API. */
++  public synchronized long registerNativeRendererHost() {
++    if (!UIThreadUtils.isOnUiThread()) {
++      throw new IllegalStateException("Native renderer host must be registered on the UI thread");
++    }
++    if (mThreadStrategyForRendering != ThreadStrategyForRendering.ALL_ON_UI) {
++      throw new IllegalStateException("Native renderer host requires ALL_ON_UI rendering");
++    }
++    if (mNativePtr == 0 || mNativeLifecycle == 0 || mIsDestroyed.get() || mHasDestroy
++        || mDestroying) {
++      throw new IllegalStateException("LynxTemplateRender is destroyed");
++    }
++    if (mNativeRendererHost != 0) {
++      throw new IllegalStateException("Native renderer host is already registered");
++    }
++    long host = LynxJNI.nativeRegisterNativeRendererHost(mNativePtr, mNativeLifecycle);
++    if (host == 0) {
++      throw new IllegalStateException("Unable to register native renderer host");
++    }
++    mNativeRendererHost = host;
++    return host;
++  }
++
++  /** Unregisters the exact token returned by {@link #registerNativeRendererHost}. */
++  public synchronized void unregisterNativeRendererHost(long host) {
++    if (!UIThreadUtils.isOnUiThread()) {
++      throw new IllegalStateException("Native renderer host must be unregistered on the UI thread");
++    }
++    if (host == 0) {
++      throw new IllegalArgumentException("Native renderer host token must not be zero");
++    }
++    if (mNativeRendererHost == 0) {
++      throw new IllegalStateException("Native renderer host is not registered");
++    }
++    if (host != mNativeRendererHost) {
++      throw new IllegalArgumentException("Native renderer host token is stale");
++    }
++    if (mNativePtr == 0 || mNativeLifecycle == 0 || mIsDestroyed.get() || mHasDestroy) {
++      throw new IllegalStateException("LynxTemplateRender is destroyed");
++    }
++    if (!LynxJNI.nativeUnregisterNativeRendererHost(mNativePtr, mNativeLifecycle, host)) {
++      throw new IllegalStateException("Native renderer host is still in use");
++    }
++    mNativeRendererHost = 0;
++  }
++
+   private void dispatchOnPageStart(final String url) {
+     LLog.i(TAG, "dispatchOnPageStart url " + url + " in " + this.toString());
+     if (mHasPageStart || null == mClient) {
+@@ -4384,9 +4431,15 @@ public class LynxTemplateRender implements ILynxEngine, EventEmitter.LynxEventFa
+       mNativeFacade.destroyAnyThreadPart();
+     }
+ 
++    long nativeRendererHost;
++    synchronized (this) {
++      nativeRendererHost = mNativeRendererHost;
++      mNativeRendererHost = 0;
++    }
++
+     // need ensure destroy native on ui thread
+     UIThreadUtils.runOnUiThreadImmediately(
+-        new DestroyTask(mNativePtr, mNativeLifecycle, this, mNativeFacade));
++        new DestroyTask(mNativePtr, mNativeLifecycle, nativeRendererHost, this, mNativeFacade));
+     mRuntime = null;
+ 
+     if (shouldCacheLynxEngine) {
+@@ -4435,13 +4488,15 @@ public class LynxTemplateRender implements ILynxEngine, EventEmitter.LynxEventFa
+   private static class DestroyTask implements Runnable {
+     private long mNativePtr;
+     private long mNativeLifecycle;
++    private long mNativeRendererHost;
+     private volatile NativeFacade mNativeFacade;
+     private LynxTemplateRender mRenderer;
+ 
+-    public DestroyTask(long nativePtr, long nativeLifecycle, LynxTemplateRender renderer,
+-        NativeFacade nativeFacade) {
++    public DestroyTask(long nativePtr, long nativeLifecycle, long nativeRendererHost,
++        LynxTemplateRender renderer, NativeFacade nativeFacade) {
+       mNativePtr = nativePtr;
+       mNativeLifecycle = nativeLifecycle;
++      mNativeRendererHost = nativeRendererHost;
+       mRenderer = nativePtr != 0 ? renderer : null;
+       mNativeFacade = nativeFacade;
+     }
+@@ -4451,6 +4506,13 @@ public class LynxTemplateRender implements ILynxEngine, EventEmitter.LynxEventFa
+       LynxTemplateRender renderer = mRenderer;
+       if (mNativePtr != 0 && renderer != null) {
+         synchronized (renderer.mNativeShellLifecycleLock) {
++          if (mNativeRendererHost != 0) {
++            if (!LynxJNI.nativeDestroyNativeRendererHost(
++                    mNativePtr, mNativeLifecycle, mNativeRendererHost)) {
++              throw new IllegalStateException("Unable to destroy native renderer host");
++            }
++            mNativeRendererHost = 0;
++          }
+           if (mNativeLifecycle == NATIVE_LIFECYCLE_LOCK_FREE
+               || nativeLifecycleTryTerminate(mNativeLifecycle)) {
+             nativeDestroy(mNativePtr);
+diff --git a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxView.java b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxView.java
+index 2156dbd40..7c80ca2b6 100644
+--- a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxView.java
++++ b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxView.java
+@@ -1540,6 +1540,22 @@ public class LynxView extends UIBodyView implements ILynxSecurityTarget {
+     return mLynxTemplateRender.getThreadStrategyForRendering();
+   }
+ 
++  /** Returns an opaque token for mounting a Native Renderer application. */
++  public long registerNativeRendererHost() {
++    if (mLynxTemplateRender == null || mDestroyed) {
++      throw new IllegalStateException("LynxView is destroyed");
++    }
++    return mLynxTemplateRender.registerNativeRendererHost();
++  }
++
++  /** Unregisters a Native Renderer token previously returned by this view. */
++  public void unregisterNativeRendererHost(long host) {
++    if (mLynxTemplateRender == null || mDestroyed) {
++      throw new IllegalStateException("LynxView is destroyed");
++    }
++    mLynxTemplateRender.unregisterNativeRendererHost(host);
++  }
++
+   @Override
+   public boolean dispatchKeyEvent(KeyEvent event) {
+     if ((lynxUIRenderer() == null) || (!lynxUIRenderer().needHandleDispatchKeyEvent())) {

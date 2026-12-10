@@ -32,6 +32,12 @@ val cargoExecutable = localProperties.getProperty("cargo.path")
 
 allprojects {
     repositories {
+        val prebuiltMavenDir = repositoryRoot.resolve(".deps/lynx-sdk/current/android/maven")
+        if (prebuiltMavenDir.isDirectory) {
+            maven {
+                url = uri(prebuiltMavenDir)
+            }
+        }
         maven {
             url = uri(
                 repositoryRoot.resolve(
@@ -39,13 +45,13 @@ allprojects {
                 )
             )
         }
+        maven {
+            url = uri(repositoryRoot.resolve(".deps/android/primjs-maven"))
+        }
         google()
         mavenCentral()
     }
 
-    dependencyLocking {
-        lockAllConfigurations()
-    }
     configurations.all {
         resolutionStrategy {
             cacheChangingModulesFor(0, TimeUnit.SECONDS)

@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay) and/or Android.
+# Shared by GitHub Actions (`.github/workflows/build-lynx-sdk.yml`) and local developers
+# who modify `third_party/lynx` or `patches/lynx/`.
+#
+# Output layout:
+#   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/{libquick.so,libnapi.so},manifest.json}
+#   .deps/lynx-sdk/current -> <TAG>
+#
+# Optional `--package <dir>` also emits release tarballs:
+#   <dir>/lynx-sdk-macos-arm64.tar.gz
+#   <dir>/lynx-sdk-android-arm64.tar.gz
+
+set -euo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+readonly ROOT_DIR
+readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
+readonly HAB_EXECUTABLE="$ROOT_DIR/.deps/android/hab/hab.pex"
+readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-0df14207}"
+
+PLATFORM=""
+PACKAGE_DIR=""
+SKIP_SYNC=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build-lynx-sdk.sh --platform <macos|android|all> [options]
+
+Options:
+  --platform <macos|android|all>  Target platform(s) to build
+  --package <dir>                 Also emit .tar.gz release archives into <dir>
+  --skip-sync                     Skip `hab sync .` (useful for fast local rebuilds)
+  -h, --help                      Show this help
+EOF
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --platform)
+      PLATFORM="${2:-}"
+      shift 2
+      ;;
+    --package)
+      PACKAGE_DIR="${2:-}"
+      shift 2
+      ;;
+    --skip-sync)
+      SKIP_SYNC=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$PLATFORM" in
+  macos|android|all) ;;
+  *)
+    printf 'Invalid or missing --platform (expected macos, android, or all)\n' >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+SDK_TAG="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)"
+LYNX_SHA="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --lynx-sha)"
+PATCHES_HASH="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --patches-hash)"
+STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
+
+printf '==> Lynx SDK tag: %s\n' "$SDK_TAG"
+
+apply_lynx_patches() {
+  local series="$ROOT_DIR/patches/lynx/series"
+  printf '==> Ensuring patches/lynx/series are applied to third_party/lynx\n'
+  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+    patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
+    patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
+    [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
+    local patch_file="$ROOT_DIR/patches/lynx/$patch_name"
+    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
+      printf '    applying %s\n' "$patch_name"
+      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
+    else
+      printf '    already applied (or present in working tree): %s\n' "$patch_name"
+    fi
+  done <"$series"
+}
+
+sync_lynx_deps() {
+  if ((SKIP_SYNC)); then
+    printf '==> Skipping hab sync (--skip-sync)\n'
+    return 0
+  fi
+  local -a extra_args=("$@")
+  printf '==> Materializing Habitat and syncing third_party/lynx dependencies (%s)\n' "${extra_args[*]:-default}"
+  "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    local attempt
+    for attempt in 1 2 3; do
+      if "$HAB_EXECUTABLE" sync . ${extra_args[@]+"${extra_args[@]}"}; then
+        break
+      fi
+      if ((attempt == 3)); then
+        exit 1
+      fi
+      printf '==> hab sync failed (attempt %d/3), retrying in 5s...\n' "$attempt" >&2
+      sleep 5
+    done
+  )
+}
+
+write_manifest() {
+  local target_dir="$1"
+  local platform_id="$2"
+  cat >"$target_dir/manifest.json" <<EOF
+{
+  "tag": "$SDK_TAG",
+  "platform": "$platform_id",
+  "lynx_sha": "$LYNX_SHA",
+  "patches_sha256": "$PATCHES_HASH",
+  "maven_version": "$LYNX_MAVEN_VERSION"
+}
+EOF
+}
+
+update_current_symlink() {
+  mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
+  ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"
+}
+
+build_macos() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    printf 'macOS Clay SDK build requires macOS host\n' >&2
+    exit 1
+  fi
+  local arch
+  arch="$(uname -m)"
+  local platform_id="macos-arm64"
+  if [[ "$arch" == "x86_64" ]]; then
+    platform_id="macos-x86_64"
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<'EOF'
+desktop_enable_embedder_layer = true
+enable_clay_standalone = true
+disable_visibility_hidden = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = true
+enable_svg = true
+skia_enable_skottie = true
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = true
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+skia_use_metal = true
+shell_enable_metal = true
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+use_clang_static_analyzer = false
+enable_lto = false
+enable_lepusng_worklet = true
+enable_napi_binding = true
+enable_inspector = false
+jsengine_type = "quickjs"
+use_flutter_cxx = false
+is_debug = false
+use_primjs_napi = true
+use_weak_suffix_napi = true
+EOF
+
+  printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/clay_macos
+    ninja -C out/clay_macos lynx_shared_library
+  )
+
+  local dylib_src="$out_dir/libLynx.dylib"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$dylib_src" ]] || { printf 'Missing %s\n' "$dylib_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/macos"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$dylib_src" "$dst/libLynx.dylib"
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "$platform_id"
+  update_current_symlink
+
+  printf '==> Staged macOS SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" libLynx.dylib icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+publish_android_aar() {
+  local maven_dir="$1"
+  local artifact="$2"
+  local source_aar="$3"
+  local dependencies="$4"
+  local artifact_dir="$maven_dir/org/lynxsdk/lynx/$artifact/$LYNX_MAVEN_VERSION"
+  [[ -f "$source_aar" ]] || { printf 'Missing Android AAR: %s\n' "$source_aar" >&2; exit 1; }
+  mkdir -p -- "$artifact_dir"
+  cp -- "$source_aar" "$artifact_dir/$artifact-$LYNX_MAVEN_VERSION.aar"
+  cat >"$artifact_dir/$artifact-$LYNX_MAVEN_VERSION.pom" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.lynxsdk.lynx</groupId>
+  <artifactId>$artifact</artifactId>
+  <version>$LYNX_MAVEN_VERSION</version>
+  <packaging>aar</packaging>
+  <name>$artifact</name>
+  <description>Prebuilt Lynx Android native-renderer artifact ($SDK_TAG).</description>
+  <dependencies>
+$dependencies
+  </dependencies>
+</project>
+EOF
+}
+
+maven_dep() {
+  cat <<EOF
+    <dependency>
+      <groupId>$1</groupId>
+      <artifactId>$2</artifactId>
+      <version>$3</version>
+      <scope>$4</scope>
+    </dependency>
+EOF
+}
+
+build_android() {
+  apply_lynx_patches
+  sync_lynx_deps
+
+  printf '==> Building Android native-renderer AARs (arm64-v8a)\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    platform/android/gradlew -p platform/android \
+      :ServiceAPI:assembleNoasanRelease \
+      :LynxBase:assembleNoasanRelease \
+      :LynxGfx:assembleNoasanRelease \
+      :LynxTrace:assembleNoasanRelease \
+      :LynxAndroid:assembleNoasanRelease \
+      -Pversion="$LYNX_MAVEN_VERSION" \
+      -PVERSION="$LYNX_MAVEN_VERSION" \
+      -Penable_native_renderer_only=false \
+      -Penable_trace=none \
+      -PabiList=arm64-v8a \
+      --no-daemon
+  )
+
+  local dst="$STAGE_ROOT/android"
+  local maven_dir="$dst/maven"
+  local jni_dir="$dst/jniLibs/arm64-v8a"
+  rm -rf -- "$dst"
+  mkdir -p -- "$maven_dir" "$jni_dir"
+
+  publish_android_aar "$maven_dir" service-api \
+    "$LYNX_SOURCE_DIR/platform/android/service_api/build/outputs/aar/ServiceAPI-noasan-release.aar" \
+    "$(maven_dep androidx.annotation annotation 1.0.0 runtime)"
+
+  publish_android_aar "$maven_dir" lynx-base \
+    "$LYNX_SOURCE_DIR/base/platform/android/build/outputs/aar/LynxBase-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile)"
+
+  publish_android_aar "$maven_dir" lynx-gfx \
+    "$LYNX_SOURCE_DIR/gfx/platform/android/build/outputs/aar/LynxGfx-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
+
+  publish_android_aar "$maven_dir" lynx-trace \
+    "$LYNX_SOURCE_DIR/base/trace/android/build/outputs/aar/LynxTrace-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
+
+  local native_deps
+  native_deps="$({
+    maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime
+    maven_dep org.lynxsdk.lynx lynx-gfx "$LYNX_MAVEN_VERSION" runtime
+    maven_dep org.lynxsdk.lynx lynx-trace "$LYNX_MAVEN_VERSION" runtime
+    maven_dep androidx.core core 1.1.0 runtime
+    maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile
+  })"
+  publish_android_aar "$maven_dir" lynx-native-renderer \
+    "$LYNX_SOURCE_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar" \
+    "$native_deps"
+
+  local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
+  for lib in libquick.so libnapi.so; do
+    [[ -f "$primjs_src/$lib" ]] || { printf 'Missing %s\n' "$primjs_src/$lib" >&2; exit 1; }
+    cp -- "$primjs_src/$lib" "$jni_dir/$lib"
+  done
+
+  write_manifest "$dst" "android-arm64"
+  update_current_symlink
+
+  printf '==> Staged Android SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-android-arm64.tar.gz"
+    tar -C "$dst" -czf "$archive" maven jniLibs manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+case "$PLATFORM" in
+  macos) build_macos ;;
+  android) build_android ;;
+  all)
+    build_macos
+    build_android
+    ;;
+esac

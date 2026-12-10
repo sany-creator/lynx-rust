@@ -1,0 +1,11 @@
+[package]
+name = "lynx-wasm-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lynx-host.workspace = true
+lynx-wasm-host.workspace = true

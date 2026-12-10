@@ -1,7 +1,6 @@
 package com.yew.lynx.example
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
@@ -9,16 +8,30 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.lynx.elementbridge.nativebridge.NativeRendererHost
 
 class LauncherActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent.getBooleanExtra(EXTRA_OPEN_NATIVE, false)) {
-            startActivity(Intent(this, MainActivity::class.java))
-            finish()
-            return
+
+        when (intent.getStringExtra(EXTRA_MODE)) {
+            MODE_NATIVE -> {
+                nativeOpenCalculator()
+                finish()
+                return
+            }
+            MODE_WASM -> {
+                val bytes = assets.open("calculator.wasm").use { it.readBytes() }
+                nativeOpenWasm(bytes)
+                finish()
+                return
+            }
+            MODE_DEMO -> {
+                nativeOpenWindowModalDemo()
+                finish()
+                return
+            }
         }
+
         val padding = (24 * resources.displayMetrics.density).toInt()
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -26,22 +39,25 @@ class LauncherActivity : Activity() {
             setPadding(padding, padding, padding, padding)
             setBackgroundColor(Color.rgb(245, 242, 234))
             addView(TextView(this@LauncherActivity).apply {
-                text = "Lynx Element Bridge"
-                textSize = 28f
+                text = "Dioxus × Lynx (Android)"
+                textSize = 26f
                 gravity = Gravity.CENTER
                 setTextColor(Color.rgb(35, 42, 38))
             })
             addView(Button(this@LauncherActivity).apply {
-                text = "Open Native (${NativeRendererHost.backendName()})"
-                setOnClickListener {
-                    startActivity(Intent(this@LauncherActivity, MainActivity::class.java))
-                }
+                text = "Open Static Calculator (Native)"
+                setOnClickListener { nativeOpenCalculator() }
             }, buttonLayout(padding))
             addView(Button(this@LauncherActivity).apply {
-                text = "Open WASM from URL"
+                text = "Open Dynamic Calculator (WAMR Wasm)"
                 setOnClickListener {
-                    startActivity(Intent(this@LauncherActivity, WasmUrlActivity::class.java))
+                    val bytes = assets.open("calculator.wasm").use { it.readBytes() }
+                    nativeOpenWasm(bytes)
                 }
+            }, buttonLayout(padding / 2))
+            addView(Button(this@LauncherActivity).apply {
+                text = "Open <Window> + <Modal> Demo"
+                setOnClickListener { nativeOpenWindowModalDemo() }
             }, buttonLayout(padding / 2))
         })
     }
@@ -52,6 +68,18 @@ class LauncherActivity : Activity() {
     ).apply { this.topMargin = topMargin }
 
     companion object {
-        const val EXTRA_OPEN_NATIVE = "com.yew.lynx.example.extra.OPEN_NATIVE"
+        const val EXTRA_MODE = "mode"
+        const val MODE_NATIVE = "native"
+        const val MODE_WASM = "wasm"
+        const val MODE_DEMO = "demo"
+
+        @JvmStatic
+        private external fun nativeOpenCalculator()
+
+        @JvmStatic
+        private external fun nativeOpenWasm(wasmBytes: ByteArray)
+
+        @JvmStatic
+        private external fun nativeOpenWindowModalDemo()
     }
 }

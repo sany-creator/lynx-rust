@@ -1,0 +1,23 @@
+[package]
+name = "lynx-dioxus-calculator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lynx-dioxus-calculator"
+path = "src/main.rs"
+
+[dependencies]
+lynx-dioxus.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lynx-host.workspace = true
+
+[build-dependencies]
+lynx-css-build.workspace = true

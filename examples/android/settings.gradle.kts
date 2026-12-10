@@ -6,7 +6,5 @@ pluginManagement {
     }
 }
 
-rootProject.name = "LynxElementBridgeAndroid"
+rootProject.name = "LynxHostAndroid"
 include(":app")
-include(":bridge-native")
-include(":bridge-wamr")

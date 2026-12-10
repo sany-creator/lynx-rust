@@ -26,7 +26,15 @@ pub struct Declaration {
 
 pub fn convert(css: &str, class: &str) -> Result<Vec<StyleRule>, String> {
     validate_class(class)?;
+    convert_inner(css, Some(class))
+}
 
+/// Converts a standard unscoped CSS stylesheet into Lynx `ruleList` JSON rules for `lynx-cssc`.
+pub fn convert_global(css: &str) -> Result<Vec<StyleRule>, String> {
+    convert_inner(css, None)
+}
+
+fn convert_inner(css: &str, class: Option<&str>) -> Result<Vec<StyleRule>, String> {
     if css.contains("${") {
         return Err("Stylist interpolation is not supported".into());
     }
@@ -50,6 +58,9 @@ pub fn convert(css: &str, class: &str) -> Result<Vec<StyleRule>, String> {
         let ScopeContent::Block(block) = scope else {
             return Err("at-rules are not supported".into());
         };
+        if block.content.is_empty() {
+            continue;
+        }
         rules.push(convert_block(block, class)?);
     }
 
@@ -100,9 +111,12 @@ fn validate_class(class: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn convert_block(block: &Block, class: &str) -> Result<StyleRule, String> {
+fn convert_block(block: &Block, class: Option<&str>) -> Result<StyleRule, String> {
     let selector = if block.condition.is_empty() {
-        format!(".{class}")
+        let Some(c) = class else {
+            return Err("unscoped rule must have a selector".into());
+        };
+        format!(".{c}")
     } else {
         block
             .condition
@@ -113,7 +127,10 @@ fn convert_block(block: &Block, class: &str) -> Result<StyleRule, String> {
                     return Err("selector must not be empty".into());
                 }
 
-                let scoped_class = format!(".{class}");
+                let Some(c) = class else {
+                    return Ok(condition);
+                };
+                let scoped_class = format!(".{c}");
                 let (condition, replaced_scope) = replace_scope_tokens(&condition, &scoped_class);
                 if replaced_scope {
                     Ok(condition)

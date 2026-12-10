@@ -1,322 +1,119 @@
-# Lynx Element Bridge
+# Lynx Native Renderer & Rust UI
 
 [English](README.md) | 简体中文
 
 > [!WARNING]
-> **实验性公开预览。** 这是一个独立研究项目，并非 Lynx、Yew 或 Dioxus
-> 官方支持的集成方案。兼容性仅限于下文列出的固定版本和已验证目标。
+> **实验性研究项目。** 并非 Lynx 或 Dioxus 官方支持集成。
 
-Lynx Element Bridge 用于将 Rust UI 框架直接挂载到 Lynx Fiber DOM。Yew 和
-Dioxus 会渲染为共享的 Rust 变更模型，再通过带版本的原生 C 函数表应用这些
-变更。应用生命周期不使用 Lynx 模板包、Java `LynxModule`、JavaScript/MTS，
-也不使用序列化的原生命令通道。
+直接用 Rust（支持静态原生编译与基于 WAMR 的动态 `wasm32` 模块）驱动 Lynx 原生 Fiber 节点引擎与 Clay 渲染管线——**无需 JS 运行时、无需 MTS/Lepus 模板产物、无 Shadow DOM、无中间指令序列化**。
 
-仓库目前提供：
+## 分层架构
 
-- 具有等价可观测行为的 Yew 和 Dioxus 适配器。
-- 链接到 APK 中的 Android Native 运行时。
-- 可加载外部 `wasm32-wasip1` 应用的 WAMR 运行时。
-- 基于补丁实现、仅包含原生渲染器的 Lynx Android 产品。
-- 用于生成原始编译样式表 fragment 的构建期 `lynx-cssc` host 工具。
-- Host、ABI、集成、产物和物理设备验证。
-
-## 架构
-
-### 分层设计
+工作区按四层解耦组织：
 
 ```text
-框架层
-  Yew NativeRendererBackend          Dioxus WriteMutations
-                \                    /
-                 v                  v
-桥接核心
-  Session -> 有序 CommandBatch -> 树/listener 校验
-                              |
-执行后端                      |
-  Native Rust ----------------+---------------- WAMR 托管的 Rust
-                              |
-原生边界                      v
-  FFI session registry -> NativeHost -> LynxNativeRendererApiV1
-                                             |
-Lynx 平台层                                  v
-                                      Lynx Fiber DOM
++----------------------------------------------------------------------+
+|  应用与示例层                                                          |
+|    examples/window-modal-demo  (macOS & Android 窗口/Dialog/Sheet)   |
+|    examples/dioxus-calculator  (双目标：原生二进制 + wasm32 模块)       |
+|    examples/wasm-runner        (动态加载 .wasm 的宿主运行器)            |
+|    examples/dioxus-native-demo / examples/native-demo                |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  DSL 与动态运行时层                                                    |
+|    crates/lynx-dioxus     — Dioxus 0.7 (dioxus-html + dioxus-hooks)  |
+|    crates/lynx-wasm-host  — WAMR Fast-Interp 宿主 (WasmApp/Handler)  |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  核心渲染协议层（Send+Sync Renderer/Dispatcher，!Send Handler）        |
+|    crates/lynx-renderer     — 安全 Rust 绑定 + wasm32 Guest ABI       |
+|    crates/lynx-renderer-sys — 1:1 #[repr(C)] FFI 绑定                |
+|    include/lynx_renderer.h  — 20 原语 C ABI + element_query v1       |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  跨平台宿主层                                                          |
+|    crates/lynx-host       — Host / HostApp / WindowHandle / <Window> |
+|                             macOS Clay (NSWindow/Sheet) + Android    |
+|    examples/android       — Android LynxHostRuntime 与示例 APK        |
+|    patches/lynx/          — Lynx Fiber C ABI 与 Clay/Android 宿主接口 |
++----------------------------------------------------------------------+
 ```
 
-主要边界被有意设计得尽量窄：
+### 核心设计原则
 
-1. **框架适配器生成命令。** Yew 和 Dioxus 将各自的渲染器变更转换为同一个
-   与框架无关的 `CommandBatch`。
-2. **核心层保证正确性。** `Session` 在命令到达 Lynx 之前校验节点所有权、
-   树结构、listener 身份、变更顺序、线程所有权，并确保确定性清理。
-3. **FFI 层保证生命周期安全。** 它管理不透明 session token、同步回调、
-   重入拒绝、panic 隔离、部分原生操作失败后的中毒状态、正常销毁和紧急放弃。
-4. **`NativeHost` 管理 Lynx 映射。** 它将 bridge ID 映射到不透明 Lynx
-   handle，并通过复制且校验过的 `LynxNativeRendererApiV1` 函数表执行每个 batch。
-5. **打过补丁的 Lynx 负责渲染。** 原生渲染器创建 Fiber 元素、应用变更、
-   分发平台事件并刷新更新，全程不需要模板或 JavaScript 运行时。
+1. **C++ 单数据源（SSOT）**：节点直接使用 Lynx Core 原生 `int32_t` sign（`SignId`），Rust 与 Wasm 侧不维护 Shadow DOM，不做指令批处理序列化。
+2. **20 个正交原语 + 版本化扩展**：`include/lynx_renderer.h` 只保留不可再分的保留模式原语；只读查询（`"lynx.element_query"` v1）与后续能力通过 `get_extension` 扩展。
+3. **静/动双模式统一挂载（`Mountable`）**：静态编译的 `DioxusApp` 与动态加载的 `WasmApp`（WAMR Fast-Interp 解释执行）均实现 `lynx_renderer::Mountable`，`lynx-host` 在 macOS 与 Android 上以完全一致的方式打开和热替换页面。
+4. **跨平台窗口与原生弹窗抽象**：`HostApp::open(WindowConfig, impl Mountable)` 与声明式 `<Window presentation={Window | Dialog | Sheet}>` 在 macOS 上映射为原生 `NSWindow` / 浮动 Dialog / 附着 Sheet，在 Android 上映射为 `LynxHostActivity` 与系统居中/底部 `Dialog`。
 
-`CommandBatch` 是 Rust 内存内的边界。Native 应用不会序列化命令。事件的
-content type 和 payload 字节会在原生回调边界被复制，但对 bridge 始终保持
-不透明。
+## 包结构与文档索引
 
-### Native 与 WASM 模式
+| 层级 | 包 / 路径 | 职责 | 文档 |
+| --- | --- | --- | --- |
+| **Core ABI** | [`include/lynx_renderer.h`](include/lynx_renderer.h) | 20 原语 C ABI + `"lynx.element_query"` v1 | [API 规范](docs/native-renderer-api.md) |
+| **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | 最小 `#[repr(C)]` FFI 绑定 | [API 规范](docs/native-renderer-api.md) |
+| **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | 安全 Rust API、`Mountable`、`ElementQuery`、`MockHost`、`wasm32` Guest ABI | [Core README](crates/lynx-renderer/README.md) |
+| **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 后端（`dioxus-html`、`dioxus-hooks`、`<Modal>`、`MountedData`） | [Dioxus README](crates/lynx-dioxus/README.md) |
+| **Wasm Host** | [`crates/lynx-wasm-host`](crates/lynx-wasm-host) | WAMR Fast-Interp 运行时（`WasmApp`、`WasmHandler`） | — |
+| **Host** | [`crates/lynx-host`](crates/lynx-host) | macOS Clay 与 Android 跨平台宿主（`Host`、`HostApp`、`WindowHandle`、`<Window>`） | — |
+| **CSS 工具链** | [`crates/lynx-css-build`](crates/lynx-css-build)、[`tools/stylist-lynx-cssc`](tools/stylist-lynx-cssc) | 构建期编译 Lynx 二进制 CSS 片段 | [LYNX_CSSC.md](LYNX_CSSC.md) |
+| **SDK 分发** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh)、[`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | 预编译 macOS / Android Lynx SDK 拉取与 CI/本地构建脚本 | [体积优化方案](docs/lynx-sdk-size-optimization.md) |
+| **示例** | [`examples/window-modal-demo`](examples/window-modal-demo)、[`examples/dioxus-calculator`](examples/dioxus-calculator)、[`examples/wasm-runner`](examples/wasm-runner)、[`examples/android`](examples/android) | 多窗口/弹窗示例、原生+Wasm 计算器、Android 示例 App | — |
 
-两种运行模式最终都会进入同一个 `NativeHost` 和 Lynx C API：
+## 快速开始（无需本地编译 C++）
 
-```text
-Native
-  Yew/Dioxus 应用 staticlib
-      -> element-bridge-ffi
-      -> NativeHost
-      -> Lynx C API
+### 1. 运行全套单测与 Lint
 
-WASM
-  Yew/Dioxus wasm32-wasip1 guest
-      -> FlatBuffers v4 guest ABI
-      -> WAMR host
-      -> element-bridge-ffi / NativeHost
-      -> Lynx C API
-```
-
-序列化只存在于 WASM guest 和 WAMR host 之间。Android APK 包含与框架无关的
-WAMR host，但不包含 guest `.wasm`；guest 会被单独构建并通过 URL 加载。除此
-之外，Native 和 WASM session 使用相同的渲染器生命周期和安全模型。
-
-### 渲染与事件流程
-
-一次挂载或事件处理会形成一个在 owner thread 上同步执行的事务：
-
-```text
-框架渲染
-  -> 适配器记录变更
-  -> Session 校验并提交 CommandBatch
-  -> NativeHost 应用命令并刷新 Lynx
-
-平台事件
-  -> Lynx 原生回调
-  -> FFI 校验 session/listener/callback 身份
-  -> 适配器分发框架回调
-  -> 框架渲染下一个 CommandBatch
-  -> NativeHost 应用并刷新
-```
-
-Lynx 接受 batch 中的部分命令后不会进行回滚。Host 部分失败会使 session 进入
-中毒状态，防止后续调用在未知状态上继续执行。正常销毁会先渲染框架的清理变更，
-然后释放 renderer；abandon 只消费 bridge 状态，仅用于紧急清理。
-
-### 仓库地图
-
-| 路径 | 职责 |
-| --- | --- |
-| `crates/element-bridge-core/` | 与框架无关的 ID、命令、事件、session 不变量和 `HostFake` |
-| `adapters/yew/` | 将打过补丁的 Yew `NativeRendererBackend` 接入核心 `Session` |
-| `adapters/dioxus/` | Dioxus `WriteMutations` 以及 Lynx 原生 `view`/`text` RSX 词汇 |
-| `runtimes/yew/` | 通用的 Yew 挂载、事件、销毁以及 Native/WASM 入口生命周期 |
-| `runtimes/dioxus/` | 通用的 Dioxus 挂载、事件、销毁以及 Native/WASM 入口生命周期 |
-| `crates/lynx/` | 按 feature 启用的 `lynx::yew` 与 `lynx::dioxus` 应用 facade |
-| `crates/adapter-conformance/` | 跨框架的挂载、更新、事件和销毁一致性测试 |
-| `crates/element-bridge-ffi/` | Native session registry、C ABI 生命周期和 `NativeHost` |
-| `crates/element-bridge-protocol/` | Host/Guest 共享的 FlatBuffers v4 schema、已签入 bindings、owned 类型和 codecs |
-| `crates/element-bridge-wasm-guest/` | 带版本的 WASM guest ABI 和应用生命周期 |
-| `crates/element-bridge-wamr-host/` | WAMR 嵌入以及 guest 到原生后端的集成 |
-| `adapters/android/` | 通过 `dlsym` 解析 Lynx 函数表的 JNI/CMake bridge |
-| `examples/counter/` | Yew Native 和 WASM counter 应用 |
-| `examples/dioxus-counter/` | Dioxus Native 和 WASM counter 应用 |
-| `examples/android/` | Android 启动器以及 Native/WASM runtime host |
-| `tools/dev-wasm/` | WASM 构建、监听、HTTP 服务和 reload 通知 |
-| `include/` | Lynx renderer、Native 应用和 WAMR 应用的公开 C ABI |
-| `patches/lynx/` | 实现 Lynx 原生渲染器的有序补丁系列 |
-| `LYNX_CSSC.md` | Host 工具的构建、使用和 smoke test 说明 |
-| `patches/yew/` | 为 Yew 添加原生渲染器接口的有序补丁系列 |
-
-实际生效的 Lynx 和 Yew 集成由固定的上游版本和这些补丁系列共同组成；不能假设
-这些 API 在其他任意版本的上游项目中存在。
-
-应用在最终 crate 中选择一个 facade feature，并传入根组件。宏负责生成目标相关的
-ABI 入口，业务代码无需实现 bridge 生命周期 trait：
-
-```rust
-use lynx::yew::prelude::*;
-
-#[function_component(App)]
-fn app() -> Html {
-    html! { <text>{"Hello Lynx"}</text> }
-}
-
-lynx::yew::launch!(App);
-```
-
-可以先用 `lynx-cssc` 预编译 Lynx `ruleList`，再将不透明的输出嵌入应用。运行时会
-按数组顺序导入所有 fragment，然后 Yew 才会创建第一个节点：
+所有 Core、DSL、CSS 与真实 WAMR 集成测试均可基于纯 Rust 内存 `MockHost` 运行：
 
 ```bash
-lynx-cssc --input rules.json --output styles/app.lynxcss
+cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-```rust
-lynx::yew::launch_with_style_sheets!(App, [
-    include_bytes!("../styles/app.lynxcss"),
-]);
-```
+### 2. 拉取预编译 SDK 并在 macOS Clay 运行
 
-如需在 `cargo build` 期间自动转换，可在应用的 `build.rs` 中使用
-`lynx-css-build`，并通过 `lynx::include_lynx_style_sheet!` 嵌入其生成到
-`OUT_DIR` 的结果。固定版本的 `lynx-cssc` 可执行文件通过 `LYNX_CSSC` 提供；
-详见 [`LYNX_CSSC.md`](LYNX_CSSC.md)。
-
-Yew 渲染出的 class 名必须与相应的 `ruleList` selector 完全一致。例如，
-`class="counter"` 需要 `.counter` selector；bridge 不会解析 CSS 文本或重写
-selector。可接受的 `ruleList` 格式和 compiler 设置参见
-[`LYNX_CSSC.md`](LYNX_CSSC.md)。
-
-```rust
-use lynx::dioxus::prelude::*;
-
-#[allow(non_snake_case)]
-fn App() -> Element {
-    rsx! { text { "Hello Lynx" } }
-}
-
-lynx::dioxus::launch!(App);
-```
-
-由于过程宏会在应用 crate 中解析框架 crate 名称，Yew 应用还需直接依赖 `yew`，
-Dioxus 应用还需直接依赖 `dioxus-core`。Native `launch!` 会在最终 crate 中展开导出的
-C ABI，因此应用可以使用 `deny(unsafe_code)`，但不能使用宏无法局部覆盖的
-`forbid(unsafe_code)`；宏只会为其生成的 ABI seam 放宽该 lint。
-
-## 快速开始
-
-### 1. 运行 Rust 测试
-
-仓库在 `rust-toolchain.toml` 中固定使用 Rust `1.85.0`。初始化 submodule、
-准备打过补丁的 Yew checkout，然后运行 host 侧 workspace 测试：
+从 GitHub Releases 下载与当前提交匹配的预编译 Lynx SDK（无需克隆 `third_party/lynx` submodule，无需编译 C++）：
 
 ```bash
-git submodule update --init --recursive
-./scripts/bootstrap-yew.sh
-cargo test --workspace --all-targets --locked
+./scripts/fetch-lynx-sdk.sh --platform macos
+
+# 多窗口 + macOS 原生 Dialog / Sheet 示例
+cargo run -p lynx-window-modal-demo
+
+# 静态编译 Dioxus 计算器
+cargo run -p lynx-dioxus-calculator
+
+# WAMR 动态加载 Wasm 计算器
+cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 ```
 
-如需包含真实的嵌入式 WAMR 生命周期测试：
+`lynx-host` 会自动从 `.deps/lynx-sdk/current/macos/` 查找 `libLynx.dylib` 与 `icudtl.dat`（未拉取时回退到 `third_party/lynx/out/clay_macos/` 或 `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`）。
+
+### 3. 构建并运行 Android（`arm64-v8a`）
 
 ```bash
-cargo test -p lynx-element-bridge-wamr-host --features wamr -- --test-threads=1
+./scripts/fetch-lynx-sdk.sh --platform android
+cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
+cargo build -p lynx-android-bridge --target aarch64-linux-android --release
+(cd examples/android && ./gradlew :app:assembleDebug)
 ```
 
-### 2. 构建并运行 Android 示例
+## Lynx 补丁与预编译 CI
 
-目前支持的示例目标为 Android API 24+、`arm64-v8a`。脚本构建需要：
+所有原生引擎改动均以有序补丁保存在 [`patches/lynx/`](patches/lynx/README.md)：
 
-- JDK 11。
-- Android SDK platform 33 和 build-tools 33.0.1。
-- Android NDK 21.1.6352462（用于 Lynx）和 25.2.9519653（用于 Rust/JNI 链接）。
-- CMake 3.22.1。
-- Rust 1.85.0，并安装 `aarch64-linux-android` 和 `wasm32-wasip1` target。
-- Node.js 22.18.0，用于准备 Lynx 源码。
+1. `0001-Add-native-renderer-C-API-20-primitive-v1.patch` — 核心 20 原语 C ABI 与 `"lynx.element_query"` v1
+2. `0002-Add-lynx-cssc-host-tool.patch` — 构建期 `lynx-cssc` 编译器
+3. `0003-Add-Android-native-renderer-host-LynxJNI.patch` — Android `LynxView` 宿主注册
+4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` — Clay embedder 宿主 CAPI（`lynx_view_register_native_renderer_host`）
 
-设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，然后从仓库根目录构建一个 Native
-框架变体：
-
-```bash
-export ANDROID_HOME=/path/to/Android/sdk
-./scripts/build-android.sh --backend yew
-# 或者
-./scripts/build-android.sh --backend dioxus
-```
-
-首次在线构建会初始化固定版本的源码、应用补丁系列、构建并发布本地 Lynx 产物、
-链接 Native 和 WAMR bridge library、组装 APK，并检查其依赖和 ELF 边界。完成
-一次准备后，后续构建可以添加 `--offline`；使用 `--clean` 可删除生成的集成产物。
-这两个参数不能组合使用。
-
-安装并打开所选 APK：
-
-```bash
-adb install -r .deps/android/apks/lynx-element-bridge-yew.apk
-adb shell am start -n com.yew.lynx.example/.LauncherActivity
-```
-
-Dioxus 构建需要将 APK 文件名中的 `yew` 替换为 `dioxus`。启动页可以进入编译进
-APK 的 Native counter，也可以进入外部 WASM 流程。Android Studio、离线构建和
-设备验收说明请参阅
-[`examples/android/README.md`](examples/android/README.md)。
-
-### 3. 运行 WASM Guest
-
-使用仓库提供的开发服务器构建并托管两个示例 guest：
-
-```bash
-./scripts/dev-wasm.sh
-adb reverse tcp:8000 tcp:8000
-```
-
-在已安装的应用中选择 **WASM**，然后输入服务器输出的 URL，例如：
-
-```text
-http://127.0.0.1:8000/yew_lynx_counter.wasm
-http://127.0.0.1:8000/lynx_element_bridge_dioxus_counter.wasm
-```
-
-使用 `./scripts/dev-wasm.sh --backend yew` 或 `--backend dioxus` 可只监听一个
-guest。`--bind IP` 和 `--port PORT` 可修改监听地址。成功重新构建后，应用会校验
-服务器公布的产物并重新挂载。Reload 会创建新的组件树，不会保留应用状态。
-
-## 构建产物
-
-Android 构建会严格分离 stock Lynx 产品和 native Lynx 产品：
-
-| 产品 | 主要 library | 用途 |
-| --- | --- | --- |
-| `org.lynxsdk.lynx:lynx` | `liblynx.so` | 保持原样的 JavaScript/模板产品 |
-| `org.lynxsdk.lynx:lynx-native-renderer` | `liblynx_native_renderer.so` | 本应用使用的可选原生 Fiber renderer |
-
-每个示例 APK 都包含：
-
-- `liblynx_element_bridge_native.so`，链接所选的 Yew 或 Dioxus Native runtime。
-- `liblynx_element_bridge_wamr.so`，与框架无关的 WAMR host。
-- `liblynx_native_renderer.so` 及其 Lynx 原生支持 library。
-
-构建会拒绝 stock `liblynx.so`、Quick/PrimJS、NAPI、V8、LynxJSSDK 的
-`assets/lynx_core.js`、打包的 `.lynx.bundle` 文件以及打包的 WASM guest。
-
-## 验证
-
-满足 Android 构建要求后，可运行完整的仓库验证：
-
-```bash
-./scripts/verify.sh
-```
-
-验证范围包括格式化、check、测试、Clippy、适配器一致性、公开 Native 生命周期
-测试、真实 WAMR 生命周期测试、Android Java/JNI mock、Rust Android staticlib、
-Lynx 和 Yew 补丁应用、公开 header 一致性，以及产物、依赖和 ELF 门禁。
-
-当前固定并已验证的输入：
-
-| 组件 | 版本或 revision |
-| --- | --- |
-| Lynx | `0df14207cebb060f1bed8de12b64a1119dee8f06` |
-| Lynx tools_shared | `ff47fee7d41ee3e8e8561041b1ce2c8b50e923ea` |
-| WAMR | `25bd7eb63e828e4bd242cc9b38d260b4b31c6605` |
-| Yew patch base | `0e4a05472fac4e5fce1befe60fa4a1e43a36b6a3` |
-| Dioxus | `0.7.10` |
-| Rust | `1.85.0` |
-
-不要推断版本固定值变化后的兼容性。完整支持矩阵、运行时契约、物理设备证据和已知
-限制请参阅 [`COMPATIBILITY.md`](COMPATIBILITY.md)。如需添加其他 Rust UI 框架
-适配器，请参阅 [`docs/adapter-authoring.md`](docs/adapter-authoring.md)。
-
-## 当前限制
-
-- 这是研究预览版本，不是可用于生产环境的运行时。
-- 目前只支持并验证 Android API 24+ 的 `arm64-v8a`。
-- 未覆盖 iOS、Harmony、桌面端、Web、无障碍和性能。
-- 框架支持范围有意小于各框架的 Web renderer，不能假设未声明的 Yew/Dioxus
-  功能可以工作。
-- WASM reload 会替换完整的 guest/session，不保留组件状态。
+当 `third_party/lynx` 或 `patches/lynx/` 发生变更时，GitHub Actions（[`.github/workflows/build-lynx-sdk.yml`](.github/workflows/build-lynx-sdk.yml)）会自动构建并发布按内容寻址的 SDK Release（`lynx-sdk-<lynx_sha8>-<patches_sha8>`）；本地改动 C++ 时也可直接运行 `./scripts/build-lynx-sdk.sh --platform macos|android`。
 
 ## 许可证
 
-本仓库采用 Apache-2.0 许可证。上游项目保留各自的许可条款，详情请参阅
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+Apache-2.0，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -1,346 +1,119 @@
-# Lynx Element Bridge
+# Lynx Native Renderer & Rust UI
 
 English | [简体中文](README.zh-CN.md)
 
 > [!WARNING]
-> **Experimental public preview.** This is an independent research project,
-> not an officially supported Lynx, Yew, or Dioxus integration. Compatibility
-> is limited to the pinned revisions and verified targets described below.
+> **Experimental research project.** Not an officially supported Lynx or Dioxus integration.
 
-Lynx Element Bridge mounts Rust UI frameworks directly into Lynx's Fiber DOM.
-Yew and Dioxus render into a shared Rust mutation model, which is applied through
-a versioned native C function table. The application lifecycle does not use a
-Lynx template bundle, Java `LynxModule`, JavaScript/MTS, or a serialized native
-command channel.
-
-The repository currently provides:
-
-- Yew and Dioxus adapters with equivalent observable behavior.
-- Native Android runtimes linked into the APK.
-- A WAMR runtime that loads external `wasm32-wasip1` applications.
-- A patched, native-renderer-only Lynx Android product.
-- A build-time `lynx-cssc` host tool for raw compiled stylesheet fragments.
-- Host, ABI, integration, artifact, and physical-device verification.
+Drive Lynx's native Fiber element engine and Clay renderer directly from Rust (both static native binaries and dynamic `wasm32` modules via WAMR) — **no JavaScript runtime, no MTS/Lepus template bundle, no shadow DOM, and no intermediate command serialization**.
 
 ## Architecture
 
-### Layered Design
+The workspace is organized into four clean, independent layers:
 
 ```text
-Framework layer
-  Yew NativeRendererBackend          Dioxus WriteMutations
-                \                    /
-                 v                  v
-Bridge core
-  Session -> ordered CommandBatch -> tree/listener validation
-                              |
-Execution backend             |
-  Native Rust ----------------+---------------- WAMR-hosted Rust
-                              |
-Native boundary               v
-  FFI session registry -> NativeHost -> LynxNativeRendererApiV1
-                                             |
-Lynx platform                                v
-                                      Lynx Fiber DOM
++----------------------------------------------------------------------+
+|  Application & Examples                                              |
+|    examples/window-modal-demo  (macOS & Android Window/Dialog/Sheet) |
+|    examples/dioxus-calculator  (dual-target: native + wasm32 guest)  |
+|    examples/wasm-runner        (host runner loading .wasm modules)   |
+|    examples/dioxus-native-demo / examples/native-demo                |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  DSL & Dynamic Runtime Layer                                         |
+|    crates/lynx-dioxus     — Dioxus 0.7 (dioxus-html + dioxus-hooks)  |
+|    crates/lynx-wasm-host  — WAMR Fast-Interp host (WasmApp/Handler)  |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  Core Renderer Layer (Send+Sync Renderer/Dispatcher, !Send Handler)  |
+|    crates/lynx-renderer     — Safe Rust API + wasm32 guest ABI       |
+|    crates/lynx-renderer-sys — 1:1 #[repr(C)] FFI bindings            |
+|    include/lynx_renderer.h  — 20-primitive C ABI + element_query v1  |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
+|  Cross-Platform Host Layer                                           |
+|    crates/lynx-host       — Host / HostApp / WindowHandle / <Window> |
+|                             macOS Clay (NSWindow/Sheet) + Android    |
+|    examples/android       — Android LynxHostRuntime & demo APK       |
+|    patches/lynx/          — Lynx Fiber C ABI + Clay/Android host API |
++----------------------------------------------------------------------+
 ```
 
-The main boundaries are deliberately narrow:
+### Core Design Principles
 
-1. **Framework adapters produce commands.** Yew and Dioxus translate their own
-   renderer mutations into the same framework-neutral `CommandBatch`.
-2. **The core owns correctness.** `Session` validates node ownership, tree shape,
-   listener identity, mutation order, thread ownership, and deterministic
-   teardown before commands reach Lynx.
-3. **The FFI layer owns lifecycle safety.** It manages opaque session tokens,
-   synchronous callbacks, reentry rejection, panic containment, poisoning after
-   partial native failures, normal destroy, and emergency abandon.
-4. **`NativeHost` owns the Lynx mapping.** It maps bridge IDs to opaque Lynx
-   handles and executes each batch through a copied and validated
-   `LynxNativeRendererApiV1` function table.
-5. **Patched Lynx owns rendering.** The native renderer creates Fiber elements,
-   applies mutations, delivers platform events, and flushes updates without a
-   template or JavaScript runtime.
+1. **C++ Single Source of Truth (SSOT)**: Elements use Lynx Core's native `int32_t` sign (`SignId`) directly. Rust and Wasm guests never duplicate the DOM tree or buffer commands into a batch wire format.
+2. **20 Core Primitives + Versioned Extensions**: Only irreducible retained-mode primitives live in `include/lynx_renderer.h`; read-only queries (`"lynx.element_query"` v1) and future capabilities plug in via `get_extension`.
+3. **Unified Static + Dynamic Mounting (`Mountable`)**: Both `DioxusApp` (compiled natively) and `WasmApp` (`.wasm` bytecode interpreted by WAMR) implement `lynx_renderer::Mountable`, so `lynx-host` opens and hot-replaces them identically across macOS and Android.
+4. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` and declarative `<Window presentation={Window | Dialog | Sheet}>` map cleanly to native `NSWindow` / floating dialog / attached sheet on macOS and `LynxHostActivity` / system `Dialog` on Android.
 
-`CommandBatch` is an in-memory Rust boundary. Native applications do not
-serialize their commands. Event content type and payload bytes are copied at the
-native callback boundary but remain opaque to the bridge.
+## Workspace Packages & Documentation
 
-### Native And WASM Modes
+| Layer | Package / Path | Responsibility | Docs |
+| --- | --- | --- | --- |
+| **Core ABI** | [`include/lynx_renderer.h`](include/lynx_renderer.h) | 20-primitive C ABI + `"lynx.element_query"` v1 | [API Spec](docs/native-renderer-api.md) |
+| **Core (FFI)** | [`crates/lynx-renderer-sys`](crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](docs/native-renderer-api.md) |
+| **Core (Safe)** | [`crates/lynx-renderer`](crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](crates/lynx-renderer/README.md) |
+| **DSL** | [`crates/lynx-dioxus`](crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`) | [Dioxus README](crates/lynx-dioxus/README.md) |
+| **Wasm Host** | [`crates/lynx-wasm-host`](crates/lynx-wasm-host) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
+| **Host** | [`crates/lynx-host`](crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `WindowHandle`, `<Window>`) for macOS Clay & Android | — |
+| **CSS Tooling** | [`crates/lynx-css-build`](crates/lynx-css-build), [`tools/stylist-lynx-cssc`](tools/stylist-lynx-cssc) | Build-time compiler for Lynx CSS fragments | [LYNX_CSSC.md](LYNX_CSSC.md) |
+| **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](scripts/build-lynx-sdk.sh) | Prebuilt macOS & Android Lynx SDK download and CI/local build scripts | [Size Optimization Plan](docs/lynx-sdk-size-optimization.md) |
+| **Examples** | [`examples/window-modal-demo`](examples/window-modal-demo), [`examples/dioxus-calculator`](examples/dioxus-calculator), [`examples/wasm-runner`](examples/wasm-runner), [`examples/android`](examples/android) | Multi-window/dialog/sheet demo, native + Wasm calculator, Android APK | — |
 
-Both runtime modes converge on the same `NativeHost` and Lynx C API:
+## Quick Start (No C++ Build Required)
 
-```text
-Native
-  Yew/Dioxus app staticlib
-      -> element-bridge-ffi
-      -> NativeHost
-      -> Lynx C API
+### 1. Run Workspace Tests & Lint
 
-WASM
-  Yew/Dioxus wasm32-wasip1 guest
-      -> FlatBuffers v4 guest ABI
-      -> WAMR host
-      -> element-bridge-ffi / NativeHost
-      -> Lynx C API
-```
-
-Serialization exists only between a WASM guest and its WAMR host. The Android
-APK contains the framework-neutral WAMR host, but no guest `.wasm`; guests are
-built separately and loaded from a URL. Native and WASM sessions otherwise use
-the same renderer lifecycle and safety model.
-
-### Render And Event Flow
-
-A mount or event follows one synchronous owner-thread transaction:
-
-```text
-framework render
-  -> adapter records mutations
-  -> Session validates and commits a CommandBatch
-  -> NativeHost applies commands and flushes Lynx
-
-platform event
-  -> Lynx native callback
-  -> FFI validates session/listener/callback identity
-  -> adapter dispatches the framework callback
-  -> framework renders the next CommandBatch
-  -> NativeHost applies and flushes it
-```
-
-There is no rollback after Lynx has accepted part of a batch. A partial host
-failure poisons the session so later calls cannot continue from an unknown
-state. Normal destroy renders framework teardown mutations before releasing the
-renderer; abandon only consumes bridge state and is reserved for emergency
-cleanup.
-
-### Repository Map
-
-| Path | Responsibility |
-| --- | --- |
-| `crates/element-bridge-core/` | Framework-neutral IDs, commands, events, session invariants, and `HostFake` |
-| `adapters/yew/` | Patched Yew `NativeRendererBackend` to core `Session` |
-| `adapters/dioxus/` | Dioxus `WriteMutations` and Lynx-native `view`/`text` RSX vocabulary |
-| `runtimes/yew/` | Generic Yew mount, event, destroy, and Native/WASM entrypoint lifecycle |
-| `runtimes/dioxus/` | Generic Dioxus mount, event, destroy, and Native/WASM entrypoint lifecycle |
-| `crates/lynx/` | Feature-gated `lynx::yew` and `lynx::dioxus` application facade |
-| `crates/adapter-conformance/` | Cross-framework mount, update, event, and destroy conformance |
-| `crates/element-bridge-ffi/` | Native session registry, C ABI lifecycle, and `NativeHost` |
-| `crates/element-bridge-protocol/` | Shared FlatBuffers v4 schema, checked-in bindings, owned types, and codecs |
-| `crates/element-bridge-wasm-guest/` | Versioned WASM guest ABI and application lifecycle |
-| `crates/element-bridge-wamr-host/` | WAMR embedding and guest-to-native backend integration |
-| `adapters/android/` | JNI/CMake bridge that resolves the Lynx function table with `dlsym` |
-| `examples/counter/` | Yew Native and WASM counter application |
-| `examples/dioxus-counter/` | Dioxus Native and WASM counter application |
-| `examples/android/` | Android launcher and Native/WASM runtime hosts |
-| `tools/dev-wasm/` | WASM build, watch, HTTP serving, and reload notifications |
-| `include/` | Public Lynx renderer, Native application, and WAMR application C ABIs |
-| `patches/lynx/` | Ordered patch series implementing the Lynx native renderer |
-| `LYNX_CSSC.md` | Host-tool build, usage, and smoke-test instructions |
-| `patches/yew/` | Ordered patch series adding Yew's native renderer interface |
-
-The effective Lynx and Yew integrations are the pinned upstream revisions plus
-these patch series; they are not upstream APIs that can be assumed on arbitrary
-versions.
-
-Applications select one facade feature and launch a root component from their
-final crate. The macro emits the target-specific ABI entrypoints; application
-code does not implement bridge lifecycle traits:
-
-```rust
-use lynx::yew::prelude::*;
-
-#[function_component(App)]
-fn app() -> Html {
-    html! { <text>{"Hello Lynx"}</text> }
-}
-
-lynx::yew::launch!(App);
-```
-
-Precompile a Lynx `ruleList` with `lynx-cssc`, then embed the opaque output in
-the application. The runtime imports every fragment in array order before Yew
-creates its first node:
+All Core, DSL, CSS, and WAMR integration tests run against the pure-Rust in-memory `MockHost`:
 
 ```bash
-lynx-cssc --input rules.json --output styles/app.lynxcss
+cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-```rust
-lynx::yew::launch_with_style_sheets!(App, [
-    include_bytes!("../styles/app.lynxcss"),
-]);
-```
+### 2. Fetch Prebuilt Lynx SDK & Run on macOS Clay
 
-For automatic conversion during `cargo build`, use `lynx-css-build` from the
-application's `build.rs` and embed its `OUT_DIR` result with
-`lynx::include_lynx_style_sheet!`. The pinned `lynx-cssc` executable is supplied
-through `LYNX_CSSC`; see [`LYNX_CSSC.md`](LYNX_CSSC.md).
-
-The class name rendered by Yew must exactly match the corresponding `ruleList`
-selector. For example, `class="counter"` requires a `.counter` selector; the
-bridge does not parse CSS text or rewrite selectors. See [`LYNX_CSSC.md`](LYNX_CSSC.md)
-for the accepted `ruleList` format and compiler setup.
-
-```rust
-use lynx::dioxus::prelude::*;
-
-#[allow(non_snake_case)]
-fn App() -> Element {
-    rsx! { text { "Hello Lynx" } }
-}
-
-lynx::dioxus::launch!(App);
-```
-
-Yew applications also depend directly on `yew`, and Dioxus applications on
-`dioxus-core`, because their procedural macros resolve those framework crate
-names in the application crate. Native `launch!` expands the exported C ABI in
-the final crate, so applications may use `deny(unsafe_code)` but not
-`forbid(unsafe_code)`; the macro locally allows its generated ABI boundary.
-
-## Getting Started
-
-### 1. Run The Rust Tests
-
-The repository pins Rust `1.85.0` in `rust-toolchain.toml`. Initialize the
-submodules, prepare the patched Yew checkout, and run the host-side workspace
-tests:
+Download the prebuilt Lynx SDK archive matching the current checkout from GitHub Releases (no `third_party/lynx` submodule clone or C++ build required):
 
 ```bash
-git submodule update --init --recursive
-./scripts/bootstrap-yew.sh
-cargo test --workspace --all-targets --locked
+./scripts/fetch-lynx-sdk.sh --platform macos
+
+# Multi-window + native macOS Dialog / Sheet demo
+cargo run -p lynx-window-modal-demo
+
+# Static Dioxus calculator
+cargo run -p lynx-dioxus-calculator
+
+# Dynamic Wasm calculator via WAMR
+cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 ```
 
-To include the real embedded WAMR lifecycle tests:
+`lynx-host` automatically discovers `libLynx.dylib` and `icudtl.dat` in `.deps/lynx-sdk/current/macos/` (falling back to `third_party/lynx/out/clay_macos/` or `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`).
+
+### 3. Build & Run on Android (`arm64-v8a`)
 
 ```bash
-cargo test -p lynx-element-bridge-wamr-host --features wamr -- --test-threads=1
+./scripts/fetch-lynx-sdk.sh --platform android
+cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
+cargo build -p lynx-android-bridge --target aarch64-linux-android --release
+(cd examples/android && ./gradlew :app:assembleDebug)
 ```
 
-### 2. Build And Run The Android Example
+## Lynx Patches
 
-The supported example target is Android API 24+ on `arm64-v8a`. The scripted
-build requires:
+All native engine changes are maintained as ordered git patches under [`patches/lynx/`](patches/lynx/README.md):
 
-- JDK 11.
-- Android SDK platform 33 and build-tools 33.0.1.
-- Android NDK 21.1.6352462 for Lynx and 25.2.9519653 for Rust/JNI linking.
-- CMake 3.22.1.
-- Rust 1.85.0 with `aarch64-linux-android` and `wasm32-wasip1`.
-- Node.js 22.18.0 for Lynx source preparation.
+1. `0001-Add-native-renderer-C-API-20-primitive-v1.patch` — Core 20-primitive C ABI & `"lynx.element_query"` v1
+2. `0002-Add-lynx-cssc-host-tool.patch` — Build-time `lynx-cssc` compiler
+3. `0003-Add-Android-native-renderer-host-LynxJNI.patch` — Android `LynxView` host registration
+4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` — Clay embedder host CAPI (`lynx_view_register_native_renderer_host`)
 
-Set `ANDROID_HOME` or `ANDROID_SDK_ROOT`, then build one Native framework
-variant from the repository root:
+When modifying `third_party/lynx` or `patches/lynx/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](.github/workflows/build-lynx-sdk.yml)) automatically builds and publishes a new content-addressed SDK release (`lynx-sdk-<lynx_sha8>-<patches_sha8>`), or you can build locally via `./scripts/build-lynx-sdk.sh --platform macos|android`.
 
-```bash
-export ANDROID_HOME=/path/to/Android/sdk
-./scripts/build-android.sh --backend yew
-# or
-./scripts/build-android.sh --backend dioxus
-```
+## License
 
-The first online build initializes pinned sources, applies the patch series,
-builds and publishes the local Lynx artifacts, links both Native and WAMR bridge
-libraries, assembles the APK, and inspects its dependency and ELF boundaries.
-Later prepared builds can add `--offline`; use `--clean` to discard generated
-integration outputs. These two flags cannot be combined.
-
-Install and open the selected APK:
-
-```bash
-adb install -r .deps/android/apks/lynx-element-bridge-yew.apk
-adb shell am start -n com.yew.lynx.example/.LauncherActivity
-```
-
-For Dioxus, replace `yew` in the APK name with `dioxus`. The launcher lets you
-open either the compiled Native counter or the external WASM flow. See
-[`examples/android/README.md`](examples/android/README.md) for Android Studio,
-offline build, and device acceptance details.
-
-### 3. Run A WASM Guest
-
-Build and serve both example guests with the repository's development server:
-
-```bash
-./scripts/dev-wasm.sh
-adb reverse tcp:8000 tcp:8000
-```
-
-In the installed app, choose **WASM** and enter one of the URLs printed by the
-server, for example:
-
-```text
-http://127.0.0.1:8000/yew_lynx_counter.wasm
-http://127.0.0.1:8000/lynx_element_bridge_dioxus_counter.wasm
-```
-
-Use `./scripts/dev-wasm.sh --backend yew` or `--backend dioxus` to watch only
-one guest. `--bind IP` and `--port PORT` change the listener. After a successful
-rebuild, the app verifies the announced artifact and remounts it. Reload creates
-a new component tree and does not preserve application state.
-
-## Build Outputs
-
-The Android build keeps the stock and native Lynx products separate:
-
-| Product | Main library | Purpose |
-| --- | --- | --- |
-| `org.lynxsdk.lynx:lynx` | `liblynx.so` | Preserved stock JavaScript/template product |
-| `org.lynxsdk.lynx:lynx-native-renderer` | `liblynx_native_renderer.so` | Opt-in native Fiber renderer used by this app |
-
-Each example APK contains:
-
-- `liblynx_element_bridge_native.so`, linked to the selected Yew or Dioxus
-  Native runtime.
-- `liblynx_element_bridge_wamr.so`, the framework-neutral WAMR host.
-- `liblynx_native_renderer.so` and its native Lynx support libraries.
-
-The build rejects stock `liblynx.so`, Quick/PrimJS, NAPI, V8, LynxJSSDK's
-`assets/lynx_core.js`, packaged `.lynx.bundle` files, and packaged WASM guests.
-
-## Verification
-
-Run the complete repository verification after satisfying the Android build
-requirements:
-
-```bash
-./scripts/verify.sh
-```
-
-It covers formatting, checks, tests, Clippy, adapter conformance, public native
-lifecycle tests, real WAMR lifecycle tests, Android Java/JNI mocks, Rust Android
-static libraries, Lynx and Yew patch application, public-header identity, and
-artifact/dependency/ELF gates.
-
-Pinned and currently verified inputs:
-
-| Component | Version or revision |
-| --- | --- |
-| Lynx | `0df14207cebb060f1bed8de12b64a1119dee8f06` |
-| Lynx tools_shared | `ff47fee7d41ee3e8e8561041b1ce2c8b50e923ea` |
-| WAMR | `25bd7eb63e828e4bd242cc9b38d260b4b31c6605` |
-| Yew patch base | `0e4a05472fac4e5fce1befe60fa4a1e43a36b6a3` |
-| Dioxus | `0.7.10` |
-| Rust | `1.85.0` |
-
-Do not infer compatibility across pin changes. See
-[`COMPATIBILITY.md`](COMPATIBILITY.md) for the complete support matrix, runtime
-contract, physical-device evidence, and known limits. See
-[`docs/adapter-authoring.md`](docs/adapter-authoring.md) to add another Rust UI
-framework adapter.
-
-## Current Limits
-
-- This is a research preview, not a production-ready runtime.
-- Only Android API 24+ on `arm64-v8a` is currently supported and verified.
-- iOS, Harmony, desktop, web, accessibility, and performance are not covered.
-- Framework support is intentionally narrower than each framework's web
-  renderer; unsupported Yew/Dioxus features must not be assumed to work.
-- WASM reload replaces the complete guest/session and does not retain component
-  state.
-
-## Licensing
-
-This repository is Apache-2.0. Upstream projects retain their own terms; see
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

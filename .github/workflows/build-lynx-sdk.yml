@@ -1,0 +1,227 @@
+name: Build Prebuilt Lynx SDK
+
+on:
+  push:
+    branches:
+      - main
+      - feat/native-renderer-v1
+    paths:
+      - third_party/lynx
+      - patches/lynx/**
+      - scripts/build-lynx-sdk.sh
+      - scripts/lynx-sdk-tag.sh
+      - scripts/prepare-hab.sh
+      - android/hab.lock
+      - .github/workflows/build-lynx-sdk.yml
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target platform(s) to build
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - android
+      force_rebuild:
+        description: Rebuild and overwrite existing release assets for this SDK tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-lynx-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Compute SDK tag and check existing release
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      lynx_sha: ${{ steps.tag.outputs.lynx_sha }}
+      patches_hash: ${{ steps.tag.outputs.patches_hash }}
+      build_macos: ${{ steps.tag.outputs.build_macos }}
+      build_android: ${{ steps.tag.outputs.build_android }}
+    steps:
+      - name: Check out repository metadata
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Compute SDK fingerprint and decide build matrix
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
+        run: |
+          set -euo pipefail
+          TAG="$(./scripts/lynx-sdk-tag.sh --tag)"
+          LYNX_SHA="$(./scripts/lynx-sdk-tag.sh --lynx-sha)"
+          PATCHES_HASH="$(./scripts/lynx-sdk-tag.sh --patches-hash)"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "lynx_sha=$LYNX_SHA" >> "$GITHUB_OUTPUT"
+          echo "patches_hash=$PATCHES_HASH" >> "$GITHUB_OUTPUT"
+
+          want_macos=false
+          want_android=false
+          case "$INPUT_PLATFORM" in
+            all)     want_macos=true; want_android=true ;;
+            macos)   want_macos=true ;;
+            android) want_android=true ;;
+          esac
+
+          existing_assets=""
+          if gh release view "$TAG" --json assets --jq '.assets[].name' >existing_assets.txt 2>/dev/null; then
+            existing_assets="$(cat existing_assets.txt)"
+          fi
+
+          if [[ "$FORCE_REBUILD" != "true" ]]; then
+            if grep -qx 'lynx-sdk-macos-arm64.tar.gz' <<<"$existing_assets"; then
+              want_macos=false
+            fi
+            if grep -qx 'lynx-sdk-android-arm64.tar.gz' <<<"$existing_assets"; then
+              want_android=false
+            fi
+          fi
+
+          echo "build_macos=$want_macos" >> "$GITHUB_OUTPUT"
+          echo "build_android=$want_android" >> "$GITHUB_OUTPUT"
+          echo "SDK tag: $TAG (build_macos=$want_macos, build_android=$want_android)"
+
+  build-macos:
+    name: Build macOS Clay SDK (arm64)
+    needs: plan
+    if: needs.plan.outputs.build_macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Initialize third_party/lynx submodule
+        run: git submodule update --init --depth 1 third_party/lynx
+
+      - name: Install Node.js and pnpm
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pnpm
+        run: corepack enable || npm install -g pnpm
+
+      - name: Install Lynx Python dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lynx-venv"
+          "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
+          echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Build and package macOS Clay SDK
+        run: ./scripts/build-lynx-sdk.sh --platform macos --package dist
+
+      - name: Upload macOS SDK archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lynx-sdk-macos-arm64
+          path: dist/lynx-sdk-macos-arm64.tar.gz
+          retention-days: 1
+
+  build-android:
+    name: Build Android Native Renderer SDK (arm64-v8a)
+    needs: plan
+    if: needs.plan.outputs.build_android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Initialize third_party/lynx submodule
+        run: git submodule update --init --depth 1 third_party/lynx
+
+      - name: Install Android SDK/NDK toolchains
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-33" \
+            "build-tools;33.0.1" \
+            "ndk;21.1.6352462" \
+            "cmake;3.22.1"
+
+      - name: Install JDK 11
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: zulu
+          java-version: 11
+
+      - name: Install Lynx Python dependencies
+        run: python3 -m pip install -r third_party/lynx/tools/vpython_tools/requirements.txt
+
+      - name: Build and package Android SDK
+        run: ./scripts/build-lynx-sdk.sh --platform android --package dist
+
+      - name: Upload Android SDK archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lynx-sdk-android-arm64
+          path: dist/lynx-sdk-android-arm64.tar.gz
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs: [plan, build-macos, build-android]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      (needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download newly built SDK archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Merge existing release archives (if partial rebuild) and generate SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            for asset in lynx-sdk-macos-arm64.tar.gz lynx-sdk-android-arm64.tar.gz; do
+              if [[ ! -f "dist/$asset" ]]; then
+                gh release download "$SDK_TAG" -R "$GITHUB_REPOSITORY" -p "$asset" -D dist || true
+              fi
+            done
+          fi
+          (cd dist && sha256sum lynx-sdk-*.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_TAG: ${{ needs.plan.outputs.tag }}
+          LYNX_SHA: ${{ needs.plan.outputs.lynx_sha }}
+          PATCHES_HASH: ${{ needs.plan.outputs.patches_hash }}
+        run: |
+          set -euo pipefail
+          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `yew-lynx`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
+          if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
+          else
+            gh release create "$SDK_TAG" dist/* \
+              -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Lynx SDK ($SDK_TAG)" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
