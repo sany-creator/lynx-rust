@@ -71,4 +71,38 @@ jobs:
             echo "::error::CARGO_REGISTRY_TOKEN secret is not set in repository settings"
             exit 1
           fi
-          cargo publish --workspace
+
+          workspace_version="$(
+            awk -F'"' '
+              /^\[workspace\.package\]/ { in_section = 1; next }
+              /^\[/ { in_section = 0 }
+              in_section && /^version[[:space:]]*=/ { print $2; exit }
+            ' Cargo.toml
+          )"
+
+          to_publish=()
+          for crate in \
+            lynx-renderer-sys \
+            stylist-lynx-cssc \
+            lynx-css-build \
+            lynx-renderer \
+            lynx-dioxus \
+            lynx-wasm-host \
+            lynx-host
+          do
+            code="$(curl -sS -A "lynx-rust-ci (https://github.com/ykai55/lynx-rust)" \
+              -o /dev/null -w "%{http_code}" \
+              "https://crates.io/api/v1/crates/${crate}/${workspace_version}")"
+            if [ "$code" = "200" ]; then
+              echo "Skipping ${crate}@${workspace_version} (already published on crates.io)"
+            else
+              to_publish+=(-p "$crate")
+            fi
+          done
+
+          if [ "${#to_publish[@]}" -eq 0 ]; then
+            echo "All workspace crates for ${workspace_version} are already published."
+            exit 0
+          fi
+
+          cargo publish "${to_publish[@]}"
