@@ -19,9 +19,16 @@ pub struct SelectorText {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Declaration {
     name: String,
     value: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    decl_type: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_value: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    default_value_map: BTreeMap<String, String>,
 }
 
 pub fn convert(css: &str, class: &str) -> Result<Vec<StyleRule>, String> {
@@ -145,6 +152,7 @@ fn convert_block(block: &Block, class: Option<&str>) -> Result<StyleRule, String
     };
 
     let mut declarations = Vec::with_capacity(block.content.len());
+    let mut variables = BTreeMap::new();
     for content in block.content.iter() {
         let RuleBlockContent::StyleAttr(attribute) = content else {
             return Err("nested blocks and at-rules are not supported".into());
@@ -154,10 +162,14 @@ fn convert_block(block: &Block, class: Option<&str>) -> Result<StyleRule, String
         if name.is_empty() || value.is_empty() {
             return Err("declaration names and values must not be empty".into());
         }
-        declarations.push(Declaration { name, value });
+        if name.starts_with("--") {
+            variables.insert(name, value);
+        } else {
+            declarations.push(make_declaration(name, value));
+        }
     }
 
-    if declarations.is_empty() {
+    if declarations.is_empty() && variables.is_empty() {
         return Err("each rule must contain at least one declaration".into());
     }
 
@@ -165,7 +177,7 @@ fn convert_block(block: &Block, class: Option<&str>) -> Result<StyleRule, String
         rule_type: "StyleRule",
         selector_text: SelectorText { value: selector },
         style: declarations,
-        variables: BTreeMap::new(),
+        variables,
     })
 }
 
@@ -254,6 +266,105 @@ fn join_fragments(fragments: &[StringFragment]) -> Result<String, String> {
         output.push_str(&fragment.inner);
     }
     Ok(output)
+}
+
+/// Lowers CSS `var(--name[, fallback])` references into Lynx `lynx-cssc`'s `"type": "css_var"`
+/// format (`{{--name}}` + `defaultValue` / `defaultValueMap`).
+fn make_declaration(name: String, value: String) -> Declaration {
+    if !value.contains("var(") {
+        return Declaration {
+            name,
+            value,
+            decl_type: None,
+            default_value: None,
+            default_value_map: BTreeMap::new(),
+        };
+    }
+
+    let mut lowered = String::with_capacity(value.len());
+    let mut default_value_map = BTreeMap::new();
+    let mut var_count = 0usize;
+    let mut single_default = None;
+    let bytes = value.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if value[i..].starts_with("var(") {
+            let start = i + 4;
+            let mut depth = 1usize;
+            let mut j = start;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner = value[start..j - 1].trim();
+                let (var_name, fallback) = split_var_args(inner);
+                if var_name.starts_with("--") {
+                    var_count += 1;
+                    lowered.push_str("{{");
+                    lowered.push_str(var_name);
+                    lowered.push_str("}}");
+                    if let Some(fb) = fallback {
+                        let fb = fb.trim();
+                        if !fb.is_empty() {
+                            default_value_map.insert(var_name.to_owned(), fb.to_owned());
+                            single_default = Some(fb.to_owned());
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        let ch = value[i..].chars().next().unwrap();
+        lowered.push(ch);
+        i += ch.len_utf8();
+    }
+
+    if var_count == 0 {
+        return Declaration {
+            name,
+            value,
+            decl_type: None,
+            default_value: None,
+            default_value_map: BTreeMap::new(),
+        };
+    }
+
+    let default_value = if var_count == 1 && lowered.starts_with("{{") && lowered.ends_with("}}") {
+        single_default
+    } else {
+        None
+    };
+
+    Declaration {
+        name,
+        value: lowered,
+        decl_type: Some("css_var"),
+        default_value,
+        default_value_map,
+    }
+}
+
+fn split_var_args(inner: &str) -> (&str, Option<&str>) {
+    let bytes = inner.as_bytes();
+    let mut depth = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                return (inner[..idx].trim(), Some(inner[idx + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    (inner.trim(), None)
 }
 
 #[cfg(test)]
@@ -379,5 +490,46 @@ mod tests {
         for class in ["counter", "_counter", "-counter", "--counter"] {
             assert!(convert("color: red;", class).is_ok(), "rejected {class:?}");
         }
+    }
+
+    #[test]
+    fn routes_custom_properties_into_variables_map() {
+        let rules = super::convert_global(
+            r#"
+                .theme-light {
+                    --btn-bg: #ececec;
+                    --btn-fg: #1d1d1f;
+                }
+                .ui-btn {
+                    background-color: var(--btn-bg);
+                    color: var(--btn-fg);
+                }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(rules).unwrap(),
+            json!([
+                {
+                    "type": "StyleRule",
+                    "selectorText": { "value": ".theme-light" },
+                    "style": [],
+                    "variables": {
+                        "--btn-bg": "#ececec",
+                        "--btn-fg": "#1d1d1f"
+                    }
+                },
+                {
+                    "type": "StyleRule",
+                    "selectorText": { "value": ".ui-btn" },
+                    "style": [
+                        { "name": "background-color", "type": "css_var", "value": "{{--btn-bg}}" },
+                        { "name": "color", "type": "css_var", "value": "{{--btn-fg}}" }
+                    ],
+                    "variables": {}
+                }
+            ])
+        );
     }
 }

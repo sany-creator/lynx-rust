@@ -57,9 +57,9 @@ pub(crate) fn map_event_to_lynx(name: &str) -> &str {
     let bare = name.strip_prefix("on").unwrap_or(name);
     match bare {
         "click" => "tap",
-        "mousedown" | "pointerdown" => "touchstart",
-        "mousemove" | "pointermove" => "touchmove",
-        "mouseup" | "pointerup" => "touchend",
+        "pointerdown" => "touchstart",
+        "pointermove" => "touchmove",
+        "pointerup" => "touchend",
         "pointercancel" => "touchcancel",
         "contextmenu" => "longpress",
         other => other,

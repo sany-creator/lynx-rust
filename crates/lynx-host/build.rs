@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
-const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-7b3ee809";
+const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-9155d3fc";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
-const MACOS_ARM64_SHA256: &str = "b0558a0196044148ff2f3ec4a880869d65e42b6b74815b1a7bb28da9c0489400";
+const MACOS_ARM64_SHA256: &str = "4809f728242e81238faa508044afdd5661247cbdbebc346b1379d7deee92cb62";
 const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
 
 struct DesktopTarget {
