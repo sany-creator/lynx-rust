@@ -32,9 +32,11 @@
      - `-Penable_v8=false`
    - 移除无用的 `liblynx_v8_bridge.so`，同时关闭 Inspector、Testbench、Logbox、NAPI 绑定与部分 Radon/JS 胶水代码。
 
-**阶段一预期收益**：
-- macOS：`libLynx.dylib` 从 **45.4 MB → ~12–15 MB**（归档从 12 MB 降至 ~5–7 MB）。
-- Android：`liblynx.so` 从 **7.33 MB → ~4 MB**。
+**阶段一实测收益**（Release [`lynx-sdk-fb3beae2-9345a712`](https://github.com/ykai55/lynx-rust/releases/tag/lynx-sdk-fb3beae2-9345a712)）：
+- **macOS (`arm64`)**：`libLynx.dylib` 从 **45.4 MB → 14.8 MB（-67.4%）**（`__LINKEDIT` 29.0 MB → 336 KB，`__TEXT` 17.8 MB → 14.5 MB），归档 `.tar.gz` 从 **12 MB → 6.9 MB（-42.5%）**。注：保持 `enable_embedder_lite = false` 以保留 `ENABLE_WINDOWLESS` 无头渲染器。
+- **Android (`arm64-v8a`)**：`liblynx.so` 从 **7.33 MB → 6.58 MB（-10.2%）**，彻底移除 `liblynx_v8_bridge.so`（0.13 MB），归档 `.tar.gz` 从 **6.9 MB → 6.6 MB**。
+
+> **为什么暂不实施阶段二**：对 LTO 后的 macOS `libLynx.dylib` 做符号级剖析发现，QuickJS + Lepus + JS Runtime + Radon 合计仅占 **1.49 MB**（压缩约 0.6 MB），而源码中 `core/renderer/` 与 `core/shell/` 有 40 个文件直接耦合 `LEPUSValue` / `QuickContext`。阶段二补丁维护与上游同步成本远高于收益，因此当前保持零侵入的阶段一方案。
 
 ### 阶段二：彻底剥离 QuickJS / PrimJS / LepusNG（需新增 `patches/lynx/0005`）
 
