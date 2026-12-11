@@ -3,3 +3,4 @@
 0003-Add-Android-native-renderer-host-LynxJNI.patch
 0004-Add-Clay-embedder-native-renderer-host-CAPI.patch
 0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch
+0006-Skip-RemoveView-when-DestroyPaintingNode-target-already-destroyed.patch

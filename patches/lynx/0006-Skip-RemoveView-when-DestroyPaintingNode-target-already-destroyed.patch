@@ -1,0 +1,27 @@
+From: sany <sany77940@gmail.com>
+Subject: [PATCH] Skip RemoveView in DestroyPaintingNode when child view is already destroyed
+
+When a parent container's DestroyView recursively removes and deletes its
+descendant views from ViewContext::view_map_, subsequent child
+ElementContainer::Destroy() calls invoke PaintingContextClayRef::DestroyPaintingNode.
+DestroyView already treats missing views as debug-only no-ops, but the
+preceding RemoveView call logged FML_LOG(ERROR) ("target view: <id> not found").
+
+Check FindViewByViewId(child) before calling RemoveView/DestroyView so
+already-destroyed descendants are skipped cleanly without hiding genuine
+RemovePaintingNode errors.
+---
+[1mdiff --git a/clay/lynx_adaptor/painting_context_clay.cc b/clay/lynx_adaptor/painting_context_clay.cc[m
+[1mindex ba82fe24c..2cad4f7a1 100644[m
+[1m--- a/clay/lynx_adaptor/painting_context_clay.cc[m
+[1m+++ b/clay/lynx_adaptor/painting_context_clay.cc[m
+[36m@@ -74,6 +74,9 @@[m [mvoid PaintingContextClayRef::RemovePaintingNode(int parent, int child,[m
+ [m
+ void PaintingContextClayRef::DestroyPaintingNode(int parent, int child,[m
+                                                  int index) {[m
+[32m+[m[32m  if (view_context_->FindViewByViewId(child) == nullptr) {[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+   view_context_->RemoveView(child, parent);[m
+   view_context_->DestroyView(child);[m
+ }[m
