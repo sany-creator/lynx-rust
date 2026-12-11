@@ -56,6 +56,10 @@ patches_sha256() {
       printf '\n--- %s ---\n' "$patch_name"
       cat -- "$patch_file"
     done <"$series"
+    if [[ -f "$ROOT_DIR/scripts/build-lynx-sdk.sh" ]]; then
+      printf '\n--- scripts/build-lynx-sdk.sh ---\n'
+      cat -- "$ROOT_DIR/scripts/build-lynx-sdk.sh"
+    fi
   } | sha256_stdin
 }
 

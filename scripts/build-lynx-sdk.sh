@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay) and/or Android.
+# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay), Linux (Clay), and/or Android.
 # Shared by GitHub Actions (`.github/workflows/build-lynx-sdk.yml`) and local developers
 # who modify `third_party/lynx` or `patches/lynx/`.
 #
 # Output layout:
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/{libquick.so,libnapi.so},manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
 # Optional `--package <dir>` also emits release tarballs:
 #   <dir>/lynx-sdk-macos-arm64.tar.gz
+#   <dir>/lynx-sdk-linux-x86_64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 
 set -euo pipefail
@@ -26,13 +28,13 @@ SKIP_SYNC=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/build-lynx-sdk.sh --platform <macos|android|all> [options]
+Usage: scripts/build-lynx-sdk.sh --platform <macos|linux|android|all> [options]
 
 Options:
-  --platform <macos|android|all>  Target platform(s) to build
-  --package <dir>                 Also emit .tar.gz release archives into <dir>
-  --skip-sync                     Skip `hab sync .` (useful for fast local rebuilds)
-  -h, --help                      Show this help
+  --platform <macos|linux|android|all>  Target platform(s) to build
+  --package <dir>                       Also emit .tar.gz release archives into <dir>
+  --skip-sync                           Skip `hab sync .` (useful for fast local rebuilds)
+  -h, --help                            Show this help
 EOF
 }
 
@@ -63,9 +65,9 @@ while (($# > 0)); do
 done
 
 case "$PLATFORM" in
-  macos|android|all) ;;
+  macos|linux|android|all) ;;
   *)
-    printf 'Invalid or missing --platform (expected macos, android, or all)\n' >&2
+    printf 'Invalid or missing --platform (expected macos, linux, android, or all)\n' >&2
     usage >&2
     exit 2
     ;;
@@ -171,12 +173,12 @@ skia_enable_flutter_defines = true
 skia_use_dng_sdk = false
 skia_use_sfntly = false
 skia_enable_pdf = false
-skia_enable_svg = true
-enable_svg = true
-skia_enable_skottie = true
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
 skia_use_x11 = false
 skia_use_wuffs = true
-skia_use_expat = true
+skia_use_expat = false
 skia_use_fontconfig = false
 clay_enable_skshaper = true
 skia_use_icu = true
@@ -187,15 +189,24 @@ allow_deprecated_api_calls = true
 stripped_symbols = true
 is_official_build = true
 use_clang_static_analyzer = false
-enable_lto = false
-enable_lepusng_worklet = true
-enable_napi_binding = true
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = true
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
 enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
 jsengine_type = "quickjs"
 use_flutter_cxx = false
 is_debug = false
-use_primjs_napi = true
-use_weak_suffix_napi = true
+use_primjs_napi = false
+use_weak_suffix_napi = false
 EOF
 
   printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
@@ -218,6 +229,7 @@ EOF
   rm -rf -- "$dst"
   mkdir -p -- "$dst"
   cp -- "$dylib_src" "$dst/libLynx.dylib"
+  strip -x "$dst/libLynx.dylib"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
   update_current_symlink
@@ -290,6 +302,11 @@ build_android() {
       :LynxAndroid:assembleNoasanRelease \
       -Pversion="$LYNX_MAVEN_VERSION" \
       -PVERSION="$LYNX_MAVEN_VERSION" \
+      -Penable_lite=true \
+      -Penable_lite_production=true \
+      -Penable_napi_binding=false \
+      -Penable_lepusng_worklet=false \
+      -Penable_v8=false \
       -Penable_native_renderer_only=false \
       -Penable_trace=none \
       -PabiList=arm64-v8a \
@@ -349,11 +366,118 @@ build_android() {
   fi
 }
 
+build_linux() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    printf 'Linux Clay SDK build requires Linux host\n' >&2
+    exit 1
+  fi
+  local arch
+  arch="$(uname -m)"
+  local target_cpu="x64"
+  local platform_id="linux-x86_64"
+  if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
+    target_cpu="arm64"
+    platform_id="linux-arm64"
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_linux"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<EOF
+target_cpu = "$target_cpu"
+enable_clay_standalone = true
+disable_visibility_hidden = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = false
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+use_clang_static_analyzer = false
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = true
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
+enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
+jsengine_type = "quickjs"
+use_flutter_cxx = true
+is_debug = false
+use_primjs_napi = false
+use_weak_suffix_napi = false
+EOF
+
+  printf '==> Building Linux Clay liblynx.so (%s)\n' "$platform_id"
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/clay_linux --root-target=//platform/linux:linux
+    ninja -C out/clay_linux platform/linux:linux
+  )
+
+  local lib_src="$out_dir/liblynx.so"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$lib_src" ]] || { printf 'Missing %s\n' "$lib_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/linux"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$lib_src" "$dst/liblynx.so"
+  if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "$dst/liblynx.so"
+  fi
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "$platform_id"
+  update_current_symlink
+
+  printf '==> Staged Linux SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" liblynx.so icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
 case "$PLATFORM" in
   macos) build_macos ;;
+  linux) build_linux ;;
   android) build_android ;;
   all)
-    build_macos
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      build_macos
+    else
+      build_linux
+    fi
     build_android
     ;;
 esac
