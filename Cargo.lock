@@ -945,7 +945,7 @@ checksum = "b3bd0dd2cd90571056fdb71f6275fada10131182f84899f4b2a916e565d81d86"
 
 [[package]]
 name = "lynx-android-bridge"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-dioxus",
  "lynx-dioxus-calculator",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-css-build"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "serde_json",
  "stylist-lynx-cssc",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-dioxus"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "dioxus-core",
  "dioxus-core-macro",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-dioxus-calculator"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-css-build",
  "lynx-dioxus",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-dioxus-native-demo"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-css-build",
  "lynx-dioxus",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-host"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -1011,32 +1011,32 @@ dependencies = [
 
 [[package]]
 name = "lynx-native-demo"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-renderer",
 ]
 
 [[package]]
 name = "lynx-renderer"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-renderer-sys",
 ]
 
 [[package]]
 name = "lynx-renderer-sys"
-version = "0.1.4"
+version = "0.1.6"
 
 [[package]]
 name = "lynx-wasm"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-renderer",
 ]
 
 [[package]]
 name = "lynx-wasm-runner"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-host",
  "lynx-wasm",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-window-modal-demo"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "lynx-dioxus",
  "lynx-host",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "stylist-lynx-cssc"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
