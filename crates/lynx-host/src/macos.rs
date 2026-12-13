@@ -168,6 +168,7 @@ struct LynxDylib {
     view_client_release: Option<ViewClientReleaseFn>,
     view_add_client: Option<ViewAddClientFn>,
     view_remove_client: Option<ViewRemoveClientFn>,
+    resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
 }
 
 impl LynxDylib {
@@ -294,6 +295,9 @@ impl LynxDylib {
                 ),
                 view_add_client: Self::try_load_symbol(loaded_handle, "lynx_view_add_client"),
                 view_remove_client: Self::try_load_symbol(loaded_handle, "lynx_view_remove_client"),
+                resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
+                    loaded_handle,
+                ),
             })
         }
     }
@@ -631,7 +635,15 @@ impl LynxWindowController {
             (inner.dylib.view_builder_set_enable_js_runtime)(builder, false);
         }
 
-        let view = unsafe { (inner.dylib.view_create)(builder, std::ptr::null_mut()) };
+        let view = {
+            // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
+            // of `lynx_view_create`; the guard releases the host's initial refcount right after.
+            let _attached_fetcher = inner
+                .dylib
+                .resource_fetcher
+                .and_then(|rf| rf.attach_to_builder(builder.cast()));
+            unsafe { (inner.dylib.view_create)(builder, std::ptr::null_mut()) }
+        };
         unsafe { (inner.dylib.view_builder_release)(builder) };
         if view.is_null() {
             return Err(Error::new(Status::HostError, "lynx_view_create failed"));

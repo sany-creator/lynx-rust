@@ -357,6 +357,7 @@ struct LynxDylib {
     windowless_renderer_run_task: WindowlessRunTaskFn,
     windowless_renderer_send_pointer_event: WindowlessSendPointerEventFn,
     windowless_renderer_send_key_event: WindowlessSendKeyEventFn,
+    resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
 }
 
 // SAFETY: `LynxDylib` stores only process-lifetime `dlopen` handles and static function pointers.
@@ -573,6 +574,9 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_windowless_renderer_send_key_event",
                 )?,
+                resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
+                    loaded_handle,
+                ),
             };
             let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
             Ok(dylib)
@@ -1681,7 +1685,15 @@ impl LinuxDesktopApp {
             (self.dylib.view_builder_set_enable_js_runtime)(builder, false);
         }
 
-        let lynx_view = unsafe { (self.dylib.view_create)(builder, std::ptr::null_mut()) };
+        let lynx_view = {
+            // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
+            // of `lynx_view_create`; the guard releases the host's initial refcount right after.
+            let _attached_fetcher = self
+                .dylib
+                .resource_fetcher
+                .and_then(|rf| rf.attach_to_builder(builder.cast()));
+            unsafe { (self.dylib.view_create)(builder, std::ptr::null_mut()) }
+        };
         unsafe { (self.dylib.view_builder_release)(builder) };
         if lynx_view.is_null() {
             unsafe { (self.dylib.windowless_renderer_release)(windowless_renderer) };

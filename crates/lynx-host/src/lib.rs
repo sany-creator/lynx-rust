@@ -24,6 +24,8 @@ mod linux;
 mod linux_egl;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod resource_fetcher;
 
 pub(crate) trait ErasedRenderer: Send + Sync {
     fn destroy_boxed(self: Box<Self>) -> Result<(), Error>;
