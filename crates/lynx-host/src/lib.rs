@@ -20,6 +20,8 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
 pub mod android;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_egl;
 #[cfg(target_os = "macos")]
 mod macos;
 

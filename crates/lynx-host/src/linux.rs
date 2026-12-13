@@ -90,6 +90,7 @@ struct LynxKeyEvent {
 }
 
 const K_RENDERER_TYPE_SOFTWARE: c_int = 0;
+const K_RENDERER_TYPE_GL_DIRECT: c_int = 2;
 
 const K_COLOR_TYPE_RGBA_8888: c_int = 0;
 const K_COLOR_TYPE_BGRA_8888: c_int = 1;
@@ -224,6 +225,23 @@ type WindowlessBindSetCursorPositionFn =
 type WindowlessBindSetEditableTransformFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetEditableTransformFn);
 
+type OnGlMakeCurrentFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> bool;
+type OnGlClearCurrentFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> bool;
+type OnGlPresentFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> bool;
+type OnGlCreateFboFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, c_int, c_int) -> u32;
+type OnGlProcResolverFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *const c_char) -> *mut c_void;
+type WindowlessBindOnGlMakeCurrentFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlMakeCurrentFn);
+type WindowlessBindOnGlClearCurrentFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlClearCurrentFn);
+type WindowlessBindOnGlPresentFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlPresentFn);
+type WindowlessBindOnGlCreateFboFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlCreateFboFn);
+type WindowlessBindOnGlProcResolverFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlProcResolverFn);
+
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
@@ -322,6 +340,11 @@ struct LynxDylib {
     windowless_renderer_get_user_data: WindowlessRendererGetUserDataFn,
     windowless_renderer_bind_on_software_present: WindowlessBindSoftwarePresentFn,
     windowless_renderer_bind_on_software_present_v2: Option<WindowlessBindSoftwarePresentV2Fn>,
+    windowless_renderer_bind_on_gl_make_current: Option<WindowlessBindOnGlMakeCurrentFn>,
+    windowless_renderer_bind_on_gl_clear_current: Option<WindowlessBindOnGlClearCurrentFn>,
+    windowless_renderer_bind_on_gl_present: Option<WindowlessBindOnGlPresentFn>,
+    windowless_renderer_bind_on_gl_create_fbo: Option<WindowlessBindOnGlCreateFboFn>,
+    windowless_renderer_bind_on_gl_proc_resolver: Option<WindowlessBindOnGlProcResolverFn>,
     windowless_renderer_bind_on_post_task: WindowlessBindPostTaskFn,
     windowless_renderer_bind_activate_system_cursor: Option<WindowlessBindActivateCursorFn>,
     windowless_renderer_bind_get_clipboard_data: Option<WindowlessBindGetClipboardDataFn>,
@@ -481,6 +504,26 @@ impl LynxDylib {
                 windowless_renderer_bind_on_software_present_v2: Self::try_load_symbol(
                     loaded_handle,
                     "lynx_windowless_renderer_bind_on_software_present_v2",
+                ),
+                windowless_renderer_bind_on_gl_make_current: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_gl_make_current",
+                ),
+                windowless_renderer_bind_on_gl_clear_current: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_gl_clear_current",
+                ),
+                windowless_renderer_bind_on_gl_present: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_gl_present",
+                ),
+                windowless_renderer_bind_on_gl_create_fbo: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_gl_create_fbo",
+                ),
+                windowless_renderer_bind_on_gl_proc_resolver: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_gl_proc_resolver",
                 ),
                 windowless_renderer_bind_on_post_task: Self::load_symbol(
                     loaded_handle,
@@ -763,6 +806,7 @@ struct WindowShared {
     frame: Mutex<FrameBuffer>,
     clipboard_buf: Mutex<CString>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
+    egl: Option<Arc<crate::linux_egl::EglWindow>>,
 }
 
 fn shared_from_renderer(
@@ -907,6 +951,72 @@ unsafe extern "C" fn on_software_present_v2(
         return false;
     };
     store_software_frame(shared, allocation, row_bytes, height, color_type)
+}
+
+// NOTE: the GL callbacks below must keep working even after `shared.closed` is set to true, because
+// `lynx_view_release` -> `lynx_windowless_renderer_release` tears down `~GPUSurfaceGLSkia` (which
+// calls `on_gl_make_current` / `on_gl_clear_current`) after the host has already marked the window
+// closed. They gate only on the EGL window's presence and destroyed state.
+
+unsafe extern "C" fn on_gl_make_current(renderer: *mut LynxWindowlessRendererOpaque) -> bool {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return false;
+    };
+    let Some(egl) = shared.egl.as_deref() else {
+        return false;
+    };
+    egl.make_current()
+}
+
+unsafe extern "C" fn on_gl_clear_current(renderer: *mut LynxWindowlessRendererOpaque) -> bool {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return false;
+    };
+    let Some(egl) = shared.egl.as_deref() else {
+        return false;
+    };
+    egl.clear_current()
+}
+
+unsafe extern "C" fn on_gl_present(renderer: *mut LynxWindowlessRendererOpaque) -> bool {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return false;
+    };
+    // Once the window is closed, stop presenting but report success so the engine keeps flowing.
+    if shared.closed.load(Ordering::Acquire) {
+        return true;
+    }
+    let Some(egl) = shared.egl.as_deref() else {
+        return false;
+    };
+    egl.present()
+}
+
+unsafe extern "C" fn on_gl_create_fbo(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    w: c_int,
+    h: c_int,
+) -> u32 {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return 0;
+    };
+    let Some(egl) = shared.egl.as_deref() else {
+        return 0;
+    };
+    egl.create_fbo(w, h)
+}
+
+unsafe extern "C" fn on_gl_proc_resolver(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    name: *const c_char,
+) -> *mut c_void {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return std::ptr::null_mut();
+    };
+    let Some(egl) = shared.egl.as_deref() else {
+        return std::ptr::null_mut();
+    };
+    egl.resolve_proc(name)
 }
 
 unsafe extern "C" fn on_activate_system_cursor(
@@ -1100,7 +1210,7 @@ fn map_cursor_icon(cursor_type: c_int) -> CursorIcon {
 
 struct LinuxWindow {
     window: Arc<Window>,
-    surface: softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>,
+    surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
     shared: Arc<WindowShared>,
     windowless_renderer: *mut LynxWindowlessRendererOpaque,
     lynx_view: *mut LynxViewOpaque,
@@ -1161,6 +1271,9 @@ impl LinuxWindow {
         if size.width == 0 || size.height == 0 || self.lynx_view.is_null() {
             return;
         }
+        if let Some(egl) = self.shared.egl.as_deref() {
+            egl.set_pending_size(size.width, size.height);
+        }
         self.scale = if scale > 0.0 { scale } else { 1.0 };
         let logical_w = (size.width as f64 / self.scale) as f32;
         let logical_h = (size.height as f64 / self.scale) as f32;
@@ -1175,6 +1288,10 @@ impl LinuxWindow {
     }
 
     fn present_frame(&mut self) {
+        // GL mode: Clay presents directly via `on_gl_present`, not through softbuffer.
+        let Some(surface) = self.surface.as_mut() else {
+            return;
+        };
         let size = self.window.inner_size();
         let Some(surf_w) = NonZeroU32::new(size.width) else {
             return;
@@ -1182,11 +1299,11 @@ impl LinuxWindow {
         let Some(surf_h) = NonZeroU32::new(size.height) else {
             return;
         };
-        if let Err(err) = self.surface.resize(surf_w, surf_h) {
+        if let Err(err) = surface.resize(surf_w, surf_h) {
             eprintln!("[lynx-host] softbuffer resize failed: {err}");
             return;
         }
-        let Ok(mut buffer) = self.surface.buffer_mut() else {
+        let Ok(mut buffer) = surface.buffer_mut() else {
             return;
         };
         let dst_w = size.width as usize;
@@ -1235,6 +1352,9 @@ impl LinuxWindow {
         if !self.windowless_renderer.is_null() {
             unsafe { (dylib.windowless_renderer_release)(self.windowless_renderer) };
             self.windowless_renderer = std::ptr::null_mut();
+        }
+        if let Some(egl) = self.shared.egl.as_deref() {
+            egl.destroy();
         }
         drop(self.surface);
         drop(self.window);
@@ -1323,32 +1443,12 @@ impl LinuxDesktopApp {
             }
         }
 
-        let ctx = match self.softbuffer_ctx.as_ref() {
-            Some(ctx) => ctx,
-            None => {
-                let created =
-                    softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|err| {
-                        Error::new(
-                            Status::HostError,
-                            format!("failed to create softbuffer context: {err}"),
-                        )
-                    })?;
-                self.softbuffer_ctx.insert(created)
-            }
-        };
-
         let window = Arc::new(event_loop.create_window(attrs).map_err(|err| {
             Error::new(
                 Status::HostError,
                 format!("failed to create Linux window: {err}"),
             )
         })?);
-        let surface = softbuffer::Surface::new(ctx, Arc::clone(&window)).map_err(|err| {
-            Error::new(
-                Status::HostError,
-                format!("failed to create softbuffer surface: {err}"),
-            )
-        })?;
 
         let scale = window.scale_factor().max(1.0);
         let inner_size = window.inner_size();
@@ -1363,6 +1463,70 @@ impl LinuxDesktopApp {
             config.height
         };
 
+        // Decide between GPU (EGL / OpenGL ES) and CPU (softbuffer) rendering for this window.
+        let mode = crate::linux_egl::configured_renderer_mode();
+        let gl_symbols_present = self
+            .dylib
+            .windowless_renderer_bind_on_gl_make_current
+            .is_some()
+            && self
+                .dylib
+                .windowless_renderer_bind_on_gl_clear_current
+                .is_some()
+            && self.dylib.windowless_renderer_bind_on_gl_present.is_some()
+            && self
+                .dylib
+                .windowless_renderer_bind_on_gl_create_fbo
+                .is_some()
+            && self
+                .dylib
+                .windowless_renderer_bind_on_gl_proc_resolver
+                .is_some();
+        let egl = if mode != crate::linux_egl::RendererMode::ForceSoftware && gl_symbols_present {
+            match crate::linux_egl::EglWindow::new(
+                &window,
+                inner_size.width.max(1),
+                inner_size.height.max(1),
+            ) {
+                Ok(egl) => Some(Arc::new(egl)),
+                Err(err) => {
+                    if mode == crate::linux_egl::RendererMode::PreferGl {
+                        eprintln!("[lynx-host] EGL init failed, falling back to software: {err}");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let surface = if egl.is_some() {
+            None
+        } else {
+            let ctx = match self.softbuffer_ctx.as_ref() {
+                Some(ctx) => ctx,
+                None => {
+                    let created = softbuffer::Context::new(event_loop.owned_display_handle())
+                        .map_err(|err| {
+                            Error::new(
+                                Status::HostError,
+                                format!("failed to create softbuffer context: {err}"),
+                            )
+                        })?;
+                    self.softbuffer_ctx.insert(created)
+                }
+            };
+            Some(
+                softbuffer::Surface::new(ctx, Arc::clone(&window)).map_err(|err| {
+                    Error::new(
+                        Status::HostError,
+                        format!("failed to create softbuffer surface: {err}"),
+                    )
+                })?,
+            )
+        };
+
+        let gl = egl.is_some();
         let shared = Arc::new(WindowShared {
             host_id: id,
             closed: AtomicBool::new(false),
@@ -1371,12 +1535,17 @@ impl LinuxDesktopApp {
             frame: Mutex::new(FrameBuffer::default()),
             clipboard_buf: Mutex::new(CString::default()),
             clipboard: Mutex::new(None),
+            egl,
         });
 
         let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
         let windowless_renderer = unsafe {
             (self.dylib.windowless_renderer_create_with_finalizer)(
-                K_RENDERER_TYPE_SOFTWARE,
+                if gl {
+                    K_RENDERER_TYPE_GL_DIRECT
+                } else {
+                    K_RENDERER_TYPE_SOFTWARE
+                },
                 user_data,
                 Some(renderer_finalizer),
             )
@@ -1390,7 +1559,45 @@ impl LinuxDesktopApp {
         }
 
         unsafe {
-            if let Some(bind_v2) = self.dylib.windowless_renderer_bind_on_software_present_v2 {
+            if gl {
+                // SAFETY (logical): `gl` is only true when `egl` was created, which requires all
+                // five `bind_on_gl_*` symbols to be present, so these `expect`s never fire.
+                (self
+                    .dylib
+                    .windowless_renderer_bind_on_gl_make_current
+                    .expect("bind_on_gl_make_current present"))(
+                    windowless_renderer,
+                    on_gl_make_current,
+                );
+                (self
+                    .dylib
+                    .windowless_renderer_bind_on_gl_clear_current
+                    .expect("bind_on_gl_clear_current present"))(
+                    windowless_renderer,
+                    on_gl_clear_current,
+                );
+                (self
+                    .dylib
+                    .windowless_renderer_bind_on_gl_present
+                    .expect("bind_on_gl_present present"))(
+                    windowless_renderer, on_gl_present
+                );
+                (self
+                    .dylib
+                    .windowless_renderer_bind_on_gl_create_fbo
+                    .expect("bind_on_gl_create_fbo present"))(
+                    windowless_renderer,
+                    on_gl_create_fbo,
+                );
+                (self
+                    .dylib
+                    .windowless_renderer_bind_on_gl_proc_resolver
+                    .expect("bind_on_gl_proc_resolver present"))(
+                    windowless_renderer,
+                    on_gl_proc_resolver,
+                );
+            } else if let Some(bind_v2) = self.dylib.windowless_renderer_bind_on_software_present_v2
+            {
                 bind_v2(windowless_renderer, on_software_present_v2);
             } else {
                 (self.dylib.windowless_renderer_bind_on_software_present)(
