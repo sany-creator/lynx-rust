@@ -11,7 +11,7 @@
 
 mod wamr;
 
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
 use std::ptr;
@@ -636,11 +636,29 @@ fn ensure_thread_env() -> Result<(), Error> {
     })
 }
 
+fn configured_wamr_log_level() -> c_int {
+    match std::env::var("LYNX_WASM_LOG_LEVEL")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("fatal" | "off" | "0") => wamr::WASM_LOG_LEVEL_FATAL,
+        Some("error" | "1") => wamr::WASM_LOG_LEVEL_ERROR,
+        Some("warn" | "warning" | "2") => wamr::WASM_LOG_LEVEL_WARNING,
+        Some("debug" | "3") => wamr::WASM_LOG_LEVEL_DEBUG,
+        Some("verbose" | "trace" | "4") => wamr::WASM_LOG_LEVEL_VERBOSE,
+        _ => wamr::WASM_LOG_LEVEL_ERROR,
+    }
+}
+
 fn ensure_wamr_initialized() -> Result<(), Error> {
     let result = WAMR_INIT.get_or_init(|| {
         if !unsafe { wamr::wasm_runtime_init() } {
             return Err("wasm_runtime_init failed".to_owned());
         }
+        unsafe { wamr::wasm_runtime_set_log_level(configured_wamr_log_level()) };
         let symbols: &'static mut [NativeSymbol] = Box::leak(Box::new([
             sym(c"capabilities", host_capabilities as *mut c_void, c"()I"),
             sym(

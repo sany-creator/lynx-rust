@@ -2,7 +2,7 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
 
 pub type wasm_module_t = *mut c_void;
 pub type wasm_module_inst_t = *mut c_void;
@@ -11,6 +11,12 @@ pub type wasm_exec_env_t = *mut c_void;
 
 pub const WASM_I32: u8 = 0;
 pub const WASM_I64: u8 = 1;
+
+pub const WASM_LOG_LEVEL_FATAL: c_int = 0;
+pub const WASM_LOG_LEVEL_ERROR: c_int = 1;
+pub const WASM_LOG_LEVEL_WARNING: c_int = 2;
+pub const WASM_LOG_LEVEL_DEBUG: c_int = 3;
+pub const WASM_LOG_LEVEL_VERBOSE: c_int = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -69,6 +75,7 @@ unsafe impl Sync for NativeSymbol {}
 
 unsafe extern "C" {
     pub fn wasm_runtime_init() -> bool;
+    pub fn wasm_runtime_set_log_level(level: c_int);
     pub fn wasm_runtime_thread_env_inited() -> bool;
     pub fn wasm_runtime_init_thread_env() -> bool;
     pub fn wasm_runtime_destroy_thread_env();
