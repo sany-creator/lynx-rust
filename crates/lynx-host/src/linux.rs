@@ -12,11 +12,14 @@ use lynx_renderer::sys::LynxRendererGetApiFn;
 use lynx_renderer::{Error, HostId, RendererApi, Status};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{
     ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle,
 };
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
@@ -91,6 +94,7 @@ const K_RENDERER_TYPE_SOFTWARE: c_int = 0;
 const K_COLOR_TYPE_RGBA_8888: c_int = 0;
 const K_COLOR_TYPE_BGRA_8888: c_int = 1;
 
+const K_POINTER_PHASE_CANCEL: c_int = 0;
 const K_POINTER_PHASE_UP: c_int = 1;
 const K_POINTER_PHASE_DOWN: c_int = 2;
 const K_POINTER_PHASE_MOVE: c_int = 3;
@@ -102,6 +106,13 @@ const K_POINTER_SIGNAL_KIND_NONE: c_int = 0;
 const K_POINTER_SIGNAL_KIND_SCROLL: c_int = 1;
 
 const K_POINTER_DEVICE_KIND_MOUSE: c_int = 1;
+const K_POINTER_DEVICE_KIND_TOUCH: c_int = 2;
+// Complete the upstream `kPointerDeviceKind*` enum for parity with LynxEngine. Only `TOUCH` is
+// produced by the Linux host today (stylus/trackpad have no winit source on Wayland/X11).
+#[allow(dead_code)]
+const K_POINTER_DEVICE_KIND_STYLUS: c_int = 3;
+#[allow(dead_code)]
+const K_POINTER_DEVICE_KIND_TRACKPAD: c_int = 4;
 
 const K_MOUSE_BUTTON_PRIMARY: i64 = 1 << 0;
 const K_MOUSE_BUTTON_SECONDARY: i64 = 1 << 1;
@@ -112,6 +123,9 @@ const K_MOUSE_BUTTON_FORWARD: i64 = 1 << 4;
 const K_KEY_EVENT_TYPE_UP: c_int = 1;
 const K_KEY_EVENT_TYPE_DOWN: c_int = 2;
 const K_KEY_EVENT_TYPE_REPEAT: c_int = 3;
+
+const K_PHYSICAL_KEY_A: u64 = 0x0007_0004;
+const K_LOGICAL_UNIDENTIFIED: u64 = 0x0010_0000_0001;
 
 const LYNX_LOG_VERBOSE: c_int = 0;
 const LYNX_LOG_DEBUG: c_int = 1;
@@ -185,6 +199,30 @@ type WindowlessSendPointerEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxPointerEvent);
 type WindowlessSendKeyEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxKeyEvent);
+type OnGetClipboardDataFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> *const c_char;
+type OnSetClipboardDataFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *const c_char);
+type WindowlessBindGetClipboardDataFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGetClipboardDataFn);
+type WindowlessBindSetClipboardDataFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetClipboardDataFn);
+type OnShowTextInputFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, bool);
+type OnUpdateCaretPositionFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, f32, f32, f32, f32);
+type OnSetMarkedTextRectFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, f32, f32, f32, f32);
+type OnSetCursorPositionFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, c_int);
+type OnSetEditableTransformFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *const f32);
+type WindowlessBindShowTextInputFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnShowTextInputFn);
+type WindowlessBindUpdateCaretPositionFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnUpdateCaretPositionFn);
+type WindowlessBindSetMarkedTextRectFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetMarkedTextRectFn);
+type WindowlessBindSetCursorPositionFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetCursorPositionFn);
+type WindowlessBindSetEditableTransformFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetEditableTransformFn);
 
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
@@ -286,6 +324,13 @@ struct LynxDylib {
     windowless_renderer_bind_on_software_present_v2: Option<WindowlessBindSoftwarePresentV2Fn>,
     windowless_renderer_bind_on_post_task: WindowlessBindPostTaskFn,
     windowless_renderer_bind_activate_system_cursor: Option<WindowlessBindActivateCursorFn>,
+    windowless_renderer_bind_get_clipboard_data: Option<WindowlessBindGetClipboardDataFn>,
+    windowless_renderer_bind_set_clipboard_data: Option<WindowlessBindSetClipboardDataFn>,
+    windowless_renderer_bind_show_text_input: Option<WindowlessBindShowTextInputFn>,
+    windowless_renderer_bind_update_caret_position: Option<WindowlessBindUpdateCaretPositionFn>,
+    windowless_renderer_bind_set_marked_text_rect: Option<WindowlessBindSetMarkedTextRectFn>,
+    windowless_renderer_bind_set_cursor_position: Option<WindowlessBindSetCursorPositionFn>,
+    windowless_renderer_bind_set_editable_transform: Option<WindowlessBindSetEditableTransformFn>,
     windowless_renderer_run_task: WindowlessRunTaskFn,
     windowless_renderer_send_pointer_event: WindowlessSendPointerEventFn,
     windowless_renderer_send_key_event: WindowlessSendKeyEventFn,
@@ -444,6 +489,34 @@ impl LynxDylib {
                 windowless_renderer_bind_activate_system_cursor: Self::try_load_symbol(
                     loaded_handle,
                     "lynx_windowless_renderer_bind_activate_system_cursor",
+                ),
+                windowless_renderer_bind_get_clipboard_data: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_get_clipboard_data",
+                ),
+                windowless_renderer_bind_set_clipboard_data: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_set_clipboard_data",
+                ),
+                windowless_renderer_bind_show_text_input: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_show_text_input",
+                ),
+                windowless_renderer_bind_update_caret_position: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_update_caret_position",
+                ),
+                windowless_renderer_bind_set_marked_text_rect: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_set_marked_text_rect",
+                ),
+                windowless_renderer_bind_set_cursor_position: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_set_cursor_position",
+                ),
+                windowless_renderer_bind_set_editable_transform: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_set_editable_transform",
                 ),
                 windowless_renderer_run_task: Self::load_symbol(
                     loaded_handle,
@@ -619,6 +692,8 @@ enum LinuxEvent {
     Wake,
     Redraw(u64),
     SetCursor(u64, CursorIcon),
+    SetImeAllowed(u64, bool),
+    SetImeCursorArea(u64, f32, f32, f32, f32),
 }
 
 enum HostCommand {
@@ -686,6 +761,8 @@ struct WindowShared {
     tasks: TaskQueue,
     proxy: EventLoopProxy<LinuxEvent>,
     frame: Mutex<FrameBuffer>,
+    clipboard_buf: Mutex<CString>,
+    clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 
 fn shared_from_renderer(
@@ -847,6 +924,138 @@ unsafe extern "C" fn on_activate_system_cursor(
     let _ = shared
         .proxy
         .send_event(LinuxEvent::SetCursor(shared.host_id, icon));
+}
+
+fn clipboard_mut(
+    shared: &WindowShared,
+) -> Option<std::sync::MutexGuard<'_, Option<arboard::Clipboard>>> {
+    let mut guard = shared.clipboard.lock().ok()?;
+    if guard.is_none() {
+        *guard = arboard::Clipboard::new().ok();
+    }
+    Some(guard)
+}
+
+fn read_clipboard_text(shared: &WindowShared) -> String {
+    let mut guard = clipboard_mut(shared);
+    let Some(clipboard) = guard.as_mut().and_then(|g| g.as_mut()) else {
+        return String::new();
+    };
+    clipboard.get_text().unwrap_or_default()
+}
+
+fn write_clipboard_text(shared: &WindowShared, text: &str) {
+    let mut guard = clipboard_mut(shared);
+    let Some(clipboard) = guard.as_mut().and_then(|g| g.as_mut()) else {
+        return;
+    };
+    let _ = clipboard.set_text(text);
+}
+
+unsafe extern "C" fn on_get_clipboard_data(
+    renderer: *mut LynxWindowlessRendererOpaque,
+) -> *const c_char {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return c"".as_ptr();
+    };
+    if shared.closed.load(Ordering::Acquire) {
+        return c"".as_ptr();
+    }
+    let text = read_clipboard_text(shared).replace('\0', "");
+    let cstr = CString::new(text).unwrap_or_default();
+    let Ok(mut buf) = shared.clipboard_buf.lock() else {
+        return c"".as_ptr();
+    };
+    *buf = cstr;
+    buf.as_ptr()
+}
+
+unsafe extern "C" fn on_set_clipboard_data(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    data: *const c_char,
+) {
+    if data.is_null() {
+        return;
+    }
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return;
+    };
+    if shared.closed.load(Ordering::Acquire) {
+        return;
+    }
+    let text = unsafe { CStr::from_ptr(data) }.to_string_lossy();
+    write_clipboard_text(shared, &text);
+}
+
+unsafe extern "C" fn on_show_text_input(renderer: *mut LynxWindowlessRendererOpaque, show: bool) {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return;
+    };
+    if shared.closed.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = shared
+        .proxy
+        .send_event(LinuxEvent::SetImeAllowed(shared.host_id, show));
+}
+
+fn post_ime_cursor_area(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let Some(shared) = shared_from_renderer(renderer) else {
+        return;
+    };
+    if shared.closed.load(Ordering::Acquire) {
+        return;
+    }
+    if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+        return;
+    }
+    let _ = shared.proxy.send_event(LinuxEvent::SetImeCursorArea(
+        shared.host_id,
+        x,
+        y,
+        width,
+        height,
+    ));
+}
+
+unsafe extern "C" fn on_update_caret_position(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    post_ime_cursor_area(renderer, x, y, width, height);
+}
+
+unsafe extern "C" fn on_set_marked_text_rect(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    post_ime_cursor_area(renderer, x, y, width, height);
+}
+
+unsafe extern "C" fn on_set_cursor_position(
+    _renderer: *mut LynxWindowlessRendererOpaque,
+    _position: c_int,
+) {
+    // Cursor position is not tracked on the Linux/Wayland host; keep the engine call well-defined.
+}
+
+unsafe extern "C" fn on_set_editable_transform(
+    _renderer: *mut LynxWindowlessRendererOpaque,
+    _transform: *const f32,
+) {
+    // Editable transform is not tracked on the Linux/Wayland host; keep the engine call well-defined.
 }
 
 fn map_cursor_icon(cursor_type: c_int) -> CursorIcon {
@@ -1091,7 +1300,8 @@ impl LinuxDesktopApp {
     ) -> Result<(), Error> {
         let mut attrs = WindowAttributes::default()
             .with_title(config.title.clone())
-            .with_inner_size(LogicalSize::new(config.width, config.height));
+            .with_inner_size(LogicalSize::new(config.width, config.height))
+            .with_name(wayland_app_id(), "");
 
         match config.presentation {
             WindowPresentation::Window => {
@@ -1159,6 +1369,8 @@ impl LinuxDesktopApp {
             tasks: Arc::clone(&self.tasks),
             proxy: self.proxy.clone(),
             frame: Mutex::new(FrameBuffer::default()),
+            clipboard_buf: Mutex::new(CString::default()),
+            clipboard: Mutex::new(None),
         });
 
         let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
@@ -1192,6 +1404,36 @@ impl LinuxDesktopApp {
             );
             if let Some(bind_cursor) = self.dylib.windowless_renderer_bind_activate_system_cursor {
                 bind_cursor(windowless_renderer, on_activate_system_cursor);
+            }
+            if let Some(bind_get_clipboard) = self.dylib.windowless_renderer_bind_get_clipboard_data
+            {
+                bind_get_clipboard(windowless_renderer, on_get_clipboard_data);
+            }
+            if let Some(bind_set_clipboard) = self.dylib.windowless_renderer_bind_set_clipboard_data
+            {
+                bind_set_clipboard(windowless_renderer, on_set_clipboard_data);
+            }
+            if let Some(bind_show_text_input) = self.dylib.windowless_renderer_bind_show_text_input
+            {
+                bind_show_text_input(windowless_renderer, on_show_text_input);
+            }
+            if let Some(bind_update_caret) =
+                self.dylib.windowless_renderer_bind_update_caret_position
+            {
+                bind_update_caret(windowless_renderer, on_update_caret_position);
+            }
+            if let Some(bind_marked_text_rect) =
+                self.dylib.windowless_renderer_bind_set_marked_text_rect
+            {
+                bind_marked_text_rect(windowless_renderer, on_set_marked_text_rect);
+            }
+            if let Some(bind_cursor_pos) = self.dylib.windowless_renderer_bind_set_cursor_position {
+                bind_cursor_pos(windowless_renderer, on_set_cursor_position);
+            }
+            if let Some(bind_editable_transform) =
+                self.dylib.windowless_renderer_bind_set_editable_transform
+            {
+                bind_editable_transform(windowless_renderer, on_set_editable_transform);
             }
         }
 
@@ -1452,6 +1694,19 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     win.window.set_cursor(icon);
                 }
             }
+            LinuxEvent::SetImeAllowed(host_id, allowed) => {
+                if let Some(win) = self.windows.get(&host_id) {
+                    win.window.set_ime_allowed(allowed);
+                }
+            }
+            LinuxEvent::SetImeCursorArea(host_id, x, y, width, height) => {
+                if let Some(win) = self.windows.get(&host_id) {
+                    win.window.set_ime_cursor_area(
+                        LogicalPosition::new(x as f64, y as f64),
+                        LogicalSize::new((width as f64).max(1.0), (height as f64).max(1.0)),
+                    );
+                }
+            }
         }
         self.update_control_flow(event_loop);
     }
@@ -1586,6 +1841,17 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     if !win.windowless_renderer.is_null() {
                         dispatch_key_event(&dylib, win.windowless_renderer, &event);
                     }
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) if !text.is_empty() => {
+                if let Some(win) = self.windows.get(&host_id) {
+                    dispatch_synthesized_text(&dylib, win.windowless_renderer, &text);
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                if let Some(win) = self.windows.get(&host_id) {
+                    let ev = make_touch_pointer_event(&touch);
+                    win.send_pointer(&dylib, ev);
                 }
             }
             _ => {}
@@ -1796,6 +2062,84 @@ fn map_logical_key(key: &Key) -> u64 {
     }
 }
 
+fn make_synthesized_key_events(character: *const c_char) -> (LynxKeyEvent, LynxKeyEvent) {
+    // Mirrors upstream `LynxUIRendererWindowless::InsertText`: a DOWN/UP pair with the text as the
+    // DOWN character and an unidentified logical key (`kLogicalUnidentified` == 1 << 40 | 1).
+    let down = LynxKeyEvent {
+        struct_size: std::mem::size_of::<LynxKeyEvent>(),
+        timestamp: monotonic_now_micros() as f64,
+        event_type: K_KEY_EVENT_TYPE_DOWN,
+        physical: K_PHYSICAL_KEY_A,
+        logical: K_LOGICAL_UNIDENTIFIED,
+        character,
+        synthesized: true,
+    };
+    let up = LynxKeyEvent {
+        struct_size: std::mem::size_of::<LynxKeyEvent>(),
+        timestamp: monotonic_now_micros() as f64,
+        event_type: K_KEY_EVENT_TYPE_UP,
+        physical: K_PHYSICAL_KEY_A,
+        logical: K_LOGICAL_UNIDENTIFIED,
+        character: std::ptr::null(),
+        synthesized: true,
+    };
+    (down, up)
+}
+
+fn dispatch_synthesized_text(
+    dylib: &LynxDylib,
+    renderer: *mut LynxWindowlessRendererOpaque,
+    text: &str,
+) {
+    if renderer.is_null() {
+        return;
+    }
+    let c_text = CString::new(text).unwrap_or_default();
+    let (mut down, mut up) = make_synthesized_key_events(c_text.as_ptr());
+    unsafe {
+        (dylib.windowless_renderer_send_key_event)(renderer, &mut down);
+        (dylib.windowless_renderer_send_key_event)(renderer, &mut up);
+    }
+}
+
+fn make_touch_pointer_event(touch: &Touch) -> LynxPointerEvent {
+    let phase = match touch.phase {
+        TouchPhase::Started => K_POINTER_PHASE_DOWN,
+        TouchPhase::Moved => K_POINTER_PHASE_MOVE,
+        TouchPhase::Ended => K_POINTER_PHASE_UP,
+        TouchPhase::Cancelled => K_POINTER_PHASE_CANCEL,
+    };
+    LynxPointerEvent {
+        struct_size: std::mem::size_of::<LynxPointerEvent>(),
+        phase,
+        timestamp: monotonic_now_micros(),
+        x: touch.location.x,
+        y: touch.location.y,
+        device: touch.id as i32,
+        signal_kind: K_POINTER_SIGNAL_KIND_NONE,
+        scroll_delta_x: 0.0,
+        scroll_delta_y: 0.0,
+        device_kind: K_POINTER_DEVICE_KIND_TOUCH,
+        buttons: 0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        scale: 1.0,
+        rotation: 0.0,
+        is_precise_scroll: 0,
+    }
+}
+
+fn app_id_from_exe_path(exe: Option<&Path>) -> String {
+    exe.and_then(Path::file_stem)
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "lynx-host".to_owned())
+}
+
+fn wayland_app_id() -> String {
+    app_id_from_exe_path(std::env::current_exe().ok().as_deref())
+}
+
 pub(crate) fn run<F>(start: F) -> !
 where
     F: FnOnce(&HostApp) + 'static,
@@ -1877,6 +2221,9 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
 mod tests {
     use super::*;
 
+    use winit::dpi::PhysicalPosition;
+    use winit::event::DeviceId;
+
     #[test]
     fn converts_bgra_and_rgba_frames_to_softbuffer_rgb() {
         let mut fb = FrameBuffer::default();
@@ -1950,5 +2297,72 @@ mod tests {
         assert_eq!(map_logical_key(&Key::Character("a".into())), 'a' as u64);
         assert_eq!(map_cursor_icon(7), CursorIcon::Pointer);
         assert_eq!(map_cursor_icon(13), CursorIcon::Text);
+    }
+
+    #[test]
+    fn synthesized_key_events_mirror_insert_text() {
+        let text = CString::new("héllo").unwrap();
+        let (down, up) = make_synthesized_key_events(text.as_ptr());
+
+        assert_eq!(down.event_type, K_KEY_EVENT_TYPE_DOWN);
+        assert_eq!(up.event_type, K_KEY_EVENT_TYPE_UP);
+        // `kLogicalUnidentified` is `1 << 40 | 1`, NOT the `1 << 32 | 1` value used by other
+        // logical keys.
+        assert_eq!(down.physical, 0x0007_0004);
+        assert_eq!(up.physical, 0x0007_0004);
+        assert_eq!(down.logical, 0x0010_0000_0001);
+        assert_eq!(up.logical, 0x0010_0000_0001);
+        assert!(down.synthesized);
+        assert!(up.synthesized);
+        assert_eq!(down.character, text.as_ptr());
+        assert!(up.character.is_null());
+    }
+
+    #[test]
+    fn touch_pointer_events_map_phases_and_device() {
+        let touch = Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Started,
+            location: PhysicalPosition::new(12.5, 34.5),
+            force: None,
+            id: 42,
+        };
+        let ev = make_touch_pointer_event(&touch);
+        assert_eq!(ev.device_kind, K_POINTER_DEVICE_KIND_TOUCH);
+        assert_eq!(ev.device_kind, 2);
+        assert_eq!(ev.device, 42);
+        assert_eq!(ev.x, 12.5);
+        assert_eq!(ev.y, 34.5);
+        assert_eq!(ev.phase, K_POINTER_PHASE_DOWN);
+        assert_eq!(ev.buttons, 0);
+        assert_eq!(ev.signal_kind, K_POINTER_SIGNAL_KIND_NONE);
+
+        let mut moved = touch;
+        moved.phase = TouchPhase::Moved;
+        assert_eq!(make_touch_pointer_event(&moved).phase, K_POINTER_PHASE_MOVE);
+
+        moved.phase = TouchPhase::Ended;
+        assert_eq!(make_touch_pointer_event(&moved).phase, K_POINTER_PHASE_UP);
+
+        moved.phase = TouchPhase::Cancelled;
+        assert_eq!(
+            make_touch_pointer_event(&moved).phase,
+            K_POINTER_PHASE_CANCEL
+        );
+        assert_eq!(make_touch_pointer_event(&moved).phase, 0);
+    }
+
+    #[test]
+    fn derives_wayland_app_id_from_exe_stem() {
+        assert_eq!(
+            app_id_from_exe_path(Some(Path::new("/usr/bin/lynx-demo"))),
+            "lynx-demo"
+        );
+        assert_eq!(
+            app_id_from_exe_path(Some(Path::new("lynx-host"))),
+            "lynx-host"
+        );
+        assert_eq!(app_id_from_exe_path(Some(Path::new("."))), "lynx-host");
+        assert_eq!(app_id_from_exe_path(None), "lynx-host");
     }
 }

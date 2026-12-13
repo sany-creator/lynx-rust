@@ -22,6 +22,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSG
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "block2", "objc2-core-foundation", "std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 libc = "0.2"
 softbuffer = "0.4"
 winit = "0.30"
