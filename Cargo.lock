@@ -1049,6 +1049,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-explorer"
+version = "0.1.6"
+dependencies = [
+ "lynx-dioxus",
+ "lynx-host",
+ "lynx-wasm",
+]
+
+[[package]]
 name = "lynx-host"
 version = "0.1.6"
 dependencies = [

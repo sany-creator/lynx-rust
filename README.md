@@ -157,6 +157,13 @@ cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_diox
 
 # Interactive Wasm browser (fetch http(s):// or local .wasm URLs)
 cargo run -p lynx-wasm-browser
+
+# Lynx Explorer — Home + Settings + Theme + interactive showcase gallery
+cargo run -p lynx-explorer
+# Optional first arg jumps straight to a page: showcases, settings, view, layout,
+# text, scroll, css, animation, or image (e.g. `cargo run -p lynx-explorer -- image`).
+# The same Explorer UI also builds as a wasm32 guest .wasm:
+cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 ```
 
 Build the Android demo APK (`arm64-v8a`, requires JDK 11, Android SDK 33, NDK r23+, and Rust target `aarch64-linux-android`):

@@ -157,6 +157,13 @@ cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_diox
 
 # Wasm 浏览器示例（输入 http(s):// 或本地 .wasm 地址自动下载并打开）
 cargo run -p lynx-wasm-browser
+
+# Lynx Explorer — 首页 + 设置 + 主题 + 交互式展示廊
+cargo run -p lynx-explorer
+# 可选首参直接跳转到某页面：showcases、settings、view、layout、text、scroll、css、animation 或 image
+# （例如 `cargo run -p lynx-explorer -- image`）。
+# 同一套 Explorer 界面也可构建为 wasm32 guest .wasm：
+cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 ```
 
 构建 Android 示例 APK（`arm64-v8a`，需安装 JDK 11、Android SDK 33、NDK r23+ 以及 Rust 目标 `aarch64-linux-android`）：

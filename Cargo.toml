@@ -14,6 +14,7 @@ members = [
   "examples/wasm-browser",
   "examples/window-modal-demo",
   "examples/android-bridge",
+  "examples/lynx-explorer",
 ]
 exclude = [".deps/yew"]
 resolver = "3"

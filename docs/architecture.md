@@ -15,6 +15,7 @@ The workspace is organized into three strict library layers plus examples and bu
 |    examples/dioxus-calculator  (dual-target: native + wasm32 guest)  |
 |    examples/wasm-runner        (host runner loading .wasm modules)   |
 |    examples/wasm-browser       (URL bar fetching & opening .wasm)    |
+|    examples/lynx-explorer      (dual-target: native + wasm32 guest)  |
 |    examples/dioxus-native-demo / examples/native-demo                |
 +-----------------------------------+----------------------------------+
                                     |
@@ -67,7 +68,7 @@ The workspace is organized into three strict library layers plus examples and bu
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/stylist-lynx-cssc`](../tools/stylist-lynx-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
-| **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `wasm-runner`, `dioxus-native-demo`, `android` | — |
+| **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `wasm-runner`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
 
 ## LynxEngine Patch Series
 
@@ -108,4 +109,11 @@ All Core, DSL, CSS, and WAMR integration tests run against the pure-Rust in-memo
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+The `lynx-explorer` example ships the same Home/Settings/Showcase UI as both a native desktop binary and a wasm32 guest:
+
+```bash
+cargo run -p lynx-explorer                       # desktop (optional arg: a page or .wasm URL)
+cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 ```
