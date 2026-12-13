@@ -79,6 +79,7 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 5. `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch` — Downgrade routine teardown lifecycle logs (`ElementManager::WillDestroy`, `LayoutContext::UnlinkNode*`) from `LOGE`
 6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch` — Downgrade missing-view log in Clay `ViewContext::RemoveView` to `FML_DLOG`
 7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` — Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`
+8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` — Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`
 
 ## Prebuilt SDK Delivery & CI
 

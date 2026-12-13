@@ -1,0 +1,72 @@
+From: sany <sany77940@gmail.com>
+Subject: [PATCH] Destroy pending tasks before marking EmbedderTaskRunner destroyed
+
+In EmbedderTaskRunner::OnThreadHostDestroyed(), thread_host_destroyed_ was set
+to true before draining and destroying pending_tasks_. When a pending closure
+captured the last shared_ptr<Actor<UIFrameService>>, destroying the moved-out
+tasks map invoked ~Actor() -> TaskRunner::RunNowOrPostTask() on the same
+EmbedderTaskRunner after thread_host_destroyed_ was already true, emitting
+"Embedder attempted to call RunsTasksOnCurrentThreadto a destroyed thread host"
+and "Embedder attempted to post a task to a destroyed thread host. Maybe leaked"
+and dropping the UIFrameService cleanup task.
+
+Drain and destroy the moved-out pending tasks while thread_host_destroyed_ is
+still false so Actor destructors running synchronously on the host thread can
+complete teardown cleanly, then mark thread_host_destroyed_ = true and discard
+any remaining tasks outside the lock.
+---
+ .../platform/embedder/embedder_task_runner.cc      | 36 ++++++++++++++--------
+ 1 file changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/clay/shell/platform/embedder/embedder_task_runner.cc b/clay/shell/platform/embedder/embedder_task_runner.cc
+index 785c05b..b0bdde3 100644
+--- a/clay/shell/platform/embedder/embedder_task_runner.cc
++++ b/clay/shell/platform/embedder/embedder_task_runner.cc
+@@ -74,23 +74,35 @@ bool EmbedderTaskRunner::RunsTasksOnCurrentThread() {
+ }
+ 
+ void EmbedderTaskRunner::OnThreadHostDestroyed() {
+-  std::unordered_map<uint64_t, std::pair<fml::TimePoint, lynx::base::closure>>
+-      tasks;
+-
+   {
+-    std::scoped_lock lock(tasks_mutex_);
+-    thread_host_destroyed_ = true;
+-    tasks = std::move(pending_tasks_);
+-  }
++    std::unordered_map<uint64_t,
++                       std::pair<fml::TimePoint, lynx::base::closure>>
++        tasks;
++
++    {
++      std::scoped_lock lock(tasks_mutex_);
++      tasks = std::move(pending_tasks_);
++      pending_tasks_.clear();
++    }
+ 
+-  fml::TimePoint now = fml::TimePoint::Now();
++    fml::TimePoint now = fml::TimePoint::Now();
+ 
+-  for (auto& it : tasks) {
+-    auto& [time, cb] = it.second;
+-    if (time <= now) {
+-      cb();
++    for (auto& it : tasks) {
++      auto& [time, cb] = it.second;
++      if (time <= now) {
++        cb();
++      }
+     }
+   }
++
++  std::unordered_map<uint64_t, std::pair<fml::TimePoint, lynx::base::closure>>
++      remaining_tasks;
++  {
++    std::scoped_lock lock(tasks_mutex_);
++    thread_host_destroyed_ = true;
++    remaining_tasks = std::move(pending_tasks_);
++    pending_tasks_.clear();
++  }
+ }
+ 
+ bool EmbedderTaskRunner::PostTask(uint64_t baton) {
