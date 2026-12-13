@@ -154,6 +154,9 @@ cargo run -p lynx-dioxus-calculator
 # Dynamic Wasm calculator via WAMR
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
+
+# Interactive Wasm browser (fetch http(s):// or local .wasm URLs)
+cargo run -p lynx-wasm-browser
 ```
 
 Build the Android demo APK (`arm64-v8a`, requires JDK 11, Android SDK 33, NDK r23+, and Rust target `aarch64-linux-android`):

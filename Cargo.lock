@@ -1035,6 +1035,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-wasm-browser"
+version = "0.1.6"
+dependencies = [
+ "lynx-dioxus",
+ "lynx-host",
+ "lynx-wasm",
+]
+
+[[package]]
 name = "lynx-wasm-runner"
 version = "0.1.6"
 dependencies = [

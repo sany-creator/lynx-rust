@@ -154,6 +154,9 @@ cargo run -p lynx-dioxus-calculator
 # WAMR 动态加载 Wasm 计算器
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
+
+# Wasm 浏览器示例（输入 http(s):// 或本地 .wasm 地址自动下载并打开）
+cargo run -p lynx-wasm-browser
 ```
 
 构建 Android 示例 APK（`arm64-v8a`，需安装 JDK 11、Android SDK 33、NDK r23+ 以及 Rust 目标 `aarch64-linux-android`）：
