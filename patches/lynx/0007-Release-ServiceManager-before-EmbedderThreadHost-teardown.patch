@@ -1,0 +1,69 @@
+From: sany <sany77940@gmail.com>
+Subject: [PATCH] Release ServiceManager before EmbedderThreadHost teardown
+
+During ClayHeadlessEngine::StopEngine(), engine_ (and its EmbedderThreadHost)
+was destroyed while ClayHeadlessEngine::service_manager_ still held a
+shared_ptr reference to ServiceManager. Even inside EmbedderEngine itself,
+service_manager_ was declared before thread_host_, causing EmbedderThreadHost
+(and its EmbedderTaskRunners) to be marked destroyed before ServiceManager
+released Actor<UIFrameService>.
+
+As a result, Actor<UIFrameService>::~Actor() invoked
+TaskRunner::RunNowOrPostTask() on a destroyed EmbedderTaskRunner, logging
+"Embedder attempted to call RunsTasksOnCurrentThreadto a destroyed thread host"
+and "Embedder attempted to post a task to a destroyed thread host. Maybe leaked"
+on every windowless LynxView teardown.
+
+Reset ClayHeadlessEngine::service_manager_ before releasing engine_ in
+StopEngine(), and declare EmbedderEngine::service_manager_ after thread_host_
+and task_runners_ so ServiceManager always tears down while its task runners
+and thread host are still alive.
+---
+ clay/shell/platform/embedder/embedder_engine.cc   | 4 ++--
+ clay/shell/platform/embedder/embedder_engine.h    | 2 +-
+ clay/shell/platform/headless/clay_headless_engine.cc | 1 +
+ 3 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/clay/shell/platform/embedder/embedder_engine.cc b/clay/shell/platform/embedder/embedder_engine.cc
+index 1111111111..2222222222 100644
+--- a/clay/shell/platform/embedder/embedder_engine.cc
++++ b/clay/shell/platform/embedder/embedder_engine.cc
+@@ -220,9 +220,9 @@ EmbedderEngine::EmbedderEngine(
+     const clay::TaskRunners& task_runners, const clay::Settings& settings,
+     const Shell::CreateCallback<PlatformView>& on_create_platform_view,
+     const Shell::CreateCallbackFnPtr<Rasterizer>& on_create_rasterizer)
+-    : service_manager_(service_manager),
+-      thread_host_(std::move(thread_host)),
++    : thread_host_(std::move(thread_host)),
+       task_runners_(task_runners),
++      service_manager_(service_manager),
+       shell_args_(std::make_unique<ShellArgs>(settings, on_create_platform_view,
+                                               on_create_rasterizer)) {}
+ 
+diff --git a/clay/shell/platform/embedder/embedder_engine.h b/clay/shell/platform/embedder/embedder_engine.h
+index 1111111111..2222222222 100644
+--- a/clay/shell/platform/embedder/embedder_engine.h
++++ b/clay/shell/platform/embedder/embedder_engine.h
+@@ -102,9 +102,9 @@ class EmbedderEngine {
+   const std::shared_ptr<clay::ServiceManager>& GetServiceManager() const;
+ 
+  private:
+-  const std::shared_ptr<clay::ServiceManager> service_manager_;
+   const std::unique_ptr<EmbedderThreadHost> thread_host_;
+   TaskRunners task_runners_;
++  const std::shared_ptr<clay::ServiceManager> service_manager_;
+   std::unique_ptr<ShellArgs> shell_args_;
+   std::unique_ptr<Shell> shell_;
+ 
+diff --git a/clay/shell/platform/headless/clay_headless_engine.cc b/clay/shell/platform/headless/clay_headless_engine.cc
+index 1111111111..2222222222 100644
+--- a/clay/shell/platform/headless/clay_headless_engine.cc
++++ b/clay/shell/platform/headless/clay_headless_engine.cc
+@@ -357,6 +357,7 @@ bool ClayHeadlessEngine::StopEngine() {
+   if (IsValid()) {
+     engine_->NotifyDestroyed();
+     engine_->CollectShell();
++    service_manager_.reset();
+     engine_ = nullptr;
+     return true;
+   }

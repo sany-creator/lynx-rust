@@ -78,6 +78,7 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` — Clay embedder host CAPI (`lynx_view_register_native_renderer_host`)
 5. `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch` — Downgrade routine teardown lifecycle logs (`ElementManager::WillDestroy`, `LayoutContext::UnlinkNode*`) from `LOGE`
 6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch` — Downgrade missing-view log in Clay `ViewContext::RemoveView` to `FML_DLOG`
+7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` — Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`
 
 ## Prebuilt SDK Delivery & CI
 

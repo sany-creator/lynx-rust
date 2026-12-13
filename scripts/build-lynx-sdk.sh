@@ -91,8 +91,12 @@ apply_lynx_patches() {
     if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
       printf '    applying %s\n' "$patch_name"
       git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
+    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
+      printf '    already applied: %s\n' "$patch_name"
     else
-      printf '    already applied (or present in working tree): %s\n' "$patch_name"
+      printf 'ERROR: failed to apply patch %s\n' "$patch_name" >&2
+      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
+      exit 1
     fi
   done <"$series"
 }

@@ -4,3 +4,4 @@
 0004-Add-Clay-embedder-native-renderer-host-CAPI.patch
 0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch
 0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch
+0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch

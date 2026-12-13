@@ -7,21 +7,21 @@ DestroyView (or nodes without a backing Clay view). DestroyView already logs
 this case via FML_DLOG(ERROR); match that behavior in RemoveView so release
 builds do not emit spurious "target view: <id> not found" ERROR logs.
 ---
-[1mdiff --git a/clay/ui/component/view_context.cc b/clay/ui/component/view_context.cc[m
-[1mindex 454590177..cce1cadf3 100644[m
-[1m--- a/clay/ui/component/view_context.cc[m
-[1m+++ b/clay/ui/component/view_context.cc[m
-[36m@@ -242,7 +242,12 @@[m [mvoid ViewContext::RemoveView(int id, int parent_id,[m
-                              bool is_temporarily_removed) {[m
-   CTX_LOG << "RemoveView id:" << id;[m
- [m
-[31m-  FIND_VIEW_WITH_ID_OR_RET;[m
-[32m+[m[32m  auto target = view_map_.find(id);[m
-[32m+[m[32m  if (target == view_map_.end()) {[m
-[32m+[m[32m    FML_DLOG(ERROR) << "target view: " << id << " not found";[m
-[32m+[m[32m    return;[m
-[32m+[m[32m  }[m
-[32m+[m[32m  BaseView* view = target->second;[m
- [m
-   BaseView* parent;[m
-   if (parent_id < 0) {[m
+diff --git a/clay/ui/component/view_context.cc b/clay/ui/component/view_context.cc
+index 454590177..cce1cadf3 100644
+--- a/clay/ui/component/view_context.cc
++++ b/clay/ui/component/view_context.cc
+@@ -242,7 +242,12 @@ void ViewContext::RemoveView(int id, int parent_id,
+                              bool is_temporarily_removed) {
+   CTX_LOG << "RemoveView id:" << id;
+ 
+-  FIND_VIEW_WITH_ID_OR_RET;
++  auto target = view_map_.find(id);
++  if (target == view_map_.end()) {
++    FML_DLOG(ERROR) << "target view: " << id << " not found";
++    return;
++  }
++  BaseView* view = target->second;
+ 
+   BaseView* parent;
+   if (parent_id < 0) {
