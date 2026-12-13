@@ -1,7 +1,8 @@
-//! Cross-platform host runtime for `lynx-renderer` (macOS desktop + Android).
+//! Cross-platform host runtime for `lynx-renderer` (macOS/Linux desktop + Android).
 //!
-//! Unifies PC windows (`NSWindow` + Clay `LynxView`) and mobile activities (`LynxHostActivity` +
-//! Android `LynxView`) behind one platform-independent API:
+//! Unifies PC windows (`NSWindow` on macOS, `winit` + `softbuffer` on Linux, backed by Clay
+//! `LynxView`) and mobile activities (`LynxHostActivity` + Android `LynxView`) behind one
+//! platform-independent API:
 //! - [`HostApp::open`]: opens a window/activity and mounts any [`Mountable`] page
 //!   (static `DioxusApp`, dynamic `WasmApp`, or a raw mount closure).
 //! - [`WindowHandle::replace`] / [`WindowHandle::close`]: hot-replaces the page inside the same
@@ -17,6 +18,8 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -70,7 +73,7 @@ pub struct WindowConfig {
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
     /// desktop windows where supported.
     pub background_color: Option<u32>,
-    /// Optional explicit path to `libLynx.dylib` (desktop).
+    /// Optional explicit path to `libLynx.dylib` (macOS) or `liblynx.so` (Linux).
     pub lynx_dylib_path: Option<PathBuf>,
     /// Optional explicit path to `icudtl.dat` (desktop).
     pub icu_data_path: Option<PathBuf>,
@@ -206,7 +209,10 @@ pub struct HostApp {
 }
 
 impl HostApp {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "android")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", target_os = "android")),
+        allow(dead_code)
+    )]
     pub(crate) fn new(backend: Arc<dyn PlatformApp>) -> Self {
         Self {
             backend,
@@ -265,7 +271,16 @@ where
     macos::run(start)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Starts the desktop application event loop and invokes `start` with a [`HostApp`].
+#[cfg(target_os = "linux")]
+pub fn run<F>(start: F) -> !
+where
+    F: FnOnce(&HostApp) + 'static,
+{
+    linux::run(start)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn run<F>(_start: F) -> !
 where
     F: FnOnce(&HostApp) + 'static,
@@ -279,9 +294,15 @@ pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
     macos::run_window(config, erase_mountable(page))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Convenience shortcut for desktop apps that open a single window and run until it closes.
+#[cfg(target_os = "linux")]
+pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
+    linux::run_window(config, erase_mountable(page))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn run_window<M: Mountable>(_config: WindowConfig, _page: M) -> ! {
-    panic!("lynx_host::run_window is supported on macOS desktop only")
+    panic!("lynx_host::run_window is supported on macOS and Linux desktop only")
 }
 
 /// Exports the standard Android `com.lynx.host.LynxHostRuntime` JNI entry points and invokes

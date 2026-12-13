@@ -19,11 +19,11 @@ usage() {
 Usage: scripts/fetch-lynx-sdk.sh [options]
 
 Options:
-  --platform <macos|android|all>  Platform to fetch (default: macos on macOS, android on Linux)
-  --tag <tag>                     Override computed SDK tag
-  --repo <owner/name>             GitHub repository (default: ykai55/lynx-rust)
-  --force                         Re-download even if already cached locally
-  -h, --help                      Show this help
+  --platform <macos|linux|android|all>  Platform to fetch (default: macos on macOS, linux on Linux)
+  --tag <tag>                           Override computed SDK tag
+  --repo <owner/name>                   GitHub repository (default: ykai55/lynx-rust)
+  --force                               Re-download even if already cached locally
+  -h, --help                            Show this help
 EOF
 }
 
@@ -61,14 +61,14 @@ if [[ -z "$PLATFORM" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
     PLATFORM="macos"
   else
-    PLATFORM="android"
+    PLATFORM="linux"
   fi
 fi
 
 case "$PLATFORM" in
-  macos|android|all) ;;
+  macos|linux|android|all) ;;
   *)
-    printf 'Invalid --platform: %s (expected macos, android, or all)\n' "$PLATFORM" >&2
+    printf 'Invalid --platform: %s (expected macos, linux, android, or all)\n' "$PLATFORM" >&2
     exit 2
     ;;
 esac
@@ -156,11 +156,15 @@ case "$PLATFORM" in
   macos)
     fetch_one macos "lynx-sdk-macos-arm64.tar.gz"
     ;;
+  linux)
+    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
+    ;;
   android)
     fetch_one android "lynx-sdk-android-arm64.tar.gz"
     ;;
   all)
     fetch_one macos "lynx-sdk-macos-arm64.tar.gz"
+    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
     fetch_one android "lynx-sdk-android-arm64.tar.gz"
     ;;
 esac
