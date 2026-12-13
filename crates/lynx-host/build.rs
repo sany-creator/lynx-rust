@@ -8,6 +8,8 @@ const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-9345a712";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
 const MACOS_ARM64_SHA256: &str = "df77a584fe6a57693e54b113a6434b1ed241a6bec288e37f1c5f0708a82ed956";
 const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
+const LINUX_X86_64_SHA256: &str =
+    "3ee886a4ad84bcb69e7b538e3a251e556b613c50a410adb45459a140d5425b6b";
 
 struct DesktopTarget {
     platform: &'static str,
@@ -34,7 +36,7 @@ fn desktop_target() -> Option<DesktopTarget> {
             local_out_rel: "third_party/lynx/out/clay_linux/liblynx.so",
             supported_arch: "x86_64",
             asset_name: LINUX_X86_64_ASSET,
-            pinned_sha256: None,
+            pinned_sha256: Some(LINUX_X86_64_SHA256),
         }),
         _ => None,
     }
