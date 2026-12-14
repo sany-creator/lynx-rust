@@ -6,3 +6,4 @@
 0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch
 0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch
 0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch
+0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch

@@ -205,6 +205,7 @@ pub fn ViewShowcase() -> Element {
                                     border_color: "{p.canvas}",
                                     border_radius: "12px",
                                     margin_left: if i == 0 { "0px" } else { "-16px" },
+                                    position: "relative",
                                     z_index: "{zs()[i]}",
                                     display: "flex",
                                     align_items: "center",

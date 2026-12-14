@@ -24,18 +24,17 @@ Pick the branch that matches the task:
 
 ### 1. Prepare a clean patch stack in `third_party/lynx`
 
-Start from the pinned upstream commit and apply the existing series as real commits with `git am` so `git format-patch` preserves clean commit metadata:
+Start from the pinned upstream commit and apply the existing series as real commits so `git format-patch` preserves clean commit metadata without touching untracked `habitat` dependencies (never run `git add -A` inside `third_party/lynx`):
 
 ```bash
 git -C third_party/lynx reset --hard HEAD
 base_sha="$(git -C third_party/lynx rev-parse HEAD)"
 while IFS= read -r patch; do
   [[ -z "$patch" || "$patch" == \#* ]] && continue
-  git -C third_party/lynx am --3way "../../patches/lynx/$patch"
+  git -C third_party/lynx apply --index "../../patches/lynx/$patch"
+  git -C third_party/lynx -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -m "${patch%.patch}"
 done < patches/lynx/series
 ```
-
-If an existing patch lacks mail headers (`From:`), apply it with `git -C third_party/lynx apply "../../patches/lynx/$patch"` and create a commit with its filename subject.
 
 ### 2. Implement and commit a single concern
 
@@ -62,15 +61,14 @@ git -C third_party/lynx reset --hard "$base_sha"
 
 (If patches were previously applied without committing—for example by `scripts/build-lynx-sdk.sh`—also remove any leftover patch-created untracked directories such as `third_party/lynx/tools/lynx-cssc` without wiping `third_party/` habitat deps.)
 
-Verify the entire `patches/lynx/series` applies cleanly and cumulatively from scratch:
+Verify the entire `patches/lynx/series` applies cleanly in order from scratch, then restore `$base_sha` (applying with `--index` ensures later patches can modify files created by earlier patches, and `reset --hard` removes all patch-created files cleanly while keeping untracked `habitat` dependencies intact):
 
 ```bash
-patches=()
 while IFS= read -r p; do
   [[ -z "$p" || "$p" == \#* ]] && continue
-  patches+=("../../patches/lynx/$p")
+  git -C third_party/lynx apply --index "../../patches/lynx/$p"
 done < patches/lynx/series
-git -C third_party/lynx apply --check "${patches[@]}"
+git -C third_party/lynx reset --hard "$base_sha"
 ```
 
 Check `git status -sb` in the main repo: only `patches/lynx/...` (and `include/lynx_renderer.h` if changed) should be modified.
