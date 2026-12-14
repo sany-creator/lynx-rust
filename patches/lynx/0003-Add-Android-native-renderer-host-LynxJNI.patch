@@ -1,3 +1,18 @@
+From 2e348871266edd26885a6f9c1005aaf2d9d8832d Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Mon, 14 Dec 2026 18:13:34 +0800
+Subject: [PATCH] Add Android native renderer host LynxJNI
+
+---
+ .../android/lynx_template_render_android.cc   | 52 ++++++++++++++
+ core/shell/lynx_shell.cc                      |  5 ++
+ core/shell/lynx_shell.h                       |  2 +
+ .../android/lynx_android/lynx_lite_export.map |  3 +-
+ .../src/main/java/com/lynx/tasm/LynxJNI.java  |  8 +++
+ .../com/lynx/tasm/LynxTemplateRender.java     | 68 ++++++++++++++++++-
+ .../src/main/java/com/lynx/tasm/LynxView.java | 16 +++++
+ 7 files changed, 150 insertions(+), 4 deletions(-)
+
 diff --git a/core/shell/android/lynx_template_render_android.cc b/core/shell/android/lynx_template_render_android.cc
 index e1b1cb9fc..3bdeffba6 100644
 --- a/core/shell/android/lynx_template_render_android.cc
@@ -97,6 +112,22 @@ index 5cf2875fb..752fb7263 100644
    tasm::LynxGetUIResult GetLynxUI(const tasm::NodeSelectRoot& root,
                                    const tasm::NodeSelectOptions& options);
  
+diff --git a/platform/android/lynx_android/lynx_lite_export.map b/platform/android/lynx_android/lynx_lite_export.map
+index 4a3514c8a..4526e79c4 100644
+--- a/platform/android/lynx_android/lynx_lite_export.map
++++ b/platform/android/lynx_android/lynx_lite_export.map
+@@ -1,8 +1,9 @@
+ {
+     global:
+         JNI_OnLoad;
++        lynx_renderer_get_api;
+         _ZN4lynx4base7logging*;
+         _ZN4lynx4base7android*;
+     local:
+         *;
+-};
+\ No newline at end of file
++};
 diff --git a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java b/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java
 index 1f8de7108..b56c04b1a 100644
 --- a/platform/android/lynx_android/src/main/java/com/lynx/tasm/LynxJNI.java

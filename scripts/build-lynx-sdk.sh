@@ -347,8 +347,34 @@ build_android() {
     maven_dep androidx.core core 1.1.0 runtime
     maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile
   })"
+  local android_aar="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar"
+  local tmp_so
+  tmp_so="$(mktemp)"
+  unzip -p "$android_aar" jni/arm64-v8a/liblynx.so >"$tmp_so"
+  local nm_bin=""
+  if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+    nm_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm -type f 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$nm_bin" ]] && command -v llvm-nm >/dev/null 2>&1; then
+    nm_bin="llvm-nm"
+  elif [[ -z "$nm_bin" ]] && command -v readelf >/dev/null 2>&1; then
+    if ! readelf -Ws "$tmp_so" | grep -q "lynx_renderer_get_api"; then
+      rm -f -- "$tmp_so"
+      printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
+      exit 1
+    fi
+  fi
+  if [[ -n "$nm_bin" ]]; then
+    if ! "$nm_bin" -D "$tmp_so" | grep -q "lynx_renderer_get_api"; then
+      rm -f -- "$tmp_so"
+      printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
+      exit 1
+    fi
+  fi
+  rm -f -- "$tmp_so"
+
   publish_android_aar "$maven_dir" lynx-native-renderer \
-    "$LYNX_SOURCE_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar" \
+    "$android_aar" \
     "$native_deps"
 
   local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
