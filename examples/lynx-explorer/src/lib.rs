@@ -113,7 +113,7 @@ lynx_dioxus::export!(app, options = mount_options());
 
 #[component]
 fn App() -> Element {
-    let theme = use_signal(|| ThemeMode::Dark);
+    let mut theme = use_signal(|| ThemeMode::Dark);
     use_context_provider(|| theme);
 
     let launch = use_hook(|| dioxus_core::try_consume_context::<LaunchArgs>().unwrap_or_default());
@@ -124,20 +124,22 @@ fn App() -> Element {
     use_context_provider(|| launch);
 
     let history = use_signal_sync(Vec::<String>::new);
-    let mut showcase_opens = use_signal(|| 0u32);
     use_context_provider(|| history);
-    use_context_provider(|| showcase_opens);
 
     let p = theme().palette();
-    let show_tab_bar = tab() != Tab::Showcases;
+    let in_detail = tab() == Tab::Showcases && showcase().is_some();
+    let show_tab_bar = !in_detail;
 
-    let show_top_bar = tab() != Tab::Home;
+    let title = match (tab(), showcase()) {
+        (Tab::Showcases, Some(id)) => id.title(),
+        (Tab::Showcases, None) => "Showcases",
+        (Tab::Home, _) => "Lynx Explorer",
+        (Tab::Settings, _) => "Settings",
+    };
 
-    let (title, show_back) = match (tab(), showcase()) {
-        (Tab::Showcases, Some(id)) => (id.title().to_owned(), true),
-        (Tab::Showcases, None) => ("Showcases".to_owned(), true),
-        (Tab::Home, _) => ("Lynx Explorer".to_owned(), false),
-        (Tab::Settings, _) => ("Settings".to_owned(), false),
+    let theme_icon = match theme() {
+        ThemeMode::Dark => "☀",
+        ThemeMode::Light => "☾",
     };
 
     rsx! {
@@ -148,63 +150,77 @@ fn App() -> Element {
             display: "flex",
             flex_direction: "column",
 
-            // Top header bar (hidden on Home where the Hero card displays the brand header)
-            if show_top_bar {
+            // Top navigation bar
+            div {
+                height: "52px",
+                background_color: "{p.surface}",
+                border_bottom_width: "1px",
+                border_bottom_style: "solid",
+                border_bottom_color: "{p.border}",
+                padding_left: "16px",
+                padding_right: "16px",
+                display: "flex",
+                flex_direction: "row",
+                align_items: "center",
+                justify_content: "space-between",
+
                 div {
-                    background_color: "{p.surface}",
-                    border_bottom_width: "1px",
-                    border_bottom_style: "solid",
-                    border_bottom_color: "{p.border}",
-                    padding_left: "16px",
-                    padding_right: "16px",
-                    padding_top: "12px",
-                    padding_bottom: "12px",
                     display: "flex",
                     flex_direction: "row",
                     align_items: "center",
 
-                    if show_back {
+                    if in_detail {
                         button {
-                            width: "36px",
-                            height: "36px",
-                            border_radius: "9px",
+                            width: "32px",
+                            height: "32px",
+                            border_radius: "8px",
                             background_color: "{p.elevated}",
                             border_width: "1px",
                             border_style: "solid",
                             border_color: "{p.border}",
-                            margin_right: "12px",
+                            margin_right: "10px",
                             display: "flex",
                             align_items: "center",
                             justify_content: "center",
-                            onclick: move |_| {
-                                if showcase().is_some() {
-                                    showcase.set(None);
-                                } else {
-                                    tab.set(Tab::Home);
-                                }
-                            },
-                            span { font_size: "18px", color: "{p.text}", "←" }
+                            onclick: move |_| showcase.set(None),
+                            span { font_size: "16px", color: "{p.text}", "←" }
                         }
-                    } else {
+                    } else if tab() == Tab::Home {
                         div {
-                            width: "36px",
-                            height: "36px",
-                            border_radius: "10px",
+                            width: "28px",
+                            height: "28px",
+                            border_radius: "8px",
                             background_color: "{p.primary}",
-                            margin_right: "12px",
+                            margin_right: "10px",
                             display: "flex",
                             align_items: "center",
                             justify_content: "center",
-                            span { font_size: "16px", font_weight: "bold", color: "#FFFFFF", "L" }
+                            span { font_size: "14px", font_weight: "bold", color: "#FFFFFF", "L" }
                         }
                     }
 
                     span {
-                        font_size: "18px",
+                        font_size: "17px",
                         font_weight: "bold",
                         color: "{p.text}",
                         "{title}"
                     }
+                }
+
+                // Top-right theme toggle icon button
+                button {
+                    width: "32px",
+                    height: "32px",
+                    border_radius: "8px",
+                    background_color: "{p.elevated}",
+                    border_width: "1px",
+                    border_style: "solid",
+                    border_color: "{p.border}",
+                    display: "flex",
+                    align_items: "center",
+                    justify_content: "center",
+                    onclick: move |_| theme.set(theme().toggle()),
+                    span { font_size: "15px", color: "{p.text}", "{theme_icon}" }
                 }
             }
 
@@ -216,61 +232,72 @@ fn App() -> Element {
                 flex_direction: "column",
 
                 match (tab(), showcase()) {
-                    (Tab::Home, _) => rsx! {
-                        home::Home { on_explore: move |_| tab.set(Tab::Showcases) }
-                    },
+                    (Tab::Home, _) => rsx! { home::Home {} },
                     (Tab::Settings, _) => rsx! { settings::Settings {} },
                     (Tab::Showcases, None) => rsx! {
                         showcases::ShowcasesMenu {
-                            on_open: move |id| {
-                                showcase_opens += 1;
-                                showcase.set(Some(id));
-                            },
+                            on_open: move |id| showcase.set(Some(id)),
                         }
                     },
                     (Tab::Showcases, Some(id)) => rsx! { showcases::ShowcaseDetail { id } },
                 }
             }
 
-            // Fixed bottom tab bar (Home & Settings only)
+            // Bottom tab bar (visible on all root tabs, hidden inside showcase detail pages)
             if show_tab_bar {
                 div {
+                    height: "58px",
                     background_color: "{p.surface}",
                     border_top_width: "1px",
                     border_top_style: "solid",
                     border_top_color: "{p.border}",
-                    padding_top: "6px",
-                    padding_bottom: "8px",
-                    padding_left: "6px",
-                    padding_right: "6px",
+                    padding_left: "8px",
+                    padding_right: "8px",
                     display: "flex",
                     flex_direction: "row",
+                    align_items: "center",
 
-                    for t in [Tab::Home, Tab::Showcases, Tab::Settings] {
+                    for (t, icon) in [
+                        (Tab::Home, "⌂"),
+                        (Tab::Showcases, "⊞"),
+                        (Tab::Settings, "⚙"),
+                    ] {
                         {
                             let active = tab() == t;
-                            let accent = if active { p.accent } else { "rgba(0, 0, 0, 0)" };
+                            let pill_bg = if active { p.elevated } else { "rgba(0, 0, 0, 0)" };
                             let fg = if active { p.accent } else { p.muted };
+                            let weight = if active { "bold" } else { "normal" };
                             rsx! {
                                 button {
                                     key: "{t.label()}",
                                     flex: "1",
-                                    height: "48px",
+                                    height: "46px",
                                     display: "flex",
                                     flex_direction: "column",
                                     align_items: "center",
                                     justify_content: "center",
-                                    onclick: move |_| tab.set(t),
+                                    onclick: move |_| {
+                                        showcase.set(None);
+                                        tab.set(t);
+                                    },
                                     div {
-                                        width: "24px",
-                                        height: "3px",
-                                        border_radius: "2px",
-                                        background_color: "{accent}",
-                                        margin_bottom: "6px",
+                                        width: "44px",
+                                        height: "24px",
+                                        border_radius: "12px",
+                                        background_color: "{pill_bg}",
+                                        margin_bottom: "3px",
+                                        display: "flex",
+                                        align_items: "center",
+                                        justify_content: "center",
+                                        span {
+                                            font_size: "15px",
+                                            color: "{fg}",
+                                            "{icon}"
+                                        }
                                     }
                                     span {
                                         font_size: "11px",
-                                        font_weight: "bold",
+                                        font_weight: "{weight}",
                                         color: "{fg}",
                                         "{t.label()}"
                                     }

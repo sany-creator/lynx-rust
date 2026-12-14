@@ -2,7 +2,7 @@
 
 use lynx_dioxus::prelude::*;
 
-use crate::ui::{Badge, Button, ButtonKind, SectionLabel};
+use crate::ui::{Button, ButtonKind, SectionLabel};
 use crate::{GuestLauncher, LaunchArgs, ThemeMode};
 
 pub const DEFAULT_LOCAL_SAMPLE: &str =
@@ -145,8 +145,8 @@ enum HomeStatus {
 }
 
 #[component]
-pub fn Home(on_explore: EventHandler<()>) -> Element {
-    let mut theme = use_context::<Signal<ThemeMode>>();
+pub fn Home() -> Element {
+    let theme = use_context::<Signal<ThemeMode>>();
     let launcher = use_context::<GuestLauncher>();
     let history = use_context::<SyncSignal<Vec<String>>>();
     let launch = use_context::<LaunchArgs>();
@@ -277,52 +277,6 @@ pub fn Home(on_explore: EventHandler<()>) -> Element {
                 flex_direction: "column",
 
                 // Brand header card
-                div {
-                    background_color: "{p.surface}",
-                    border_width: "1px",
-                    border_style: "solid",
-                    border_color: "{p.border}",
-                    border_radius: "14px",
-                    padding_left: "16px",
-                    padding_right: "16px",
-                    padding_top: "16px",
-                    padding_bottom: "16px",
-                    margin_bottom: "16px",
-                    display: "flex",
-                    flex_direction: "row",
-                    align_items: "center",
-
-                    div {
-                        width: "46px",
-                        height: "46px",
-                        border_radius: "12px",
-                        background_color: "{p.primary}",
-                        margin_right: "14px",
-                        display: "flex",
-                        align_items: "center",
-                        justify_content: "center",
-                        span { font_size: "20px", font_weight: "bold", color: "#FFFFFF", "L" }
-                    }
-
-                    div {
-                        flex: "1",
-                        display: "flex",
-                        flex_direction: "column",
-                        span {
-                            font_size: "18px",
-                            font_weight: "bold",
-                            color: "{p.text}",
-                            margin_bottom: "4px",
-                            "Lynx Explorer"
-                        }
-                        Badge {
-                            label: "Rust · Dioxus 0.7 · WAMR".to_owned(),
-                            bg: p.elevated,
-                            fg: p.accent,
-                        }
-                    }
-                }
-
                 SectionLabel { label: "OPEN WASM PAGE".to_owned() }
 
                 // URL bar card
@@ -455,82 +409,6 @@ pub fn Home(on_explore: EventHandler<()>) -> Element {
                         }
                     }
                     span { font_size: "18px", color: "{p.muted}", "→" }
-                }
-
-                SectionLabel { label: "EXPLORE".to_owned() }
-
-                // Featured showcase launcher
-                button {
-                    background_color: "{p.primary}",
-                    border_radius: "12px",
-                    padding_left: "14px",
-                    padding_right: "14px",
-                    padding_top: "14px",
-                    padding_bottom: "14px",
-                    margin_bottom: "16px",
-                    display: "flex",
-                    flex_direction: "row",
-                    align_items: "center",
-                    onclick: move |_| on_explore.call(()),
-
-                    div {
-                        flex: "1",
-                        display: "flex",
-                        flex_direction: "column",
-                        span {
-                            font_size: "14px",
-                            font_weight: "bold",
-                            color: "#FFFFFF",
-                            margin_bottom: "2px",
-                            "Explore Showcases"
-                        }
-                        span {
-                            font_size: "12px",
-                            color: "#DBEAFE",
-                            "7 interactive rendering demos"
-                        }
-                    }
-                    span { font_size: "18px", color: "#FFFFFF", "→" }
-                }
-
-                // Quick theme toggle
-                div {
-                    display: "flex",
-                    flex_direction: "row",
-                    align_items: "center",
-                    justify_content: "space-between",
-                    background_color: "{p.surface}",
-                    border_width: "1px",
-                    border_style: "solid",
-                    border_color: "{p.border}",
-                    border_radius: "12px",
-                    padding_left: "14px",
-                    padding_right: "14px",
-                    padding_top: "12px",
-                    padding_bottom: "12px",
-                    margin_bottom: "16px",
-
-                    span { font_size: "13px", font_weight: "bold", color: "{p.text}", "Theme" }
-                    button {
-                        height: "28px",
-                        padding_left: "12px",
-                        padding_right: "12px",
-                        background_color: "{p.elevated}",
-                        border_width: "1px",
-                        border_style: "solid",
-                        border_color: "{p.border}",
-                        border_radius: "8px",
-                        display: "flex",
-                        align_items: "center",
-                        justify_content: "center",
-                        onclick: move |_| theme.set(theme().toggle()),
-                        span {
-                            font_size: "12px",
-                            font_weight: "bold",
-                            color: "{p.accent}",
-                            "{theme().label()}"
-                        }
-                    }
                 }
 
                 SectionLabel { label: "SESSION HISTORY".to_owned() }

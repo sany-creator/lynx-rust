@@ -1,4 +1,4 @@
-//! Explorer Settings page: appearance, runtime info, and showcase stats.
+//! Explorer Settings page: appearance and runtime info.
 
 use lynx_dioxus::prelude::*;
 
@@ -9,7 +9,6 @@ use crate::ui::SectionLabel;
 pub fn Settings() -> Element {
     let mut theme = use_context::<Signal<ThemeMode>>();
     let mut history = use_context::<SyncSignal<Vec<String>>>();
-    let showcase_opens = use_context::<Signal<u32>>();
 
     let p = theme().palette();
     let target = if cfg!(target_arch = "wasm32") {
@@ -17,8 +16,6 @@ pub fn Settings() -> Element {
     } else {
         "Native Desktop"
     };
-
-    let history_count = history.read().len();
 
     rsx! {
         div {
@@ -141,27 +138,6 @@ pub fn Settings() -> Element {
                     InfoRow { label: "JS Runtime".to_owned(), value: "Disabled (Zero JS)".to_owned() }
                 }
 
-                SectionLabel { label: "SHOWCASE STATS".to_owned() }
-
-                div {
-                    background_color: "{p.surface}",
-                    border_width: "1px",
-                    border_style: "solid",
-                    border_color: "{p.border}",
-                    border_radius: "12px",
-                    padding_left: "14px",
-                    padding_right: "14px",
-                    padding_top: "14px",
-                    padding_bottom: "14px",
-                    margin_bottom: "16px",
-                    display: "flex",
-                    flex_direction: "column",
-
-                    StatRow { label: "Showcases explored".to_owned(), value: "{showcase_opens()}" }
-                    StatRow { label: "Available showcases".to_owned(), value: "7".to_owned() }
-                    StatRow { label: "Opened pages this session".to_owned(), value: "{history_count}" }
-                }
-
                 button {
                     height: "40px",
                     background_color: "{p.surface}",
@@ -202,24 +178,6 @@ fn InfoRow(label: String, value: String) -> Element {
             justify_content: "space-between",
             span { font_size: "13px", color: "{p.muted}", "{label}" }
             span { font_size: "13px", font_weight: "bold", color: "{p.text}", "{value}" }
-        }
-    }
-}
-
-#[component]
-fn StatRow(label: String, value: String) -> Element {
-    let theme = use_context::<Signal<ThemeMode>>();
-    let p = theme().palette();
-
-    rsx! {
-        div {
-            display: "flex",
-            flex_direction: "row",
-            align_items: "center",
-            justify_content: "space-between",
-            margin_bottom: "12px",
-            span { font_size: "13px", color: "{p.muted}", "{label}" }
-            span { font_size: "15px", font_weight: "bold", color: "{p.accent}", "{value}" }
         }
     }
 }
