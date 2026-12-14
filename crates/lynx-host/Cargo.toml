@@ -8,7 +8,7 @@ repository.workspace = true
 homepage.workspace = true
 publish = true
 description = "Cross-platform host runtime for lynx-renderer (macOS/Linux desktop + Android LynxView)"
-keywords = ["lynx", "host", "gui", "macos", "linux", "android"]
+keywords = ["lynx", "gui", "macos", "linux", "android"]
 categories = ["gui", "os"]
 
 [dependencies]
