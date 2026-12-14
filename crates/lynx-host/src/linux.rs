@@ -1429,7 +1429,7 @@ impl LinuxDesktopApp {
 
         match config.presentation {
             WindowPresentation::Window => {
-                attrs = attrs.with_resizable(true);
+                attrs = attrs.with_resizable(config.resizable);
             }
             WindowPresentation::Dialog => {
                 attrs = attrs
@@ -1445,6 +1445,12 @@ impl LinuxDesktopApp {
                     attrs = attrs.with_position(parent_pos);
                 }
             }
+        }
+        if let Some((min_w, min_h)) = config.min_size {
+            attrs = attrs.with_min_inner_size(LogicalSize::new(min_w, min_h));
+        }
+        if let Some((max_w, max_h)) = config.max_size {
+            attrs = attrs.with_max_inner_size(LogicalSize::new(max_w, max_h));
         }
 
         let window = Arc::new(event_loop.create_window(attrs).map_err(|err| {

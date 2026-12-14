@@ -15,6 +15,7 @@ fn main() {
             WindowConfig::default()
                 .with_title("Lynx Explorer")
                 .with_size(460.0, 780.0)
+                .with_min_size(380.0, 600.0)
                 .with_background_color(0xFF0F_1117),
             lynx_explorer::explorer_app(app, launch.clone()),
         )

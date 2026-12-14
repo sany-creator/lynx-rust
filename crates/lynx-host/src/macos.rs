@@ -652,10 +652,13 @@ impl LynxWindowController {
         );
         let style_mask = match config.presentation {
             WindowPresentation::Window => {
-                NSWindowStyleMask::Titled
+                let mut mask = NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable
+                    | NSWindowStyleMask::Miniaturizable;
+                if config.resizable {
+                    mask |= NSWindowStyleMask::Resizable;
+                }
+                mask
             }
             WindowPresentation::Dialog | WindowPresentation::Sheet => {
                 NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
@@ -674,6 +677,12 @@ impl LynxWindowController {
         // Required whenever `NSWindow` is owned by `Retained<NSWindow>`; otherwise AppKit
         // over-releases on close and crashes during `_NSWindowTransformAnimation dealloc`.
         unsafe { window.setReleasedWhenClosed(false) };
+        if let Some((min_w, min_h)) = config.min_size {
+            window.setContentMinSize(CGSize::new(min_w, min_h));
+        }
+        if let Some((max_w, max_h)) = config.max_size {
+            window.setContentMaxSize(CGSize::new(max_w, max_h));
+        }
         window.setTitle(&NSString::from_str(&config.title));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
         window.center();

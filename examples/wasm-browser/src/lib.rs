@@ -313,6 +313,7 @@ pub fn WasmBrowserPage() -> Element {
                             let cfg = WindowConfig::default()
                                 .with_title(title_from_source(&source))
                                 .with_size(400.0, 620.0)
+                                .with_min_size(320.0, 480.0)
                                 .with_on_close(move || {
                                     let closed_id = win_id_for_close.load(Ordering::Acquire);
                                     if let Ok(mut guard) = slot_for_close.lock() {

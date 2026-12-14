@@ -118,7 +118,8 @@ mod desktop {
         host.open(
             WindowConfig::default()
                 .with_title(title)
-                .with_size(400.0, 620.0),
+                .with_size(400.0, 620.0)
+                .with_min_size(320.0, 480.0),
             WasmApp::new(bytes),
         )
         .map_err(|e| format!("Failed to open Wasm page: {e}"))?;

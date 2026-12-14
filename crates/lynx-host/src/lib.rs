@@ -86,6 +86,12 @@ pub struct WindowConfig {
     pub title: String,
     pub width: f64,
     pub height: f64,
+    /// Optional minimum content size `(width, height)` in logical pixels (desktop only).
+    pub min_size: Option<(f64, f64)>,
+    /// Optional maximum content size `(width, height)` in logical pixels (desktop only).
+    pub max_size: Option<(f64, f64)>,
+    /// Whether top-level windows can be resized by the user (desktop only; defaults to `true`).
+    pub resizable: bool,
     /// Presentation style (`Window`, `Dialog`, or `Sheet`).
     pub presentation: WindowPresentation,
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
@@ -106,6 +112,9 @@ impl std::fmt::Debug for WindowConfig {
             .field("title", &self.title)
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("min_size", &self.min_size)
+            .field("max_size", &self.max_size)
+            .field("resizable", &self.resizable)
             .field("presentation", &self.presentation)
             .field("background_color", &self.background_color)
             .field("lynx_dylib_path", &self.lynx_dylib_path)
@@ -121,6 +130,9 @@ impl Default for WindowConfig {
             title: "Lynx Host".to_owned(),
             width: 460.0,
             height: 760.0,
+            min_size: None,
+            max_size: None,
+            resizable: true,
             presentation: WindowPresentation::Window,
             background_color: None,
             lynx_dylib_path: None,
@@ -139,6 +151,21 @@ impl WindowConfig {
     pub fn with_size(mut self, width: f64, height: f64) -> Self {
         self.width = width;
         self.height = height;
+        self
+    }
+
+    pub fn with_min_size(mut self, width: f64, height: f64) -> Self {
+        self.min_size = Some((width, height));
+        self
+    }
+
+    pub fn with_max_size(mut self, width: f64, height: f64) -> Self {
+        self.max_size = Some((width, height));
+        self
+    }
+
+    pub fn with_resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
         self
     }
 

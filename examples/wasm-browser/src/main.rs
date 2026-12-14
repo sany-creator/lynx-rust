@@ -10,6 +10,7 @@ fn main() {
             WindowConfig::default()
                 .with_title("Lynx Wasm Browser")
                 .with_size(640.0, 560.0)
+                .with_min_size(480.0, 420.0)
                 .with_background_color(0xFF0F_1117),
             lynx_wasm_browser::browser_app(app, initial_url),
         )

@@ -71,7 +71,8 @@ fn main() {
     lynx_host::run_window(
         WindowConfig::default()
             .with_title("Dialect UI × lynx-rust")
-            .with_size(640.0, 760.0),
+            .with_size(640.0, 760.0)
+            .with_min_size(480.0, 560.0),
         DioxusApp::new(Gallery).with_compiled_css(DIALECT_CSS),
     );
 }

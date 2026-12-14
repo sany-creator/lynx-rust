@@ -35,7 +35,8 @@ fn main() {
     lynx_host::run_window(
         WindowConfig::default()
             .with_title(title)
-            .with_size(320.0, 525.0),
+            .with_size(320.0, 525.0)
+            .with_min_size(320.0, 480.0),
         WasmApp::new(wasm_bytes),
     );
 }
