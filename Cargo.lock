@@ -1080,6 +1080,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-build-support"
+version = "0.1.7"
+
+[[package]]
 name = "lynx-css-build"
 version = "0.1.7"
 dependencies = [
@@ -1105,6 +1109,7 @@ dependencies = [
  "dioxus-hooks",
  "dioxus-html",
  "dioxus-signals",
+ "lynx-dom",
  "lynx-host",
  "lynx-renderer",
  "serde_json",
@@ -1129,6 +1134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-dom"
+version = "0.1.7"
+dependencies = [
+ "lynx-renderer",
+]
+
+[[package]]
 name = "lynx-explorer"
 version = "0.1.7"
 dependencies = [
@@ -1145,6 +1157,7 @@ dependencies = [
  "arboard",
  "block2 0.6.2",
  "libc",
+ "lynx-build-support",
  "lynx-renderer",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -1176,6 +1189,7 @@ version = "0.1.7"
 name = "lynx-wasm"
 version = "0.1.7"
 dependencies = [
+ "lynx-build-support",
  "lynx-renderer",
 ]
 

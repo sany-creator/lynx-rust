@@ -14,6 +14,9 @@ categories = ["gui", "os"]
 [dependencies]
 lynx-renderer.workspace = true
 
+[build-dependencies]
+lynx-build-support.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"

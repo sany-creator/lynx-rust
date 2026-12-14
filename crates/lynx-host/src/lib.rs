@@ -11,10 +11,10 @@
 //!   embedding into an existing native app.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi};
+use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi, Status};
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -27,6 +27,48 @@ mod macos;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod resource_fetcher;
 
+/// Capability bitmask describing what a host backend / window can do.
+///
+/// Backends advertise capabilities up front so unavailable features surface as structured
+/// `Unsupported` errors before any window is created, instead of runtime panics or silent no-ops.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct HostCapabilities(u32);
+
+impl HostCapabilities {
+    pub const NONE: Self = Self(0);
+    pub const WINDOW: Self = Self(1 << 0);
+    pub const DIALOG: Self = Self(1 << 1);
+    pub const SHEET: Self = Self(1 << 2);
+    pub const SNAPSHOT: Self = Self(1 << 3);
+    pub const HEADLESS: Self = Self(1 << 4);
+    pub const MULTI_WINDOW: Self = Self(1 << 5);
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns whether the given [`WindowPresentation`] is supported.
+    pub fn supports_presentation(self, presentation: WindowPresentation) -> bool {
+        let required = match presentation {
+            WindowPresentation::Window => Self::WINDOW,
+            WindowPresentation::Dialog => Self::DIALOG,
+            WindowPresentation::Sheet => Self::SHEET,
+        };
+        self.contains(required)
+    }
+}
+
+/// Callback receiving the asynchronous result of [`WindowHandle::take_snapshot_png`].
+pub type SnapshotCallback = Box<dyn FnOnce(Result<String, Error>) + Send + 'static>;
+
 pub(crate) trait ErasedRenderer: Send + Sync {
     fn destroy_boxed(self: Box<Self>) -> Result<(), Error>;
 }
@@ -37,20 +79,152 @@ impl<H: Handler> ErasedRenderer for Renderer<H> {
     }
 }
 
-pub(crate) type BoxedMountable = Box<
-    dyn FnOnce(&RendererApi, HostId) -> Result<Box<dyn ErasedRenderer>, Error> + Send + 'static,
->;
+type ErasedRendererBox = Box<dyn ErasedRenderer>;
+type PageRemountFn = dyn Fn(&RendererApi, HostId) -> Result<ErasedRendererBox, Error> + Send + Sync;
+type PageMountFn =
+    dyn FnOnce(&RendererApi, HostId) -> Result<ErasedRendererBox, Error> + Send + 'static;
 
-pub(crate) fn erase_mountable<M: Mountable>(page: M) -> BoxedMountable {
-    Box::new(move |api, host| {
-        let renderer = page.mount(api, host)?;
-        Ok(Box::new(renderer) as Box<dyn ErasedRenderer>)
-    })
+/// Replayable page prototype used to roll back a failed page replacement.
+pub(crate) struct PageFactory {
+    remount: Box<PageRemountFn>,
 }
 
-pub(crate) type SnapshotCallback = Box<dyn FnOnce(Result<String, Error>) + Send + 'static>;
+impl PageFactory {
+    fn from_prototype<M: Mountable>(prototype: M) -> Self {
+        let prototype = Mutex::new(prototype);
+        Self {
+            remount: Box::new(move |api, host| {
+                let clone = {
+                    let prototype = prototype.lock().unwrap_or_else(|p| p.into_inner());
+                    prototype.try_clone().ok_or_else(|| {
+                        Error::new(
+                            Status::InvalidOperation,
+                            "page does not support cloning for rollback",
+                        )
+                    })?
+                };
+                let renderer = clone.mount(api, host)?;
+                Ok(Box::new(renderer) as Box<dyn ErasedRenderer>)
+            }),
+        }
+    }
 
+    fn remount(&self, api: &RendererApi, host: HostId) -> Result<Box<dyn ErasedRenderer>, Error> {
+        (self.remount)(api, host)
+    }
+}
+
+pub(crate) struct BoxedMountable {
+    mount: Box<PageMountFn>,
+    restore: Option<PageFactory>,
+}
+
+impl BoxedMountable {
+    pub(crate) fn mount(
+        self,
+        api: &RendererApi,
+        host: HostId,
+    ) -> Result<Box<dyn ErasedRenderer>, Error> {
+        (self.mount)(api, host)
+    }
+}
+
+pub(crate) fn erase_mountable<M: Mountable>(page: M) -> BoxedMountable {
+    let restore = page.try_clone().map(PageFactory::from_prototype);
+    BoxedMountable {
+        mount: Box::new(move |api, host| {
+            let renderer = page.mount(api, host)?;
+            Ok(Box::new(renderer) as Box<dyn ErasedRenderer>)
+        }),
+        restore,
+    }
+}
+
+/// Type-erased page passed to a [`HostBackend`].
+pub struct Page(BoxedMountable);
+
+impl std::fmt::Debug for Page {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+
+impl Page {
+    /// Creates a type-erased page from any [`Mountable`] application.
+    pub fn new<M: Mountable>(page: M) -> Self {
+        Self(erase_mountable(page))
+    }
+
+    /// Mounts this page onto an explicit host and returns an owned handle.
+    pub fn mount(self, api: &RendererApi, host: HostId) -> Result<MountedPage, Error> {
+        Ok(MountedPage(Some(self.0.mount(api, host)?)))
+    }
+}
+
+/// Owned handle to a mounted page returned by [`Page::mount`].
+///
+/// Dropping it destroys the native renderer (cancelling pending tasks and unmounting on the
+/// owner thread).
+pub struct MountedPage(Option<Box<dyn ErasedRenderer>>);
+
+impl MountedPage {
+    /// Explicitly destroys the mounted renderer.
+    pub fn destroy(mut self) -> Result<(), Error> {
+        match self.0.take() {
+            Some(inner) => inner.destroy_boxed(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for MountedPage {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.take() {
+            let _ = inner.destroy_boxed();
+        }
+    }
+}
+
+/// Injectable host backend, suitable for custom platforms, embedded hosts, and tests.
+///
+/// Implementations own window/activity creation and mount [`Page`]s onto host tokens. Capability
+/// declarations let [`HostApp`] reject unsupported presentations or features with structured
+/// errors.
+pub trait HostBackend: Send + Sync {
+    /// Capabilities advertised by this backend. Defaults to no capabilities.
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::NONE
+    }
+
+    /// Opens a window/activity for `id` and mounts `page`.
+    fn open(&self, id: u64, config: WindowConfig, page: Page) -> Result<(), Error>;
+
+    /// Replaces the page mounted in existing window/activity `id`.
+    fn replace(&self, id: u64, page: Page) -> Result<(), Error>;
+
+    /// Closes window/activity `id`.
+    fn close(&self, id: u64);
+
+    /// Asynchronously captures window `id` as a Base64 PNG.
+    fn take_snapshot_png(
+        &self,
+        _id: u64,
+        _max_width: usize,
+        _max_height: usize,
+        callback: SnapshotCallback,
+    ) {
+        callback(Err(Error::new(
+            Status::Unsupported,
+            "take_snapshot_png is not supported by this host backend",
+        )));
+    }
+}
+
+/// Internal backend interface used by the built-in platform backends.
 pub(crate) trait PlatformApp: Send + Sync {
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::NONE
+    }
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error>;
     fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error>;
     fn close(&self, id: u64);
@@ -62,9 +236,41 @@ pub(crate) trait PlatformApp: Send + Sync {
         callback: SnapshotCallback,
     ) {
         callback(Err(Error::new(
-            lynx_renderer::Status::Unsupported,
+            Status::Unsupported,
             "take_snapshot_png is not supported on this platform",
         )));
+    }
+}
+
+/// Adapts a public [`HostBackend`] to the internal [`PlatformApp`] object-safe interface.
+struct HostBackendAdapter(Arc<dyn HostBackend>);
+
+impl PlatformApp for HostBackendAdapter {
+    fn capabilities(&self) -> HostCapabilities {
+        self.0.capabilities()
+    }
+
+    fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
+        self.0.open(id, config, Page(page))
+    }
+
+    fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error> {
+        self.0.replace(id, Page(page))
+    }
+
+    fn close(&self, id: u64) {
+        self.0.close(id);
+    }
+
+    fn take_snapshot_png(
+        &self,
+        id: u64,
+        max_width: usize,
+        max_height: usize,
+        callback: SnapshotCallback,
+    ) {
+        self.0
+            .take_snapshot_png(id, max_width, max_height, callback);
     }
 }
 
@@ -192,7 +398,8 @@ impl WindowConfig {
 pub struct Host {
     api: RendererApi,
     id: HostId,
-    active: Option<Box<dyn ErasedRenderer>>,
+    active: Option<MountedPage>,
+    restore: Option<PageFactory>,
 }
 
 impl Host {
@@ -202,6 +409,7 @@ impl Host {
             api,
             id,
             active: None,
+            restore: None,
         }
     }
 
@@ -220,21 +428,53 @@ impl Host {
     }
 
     /// Mounts `page` onto this host, first unmounting any previously active renderer.
+    ///
+    /// Replacement is transactional for cloneable pages ([`Mountable::try_clone`]): if mounting
+    /// the new page fails, the previous page is re-mounted and the original error is returned.
     pub fn mount<M: Mountable>(&mut self, page: M) -> Result<(), Error> {
         self.mount_erased(erase_mountable(page))
     }
 
     pub(crate) fn mount_erased(&mut self, page: BoxedMountable) -> Result<(), Error> {
-        self.unmount()?;
-        let renderer = page(&self.api, self.id)?;
-        self.active = Some(renderer);
-        Ok(())
+        let BoxedMountable { mount, restore } = page;
+        let previous_restore = self.restore.take();
+        if let Some(active) = self.active.take()
+            && let Err(err) = active.destroy()
+        {
+            self.restore = previous_restore;
+            return Err(err);
+        }
+        match mount(&self.api, self.id) {
+            Ok(renderer) => {
+                self.active = Some(MountedPage(Some(renderer)));
+                self.restore = restore;
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(factory) = previous_restore {
+                    match factory.remount(&self.api, self.id) {
+                        Ok(restored) => {
+                            self.active = Some(MountedPage(Some(restored)));
+                            self.restore = Some(factory);
+                        }
+                        Err(rollback_err) => {
+                            return Err(Error::new(
+                                err.status,
+                                format!("{err}; rollback of previous page failed: {rollback_err}"),
+                            ));
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Unmounts the currently active renderer, if any.
     pub fn unmount(&mut self) -> Result<(), Error> {
+        self.restore = None;
         if let Some(active) = self.active.take() {
-            active.destroy_boxed()?;
+            active.destroy()?;
         }
         Ok(())
     }
@@ -265,6 +505,16 @@ impl HostApp {
         }
     }
 
+    /// Wraps a custom or test [`HostBackend`].
+    pub fn from_backend(backend: Arc<dyn HostBackend>) -> Self {
+        Self::new(Arc::new(HostBackendAdapter(backend)))
+    }
+
+    /// Capabilities advertised by the underlying platform backend.
+    pub fn capabilities(&self) -> HostCapabilities {
+        self.backend.capabilities()
+    }
+
     /// Opens a new window (PC) or activity (Android) and mounts `page` into its `LynxView`.
     pub fn open<M: Mountable>(&self, config: WindowConfig, page: M) -> Result<WindowHandle, Error> {
         self.open_erased(config, erase_mountable(page))
@@ -275,6 +525,16 @@ impl HostApp {
         config: WindowConfig,
         page: BoxedMountable,
     ) -> Result<WindowHandle, Error> {
+        let capabilities = self.backend.capabilities();
+        if !capabilities.supports_presentation(config.presentation) {
+            return Err(Error::new(
+                Status::Unsupported,
+                format!(
+                    "window presentation {:?} is not supported by this host backend",
+                    config.presentation
+                ),
+            ));
+        }
         let id = self.next_window_id.fetch_add(1, Ordering::Relaxed);
         self.backend.open(id, config, page)?;
         Ok(WindowHandle {
@@ -296,7 +556,14 @@ impl WindowHandle {
         self.id
     }
 
+    /// Capabilities advertised by the underlying platform backend.
+    pub fn capabilities(&self) -> HostCapabilities {
+        self.backend.capabilities()
+    }
+
     /// Hot-replaces the page inside this window/activity without recreating the native container.
+    ///
+    /// The mounted page is left intact if the replacement fails and the page supports rollback.
     pub fn replace<M: Mountable>(&self, page: M) -> Result<(), Error> {
         self.backend.replace(self.id, erase_mountable(page))
     }
@@ -383,6 +650,24 @@ pub fn render_headless<M: Mountable>(
     macos::render_headless(width, height, scale, erase_mountable(page))
 }
 
+/// Renders `page` offscreen using LynxEngine's CPU software windowless renderer and returns the
+/// rendered RGBA frame.
+///
+/// Headless rendering is currently implemented on macOS only; other platforms return
+/// [`Status::Unsupported`]. Check [`HostCapabilities::HEADLESS`] to detect availability.
+#[cfg(not(target_os = "macos"))]
+pub fn render_headless<M: Mountable>(
+    _width: u32,
+    _height: u32,
+    _scale: f32,
+    _page: M,
+) -> Result<HeadlessFrame, Error> {
+    Err(Error::new(
+        Status::Unsupported,
+        "headless rendering is currently supported on macOS only",
+    ))
+}
+
 /// Exports the standard Android `com.lynx.host.LynxHostRuntime` JNI entry points and invokes
 /// `$start` with a cross-platform [`HostApp`] when the Android app initializes.
 #[macro_export]
@@ -424,4 +709,138 @@ macro_rules! android_main {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lynx_renderer::mock::MockHost;
+    use lynx_renderer::{Context, Dispatcher, Event, Handler, Renderer};
+
+    #[derive(Clone, Copy)]
+    struct TestPage {
+        tag: &'static str,
+        fail: bool,
+    }
+
+    struct NoopHandler;
+
+    impl Handler for NoopHandler {
+        fn on_event(&mut self, _ctx: &mut Context, _event: Event<'_>) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    impl Mountable for TestPage {
+        type Handler = NoopHandler;
+
+        fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
+            if self.fail {
+                return Err(Error::new(Status::HostError, "synthetic mount failure"));
+            }
+            let tag = self.tag;
+            api.create_renderer(host, move |ctx, _dispatcher: Dispatcher<NoopHandler>| {
+                let root = ctx.root();
+                let node = ctx.create_element(tag)?;
+                ctx.append_child(root, node)?;
+                ctx.flush()?;
+                Ok(NoopHandler)
+            })
+        }
+
+        fn try_clone(&self) -> Option<Self> {
+            Some(*self)
+        }
+    }
+
+    #[test]
+    fn failed_replace_rolls_back_to_previous_cloneable_page() {
+        let mock = MockHost::new();
+        let api = MockHost::api();
+        let mut host = Host::from_api(api, mock.id());
+
+        host.mount(TestPage {
+            tag: "first-page",
+            fail: false,
+        })
+        .expect("initial mount");
+        let snapshot = mock.snapshot().expect("snapshot");
+        assert_eq!(snapshot.children[0].tag.as_deref(), Some("first-page"));
+
+        let err = host
+            .mount(TestPage {
+                tag: "unused",
+                fail: true,
+            })
+            .expect_err("failing page must be rejected");
+        assert_eq!(err.status, Status::HostError);
+
+        let snapshot = mock.snapshot().expect("snapshot after rollback");
+        assert_eq!(
+            snapshot.children[0].tag.as_deref(),
+            Some("first-page"),
+            "previous page must be restored after a failed replace"
+        );
+
+        host.mount(TestPage {
+            tag: "second-page",
+            fail: false,
+        })
+        .expect("replacement mount");
+        let snapshot = mock.snapshot().expect("snapshot after replace");
+        assert_eq!(snapshot.children[0].tag.as_deref(), Some("second-page"));
+        host.unmount().expect("unmount");
+    }
+
+    struct FakeBackend {
+        capabilities: HostCapabilities,
+    }
+
+    impl HostBackend for FakeBackend {
+        fn capabilities(&self) -> HostCapabilities {
+            self.capabilities
+        }
+
+        fn open(&self, _id: u64, _config: WindowConfig, _page: Page) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn replace(&self, _id: u64, _page: Page) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn close(&self, _id: u64) {}
+    }
+
+    #[test]
+    fn host_app_rejects_unsupported_presentation_via_capabilities() {
+        let app = HostApp::from_backend(Arc::new(FakeBackend {
+            capabilities: HostCapabilities::WINDOW,
+        }));
+        assert!(app.capabilities().contains(HostCapabilities::WINDOW));
+        assert!(!app.capabilities().contains(HostCapabilities::SHEET));
+
+        let ok = app
+            .open(
+                WindowConfig::default(),
+                TestPage {
+                    tag: "ok",
+                    fail: false,
+                },
+            )
+            .expect("window presentation supported");
+        assert!(ok.capabilities().contains(HostCapabilities::WINDOW));
+
+        let err = app
+            .open(
+                WindowConfig::default().with_presentation(WindowPresentation::Sheet),
+                TestPage {
+                    tag: "nope",
+                    fail: false,
+                },
+            )
+            .err()
+            .expect("sheet must be rejected up front");
+        assert_eq!(err.status, Status::Unsupported);
+    }
 }

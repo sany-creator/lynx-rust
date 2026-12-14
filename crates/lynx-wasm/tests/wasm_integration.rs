@@ -63,13 +63,17 @@ fn find_button_by_text(node: &NodeSnapshot, label: &str) -> Option<SignId> {
 }
 
 fn calculator_wasm_bytes() -> Vec<u8> {
+    use std::sync::Once;
+    static BUILD: Once = Once::new();
+
     let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .expect("workspace root");
     let wasm_path =
         workspace_root.join("target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm");
-    if !wasm_path.exists() {
+    BUILD.call_once(|| {
+        // Always invoke cargo so an existing guest artifact cannot mask ABI changes.
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         let status = Command::new(cargo)
             .current_dir(&workspace_root)
@@ -85,7 +89,7 @@ fn calculator_wasm_bytes() -> Vec<u8> {
             .status()
             .expect("failed to build calculator wasm guest");
         assert!(status.success(), "building calculator wasm guest failed");
-    }
+    });
     std::fs::read(&wasm_path).expect("read calculator wasm bytes")
 }
 
@@ -134,4 +138,31 @@ fn mounts_dioxus_calculator_wasm_and_handles_click_events() {
     assert_eq!(display_text(), "12");
 
     renderer.destroy().expect("destroy wasm renderer");
+}
+
+#[test]
+fn repeated_mount_and_destroy_cycles_are_stable() {
+    let wasm_bytes = calculator_wasm_bytes();
+    let first_host = MockHost::new();
+    let second_host = MockHost::new();
+    let api = MockHost::api();
+
+    for cycle in 0..4 {
+        // Alternate hosts to exercise WAMR thread environment reuse and teardown.
+        let host = if cycle % 2 == 0 {
+            &first_host
+        } else {
+            &second_host
+        };
+        let renderer = mount(&api, host.id(), wasm_bytes.clone())
+            .unwrap_or_else(|err| panic!("mount cycle {cycle} failed: {err}"));
+        let snap = host.snapshot().expect("snapshot");
+        let display = find_by_class(&snap, "calculator-display").expect("display node");
+        let mut text = String::new();
+        collect_text(display, &mut text);
+        assert_eq!(text, "0", "cycle {cycle}");
+        renderer
+            .destroy()
+            .unwrap_or_else(|err| panic!("destroy cycle {cycle} failed: {err}"));
+    }
 }

@@ -253,6 +253,18 @@ pub trait Mountable: Send + 'static {
     type Handler: Handler;
 
     fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error>;
+
+    /// Produces an independent copy of this page for transactional rollback when replacing an
+    /// already-mounted page fails.
+    ///
+    /// The default returns `None`, meaning the host cannot restore the previous page after a
+    /// failed replacement. Cloneable static/dynamic apps should override this.
+    fn try_clone(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 impl<H, F> Mountable for F

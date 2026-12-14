@@ -2,13 +2,20 @@
 //!
 //! Pure bridge layer: no shadow DOM tree, no Rust CSS selector engine, and no intermediate
 //! command buffer. Lynx C++ is the Single Source of Truth for tree topology and CSS cascade.
+//! Framework-agnostic tag/event/UA mappings and consolidated node bookkeeping live in
+//! `lynx_dom`.
 
 use std::collections::{HashMap, HashSet};
 
 use dioxus_core::{
     AttributeValue, ElementId, Template, TemplateAttribute, TemplateNode, WriteMutations,
 };
-use lynx_renderer::{Context, Error, ListenerFlags, ListenerId, SignId, Status, Value};
+use lynx_dom::{DomBridge, NodeKey, map_event_to_lynx, map_tag_to_lynx, ua_default_styles};
+use lynx_renderer::{Context, Error, ListenerFlags, SignId, Status};
+
+fn node_key(id: ElementId) -> NodeKey {
+    id.0 as NodeKey
+}
 
 #[derive(Debug)]
 struct StackEntry {
@@ -16,179 +23,21 @@ struct StackEntry {
     paths: HashMap<Vec<u8>, SignId>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ListenerBinding {
-    pub(crate) element: ElementId,
-    pub(crate) dioxus_name: &'static str,
-    pub(crate) listener: ListenerId,
-}
-
-/// Maps HTML / Dioxus element tags onto native Lynx element tags.
-/// Native Lynx tags (`view`, `text`, `image`, `scroll-view`, `input`, `list`, ...) pass through.
-pub(crate) fn map_tag_to_lynx(tag: &str) -> &str {
-    match tag {
-        "div" | "section" | "main" | "header" | "footer" | "nav" | "article" | "aside"
-        | "button" | "form" | "ul" | "ol" | "li" | "a" => "view",
-        "p" | "span" | "label" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "em"
-        | "b" | "i" | "code" | "pre" | "small" => "text",
-        "img" => "image",
-        other => other,
-    }
-}
-
-/// Typographic UA default styles for semantic HTML text elements (no forced browser margins).
-fn ua_default_styles(tag: &str) -> &'static [(&'static str, &'static str)] {
-    match tag {
-        "h1" => &[("font-size", "32px"), ("font-weight", "bold")],
-        "h2" => &[("font-size", "24px"), ("font-weight", "bold")],
-        "h3" => &[("font-size", "19px"), ("font-weight", "bold")],
-        "h4" => &[("font-size", "16px"), ("font-weight", "bold")],
-        "h5" => &[("font-size", "13px"), ("font-weight", "bold")],
-        "h6" => &[("font-size", "11px"), ("font-weight", "bold")],
-        "strong" | "b" => &[("font-weight", "bold")],
-        "em" | "i" => &[("font-style", "italic")],
-        "small" => &[("font-size", "12px")],
-        _ => &[],
-    }
-}
-
-/// Maps HTML / Dioxus event names (with or without leading `"on"`) onto native Lynx event names.
-pub(crate) fn map_event_to_lynx(name: &str) -> &str {
-    let bare = name.strip_prefix("on").unwrap_or(name);
-    match bare {
-        "click" => "tap",
-        "pointerdown" => "touchstart",
-        "pointermove" => "touchmove",
-        "pointerup" => "touchend",
-        "pointercancel" => "touchcancel",
-        "contextmenu" => "longpress",
-        other => other,
-    }
-}
-
-/// Persistent TASM-thread state bridging Dioxus `ElementId`s to Lynx `SignId`s.
-pub(crate) struct BridgeState {
-    nodes: HashMap<ElementId, SignId>,
-    /// Reverse lookup to clean up listener/style bookkeeping when a subtree is destroyed.
-    sign_to_element: HashMap<SignId, ElementId>,
-    stack: Vec<StackEntry>,
-    /// `(ElementId, dioxus_event_name) -> event_tag`
-    listeners_by_key: HashMap<(ElementId, &'static str), u64>,
-    /// `event_tag -> ListenerBinding` (used for O(1) event routing on `Event::Dom`)
-    listeners_by_tag: HashMap<u64, ListenerBinding>,
-    next_tag: u64,
-    /// Tracks inline style property names applied via `style="..."` per `SignId` so updates
-    /// cleanly reset removed properties.
-    applied_styles: HashMap<SignId, Vec<String>>,
-    /// Tracks UA default styles per `SignId` so resetting a user override restores the tag default.
-    ua_styles: HashMap<SignId, &'static [(&'static str, &'static str)]>,
-    /// Lynx `<text>` elements that may directly host `raw-text` children.
-    text_containers: HashSet<SignId>,
-    /// Lynx `raw-text` nodes (wrapped in an auto-created `<text>` if attached to a non-`<text>`).
-    raw_texts: HashSet<SignId>,
-    /// Maps a bare `raw-text` `SignId` to its auto-created `<text>` wrapper `SignId`.
-    text_wrappers: HashMap<SignId, SignId>,
-    /// Elements that registered `onmounted` and need a synthetic `mounted` event after commit.
-    pending_mounted: Vec<ElementId>,
-}
-
-impl BridgeState {
-    pub(crate) fn new(root: SignId) -> Self {
-        let mut nodes = HashMap::new();
-        nodes.insert(ElementId(0), root);
-        let mut sign_to_element = HashMap::new();
-        sign_to_element.insert(root, ElementId(0));
-        Self {
-            nodes,
-            sign_to_element,
-            stack: Vec::new(),
-            listeners_by_key: HashMap::new(),
-            listeners_by_tag: HashMap::new(),
-            next_tag: 1,
-            applied_styles: HashMap::new(),
-            ua_styles: HashMap::new(),
-            text_containers: HashSet::new(),
-            raw_texts: HashSet::new(),
-            text_wrappers: HashMap::new(),
-            pending_mounted: Vec::new(),
-        }
-    }
-
-    pub(crate) fn take_pending_mounted(&mut self) -> Vec<ElementId> {
-        std::mem::take(&mut self.pending_mounted)
-    }
-
-    /// Returns the sign occupying the slot in its parent's Lynx tree (the auto-created `<text>`
-    /// wrapper if `sign` is a wrapped `raw-text`, otherwise `sign` itself).
-    fn dom_sign(&self, sign: SignId) -> SignId {
-        self.text_wrappers.get(&sign).copied().unwrap_or(sign)
-    }
-
-    pub(crate) fn resolve_tag(&self, tag: u64) -> Option<ListenerBinding> {
-        self.listeners_by_tag.get(&tag).copied()
-    }
-
-    pub(crate) fn sign_for(&self, id: ElementId) -> Option<SignId> {
-        self.nodes.get(&id).copied()
-    }
-
-    fn bind(&mut self, id: ElementId, sign: SignId) {
-        if let Some(old) = self.nodes.insert(id, sign) {
-            if old != sign {
-                self.sign_to_element.remove(&old);
-            }
-        }
-        self.sign_to_element.insert(sign, id);
-    }
-
-    fn forget_sign_bookkeeping(&mut self, sign: SignId) {
-        self.applied_styles.remove(&sign);
-        self.ua_styles.remove(&sign);
-        self.text_containers.remove(&sign);
-        self.raw_texts.remove(&sign);
-        self.text_wrappers.remove(&sign);
-        if let Some(element) = self.sign_to_element.remove(&sign) {
-            if self.nodes.get(&element) == Some(&sign) {
-                self.nodes.remove(&element);
-            }
-            let tags_to_remove: Vec<(u64, &'static str)> = self
-                .listeners_by_tag
-                .iter()
-                .filter_map(|(&tag, b)| {
-                    if b.element == element {
-                        Some((tag, b.dioxus_name))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (tag, name) in tags_to_remove {
-                self.listeners_by_tag.remove(&tag);
-                self.listeners_by_key.remove(&(element, name));
-            }
-        }
-    }
-
-    fn alloc_tag(&mut self) -> u64 {
-        let tag = self.next_tag;
-        self.next_tag = self.next_tag.wrapping_add(1).max(1);
-        tag
-    }
-}
-
-/// Ephemeral `WriteMutations` sink borrowing `(&mut BridgeState, &mut Context)` for a single
+/// Ephemeral `WriteMutations` sink borrowing `(&mut DomBridge, &mut Context)` for a single
 /// `VirtualDom::rebuild` or `VirtualDom::render_immediate` pass.
 pub(crate) struct MutationWriter<'a> {
-    state: &'a mut BridgeState,
+    state: &'a mut DomBridge,
     ctx: &'a mut Context,
+    stack: Vec<StackEntry>,
     error: Option<Error>,
 }
 
 impl<'a> MutationWriter<'a> {
-    pub(crate) fn new(state: &'a mut BridgeState, ctx: &'a mut Context) -> Self {
+    pub(crate) fn new(state: &'a mut DomBridge, ctx: &'a mut Context) -> Self {
         Self {
             state,
             ctx,
+            stack: Vec::new(),
             error: None,
         }
     }
@@ -210,7 +59,7 @@ impl<'a> MutationWriter<'a> {
     }
 
     fn node(&self, id: ElementId) -> Result<SignId, Error> {
-        self.state.nodes.get(&id).copied().ok_or_else(|| {
+        self.state.sign_for(node_key(id)).ok_or_else(|| {
             Error::new(
                 Status::InvalidHandle,
                 format!("unknown Dioxus ElementId({})", id.0),
@@ -219,22 +68,17 @@ impl<'a> MutationWriter<'a> {
     }
 
     fn pop_nodes(&mut self, count: usize) -> Result<Vec<SignId>, Error> {
-        if self.state.stack.len() < count {
+        if self.stack.len() < count {
             return Err(Error::new(
                 Status::InvalidOperation,
                 format!(
                     "Dioxus mutation stack underflow: need {count}, have {}",
-                    self.state.stack.len()
+                    self.stack.len()
                 ),
             ));
         }
-        let split = self.state.stack.len() - count;
-        Ok(self
-            .state
-            .stack
-            .drain(split..)
-            .map(|entry| entry.root)
-            .collect())
+        let split = self.stack.len() - count;
+        Ok(self.stack.drain(split..).map(|entry| entry.root).collect())
     }
 
     fn create_placeholder_sign(&mut self) -> Result<SignId, Error> {
@@ -276,7 +120,7 @@ impl<'a> MutationWriter<'a> {
 
         let sign = self.ctx.create_element(lynx_tag)?;
         if lynx_tag == "text" {
-            self.state.text_containers.insert(sign);
+            self.state.mark_text_container(sign);
         }
         if scroll_y {
             self.ctx.set_attr(sign, "scroll-y", true)?;
@@ -289,28 +133,27 @@ impl<'a> MutationWriter<'a> {
             for &(prop, val) in defaults {
                 self.ctx.set_style(sign, prop, val)?;
             }
-            self.state.ua_styles.insert(sign, defaults);
+            self.state.set_ua_styles(sign, defaults);
         }
         Ok(sign)
     }
 
     fn create_lynx_raw_text(&mut self, text: &str) -> Result<SignId, Error> {
         let sign = self.ctx.create_raw_text(text)?;
-        self.state.raw_texts.insert(sign);
+        self.state.mark_raw_text(sign);
         Ok(sign)
     }
 
     /// Prepares `child` to be attached under `parent`, auto-wrapping bare `raw-text` in a Lynx
     /// `<text>` element when `parent` is not itself a `<text>` container (e.g. `button { "+1" }`).
     fn prepare_child_for_parent(&mut self, parent: SignId, child: SignId) -> Result<SignId, Error> {
-        if self.state.raw_texts.contains(&child) && !self.state.text_containers.contains(&parent) {
-            if let Some(&existing_wrapper) = self.state.text_wrappers.get(&child) {
+        if self.state.is_raw_text(child) && !self.state.is_text_container(parent) {
+            if let Some(existing_wrapper) = self.state.text_wrapper(child) {
                 return Ok(existing_wrapper);
             }
             let wrapper = self.ctx.create_element("text")?;
-            self.state.text_containers.insert(wrapper);
             self.ctx.append_child(wrapper, child)?;
-            self.state.text_wrappers.insert(child, wrapper);
+            self.state.register_text_wrapper(child, wrapper);
             return Ok(wrapper);
         }
         Ok(self.state.dom_sign(child))
@@ -425,8 +268,7 @@ impl<'a> MutationWriter<'a> {
     }
 
     fn reset_style_or_ua_default(&mut self, sign: SignId, prop: &str) -> Result<(), Error> {
-        let defaults = self.state.ua_styles.get(&sign).copied().unwrap_or(&[]);
-        if let Some(&(_, default_val)) = defaults.iter().find(|&&(p, _)| p == prop) {
+        if let Some(default_val) = self.state.ua_default_style(sign, prop) {
             self.ctx.set_style(sign, prop, default_val)
         } else {
             self.ctx.reset_style(sign, prop)
@@ -504,22 +346,18 @@ impl<'a> MutationWriter<'a> {
             }
         }
 
-        if let Some(prev_props) = self.state.applied_styles.get(&sign) {
-            let removed: Vec<String> = prev_props
-                .iter()
-                .filter(|p| !next_set.contains(*p))
-                .cloned()
-                .collect();
-            for old_prop in removed {
-                self.reset_style_or_ua_default(sign, &old_prop)?;
-            }
+        let removed: Vec<String> = self
+            .state
+            .applied_styles(sign)
+            .iter()
+            .filter(|p| !next_set.contains(*p))
+            .cloned()
+            .collect();
+        for old_prop in removed {
+            self.reset_style_or_ua_default(sign, &old_prop)?;
         }
 
-        if next_props.is_empty() {
-            self.state.applied_styles.remove(&sign);
-        } else {
-            self.state.applied_styles.insert(sign, next_props);
-        }
+        self.state.set_applied_styles(sign, next_props);
         Ok(())
     }
 
@@ -540,7 +378,7 @@ impl<'a> MutationWriter<'a> {
         }
         self.ctx.destroy_node(dom_sign)?;
         for dead in visited {
-            self.state.forget_sign_bookkeeping(dead);
+            self.state.forget_sign(dead);
         }
         Ok(())
     }
@@ -560,7 +398,6 @@ impl WriteMutations for MutationWriter<'_> {
     fn assign_node_id(&mut self, path: &'static [u8], id: ElementId) {
         self.run(|this| {
             let sign = this
-                .state
                 .stack
                 .last()
                 .and_then(|entry| entry.paths.get(path))
@@ -571,7 +408,7 @@ impl WriteMutations for MutationWriter<'_> {
                         format!("invalid Dioxus template path {path:?}"),
                     )
                 })?;
-            this.state.bind(id, sign);
+            this.state.bind(node_key(id), sign);
             Ok(())
         });
     }
@@ -579,8 +416,8 @@ impl WriteMutations for MutationWriter<'_> {
     fn create_placeholder(&mut self, id: ElementId) {
         self.run(|this| {
             let sign = this.create_placeholder_sign()?;
-            this.state.bind(id, sign);
-            this.state.stack.push(StackEntry {
+            this.state.bind(node_key(id), sign);
+            this.stack.push(StackEntry {
                 root: sign,
                 paths: HashMap::from([(Vec::new(), sign)]),
             });
@@ -591,8 +428,8 @@ impl WriteMutations for MutationWriter<'_> {
     fn create_text_node(&mut self, value: &str, id: ElementId) {
         self.run(|this| {
             let sign = this.create_lynx_raw_text(value)?;
-            this.state.bind(id, sign);
-            this.state.stack.push(StackEntry {
+            this.state.bind(node_key(id), sign);
+            this.stack.push(StackEntry {
                 root: sign,
                 paths: HashMap::from([(Vec::new(), sign)]),
             });
@@ -610,8 +447,8 @@ impl WriteMutations for MutationWriter<'_> {
             })?;
             let mut paths = HashMap::new();
             let root = this.lower_template_node(template_root, &mut Vec::new(), &mut paths)?;
-            this.state.bind(id, root);
-            this.state.stack.push(StackEntry { root, paths });
+            this.state.bind(node_key(id), root);
+            this.stack.push(StackEntry { root, paths });
             Ok(())
         });
     }
@@ -631,7 +468,6 @@ impl WriteMutations for MutationWriter<'_> {
         self.run(|this| {
             let replacements = this.pop_nodes(m)?;
             let placeholder = this
-                .state
                 .stack
                 .last()
                 .and_then(|entry| entry.paths.get(path))
@@ -696,40 +532,29 @@ impl WriteMutations for MutationWriter<'_> {
     fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
         self.run(|this| {
             if name == "mounted" || name == "onmounted" {
-                this.state.pending_mounted.push(id);
+                this.state.queue_mounted(node_key(id));
                 return Ok(());
             }
+            let key = node_key(id);
             let sign = this.node(id)?;
             // Replace existing listener if Dioxus re-registers the same `(id, name)`.
-            if let Some(old_tag) = this.state.listeners_by_key.remove(&(id, name)) {
-                if let Some(old) = this.state.listeners_by_tag.remove(&old_tag) {
-                    let _ = this.ctx.remove_event_listener(old.listener);
-                }
+            if let Some(old_listener) = this.state.take_listener(key, name) {
+                let _ = this.ctx.remove_event_listener(old_listener);
             }
             let lynx_name = map_event_to_lynx(name);
             let tag = this.state.alloc_tag();
             let listener =
                 this.ctx
                     .add_event_listener(sign, lynx_name, ListenerFlags::BUBBLE, tag)?;
-            this.state.listeners_by_key.insert((id, name), tag);
-            this.state.listeners_by_tag.insert(
-                tag,
-                ListenerBinding {
-                    element: id,
-                    dioxus_name: name,
-                    listener,
-                },
-            );
+            this.state.register_listener(key, name, tag, listener);
             Ok(())
         });
     }
 
     fn remove_event_listener(&mut self, name: &'static str, id: ElementId) {
         self.run(|this| {
-            if let Some(tag) = this.state.listeners_by_key.remove(&(id, name)) {
-                if let Some(binding) = this.state.listeners_by_tag.remove(&tag) {
-                    this.ctx.remove_event_listener(binding.listener)?;
-                }
+            if let Some(listener) = this.state.take_listener(node_key(id), name) {
+                this.ctx.remove_event_listener(listener)?;
             }
             Ok(())
         });
@@ -745,7 +570,7 @@ impl WriteMutations for MutationWriter<'_> {
     fn push_root(&mut self, id: ElementId) {
         self.run(|this| {
             let root = this.node(id)?;
-            this.state.stack.push(StackEntry {
+            this.stack.push(StackEntry {
                 root,
                 paths: HashMap::from([(Vec::new(), root)]),
             });
@@ -753,6 +578,3 @@ impl WriteMutations for MutationWriter<'_> {
         });
     }
 }
-
-#[allow(dead_code)]
-fn _keep_value_import(_: Value<'_>) {}

@@ -18,6 +18,12 @@ The workspace is organized into three strict library layers plus examples and bu
 +-----------------------------------+----------------------------------+
                                     |
 +-----------------------------------v----------------------------------+
+|  2.5 Framework-agnostic DOM Bridge (peer runtimes share this layer)   |
+|    crates/lynx-dom        — tag/event/UA mappings + DomBridge        |
+|                             (consolidated per-SignId NodeState)      |
++-----------------------------------+----------------------------------+
+                                    |
++-----------------------------------v----------------------------------+
 |  3. Page Runtime Layer (peer `impl Mountable` crates)                |
 |    crates/lynx-dioxus     — Static Dioxus 0.7 pages                  |
 |    crates/lynx-wasm       — Dynamic Wasm pages via WAMR Fast-Interp  |
@@ -26,6 +32,7 @@ The workspace is organized into three strict library layers plus examples and bu
 +-----------------------------------v----------------------------------+
 |  2. Platform Container Layer (framework-agnostic)                    |
 |    crates/lynx-host       — Host / HostApp / WindowHandle            |
+|                             HostCapabilities + injectable HostBackend|
 |                             macOS / Linux Clay + Android             |
 |    examples/android       — Android LynxHostRuntime & demo APK       |
 +-----------------------------------+----------------------------------+
@@ -49,10 +56,12 @@ The workspace is organized into three strict library layers plus examples and bu
 2. **20 Orthogonal Primitives + Versioned Extensions**: Only irreducible retained-mode primitives live in [`include/lynx_renderer.h`](../include/lynx_renderer.h). Read-only queries (`"lynx.element_query"` v1) and future capabilities plug in via `get_extension`.
 3. **Strict Layer Separation**:
    - `lynx-renderer-sys` and `lynx-renderer` have zero OS/windowing dependencies and zero UI framework dependencies.
-   - `lynx-host` stays framework-agnostic — it only knows how to open windows/activities/dialogs/sheets and mount any `impl lynx_renderer::Mountable`.
-   - `lynx-dioxus` and `lynx-wasm` are peer page runtimes that both implement `Mountable`.
-4. **Unified Static + Dynamic Mounting (`Mountable`)**: Both `DioxusApp` (compiled natively) and `WasmApp` (`.wasm` bytecode interpreted by WAMR Fast-Interp) implement `lynx_renderer::Mountable`, so `lynx-host` opens and hot-replaces them identically across desktop and Android.
-5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS and `LynxHostActivity` / system `Dialog` on Android.
+   - `lynx-dom` (framework-agnostic DOM bridge) owns HTML/DSL semantic mappings and consolidated Rust-side node bookkeeping; it depends only on `lynx-renderer` and has no UI-framework dependency.
+   - `lynx-host` stays framework-agnostic — it only knows how to open windows/activities/dialogs/sheets and mount any `impl lynx_renderer::Mountable`. Backends advertise `HostCapabilities` and expose presentation support up front via `Unsupported` errors.
+   - `lynx-dioxus` and `lynx-wasm` are peer page runtimes that both implement `Mountable`; `lynx-dioxus` reuses `lynx-dom`. `scripts/check-architecture.sh` enforces these dependency boundaries in CI.
+4. **Unified Static + Dynamic Mounting (`Mountable`)**: Both `DioxusApp` (compiled natively) and `WasmApp` (`.wasm` bytecode interpreted by WAMR Fast-Interp) implement `lynx_renderer::Mountable`, so `lynx-host` opens and hot-replaces them identically across desktop and Android. Cloneable pages expose a `try_clone` rollback copy so a failed replacement restores the previous page.
+5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS and `LynxHostActivity` / system `Dialog` on Android. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
+6. **Versioned Wasm ABI & Verified FFI Layout**: The Wasm guest ABI uses a packed `major.minor` version word (`major << 16 | minor`). Guests export `lynx_wasm_abi_version()` and hosts accept any guest with the same major version (minor versions are backward compatible in both directions) while rejecting cross-major versions before invoking any other guest entry point. Within a major version the host import table and export semantics stay frozen/additive; incompatible changes require bumping `ABI_VERSION_MAJOR`. Host import names/signatures live in a shared contract table, and an integration test compiles a C probe against `include/lynx_renderer.h` to verify every Rust FFI constant, struct size, and field offset.
 
 ## Workspace Packages
 
@@ -61,7 +70,9 @@ The workspace is organized into three strict library layers plus examples and bu
 | **Core ABI** | [`include/lynx_renderer.h`](../include/lynx_renderer.h) | 20-primitive C ABI + `"lynx.element_query"` v1 | [API Spec](native-renderer-api.md) |
 | **Core (FFI)** | [`crates/lynx-renderer-sys`](../crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](native-renderer-api.md) |
 | **Core (Safe)** | [`crates/lynx-renderer`](../crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](../crates/lynx-renderer/README.md) |
-| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `WindowHandle`, `WindowPresentation`) | — |
+| **DOM Bridge** | [`crates/lynx-dom`](../crates/lynx-dom) | Framework-agnostic tag/event/UA mappings and `DomBridge` consolidated `NodeState` bookkeeping | — |
+| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`) | — |
+| **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy, WAMR cache support | — |
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/stylist-lynx-cssc`](../tools/stylist-lynx-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
@@ -80,6 +91,9 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch` — Downgrade missing-view log in Clay `ViewContext::RemoveView` to `FML_DLOG`
 7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` — Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`
 8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` — Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`
+9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch` — Enable default `PageConfig` CSS and layout features in the native renderer
+
+The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes.
 
 ## Prebuilt SDK Delivery & CI
 
@@ -87,6 +101,8 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 
 - On changes to `third_party/lynx` or `patches/lynx/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
 - `crates/lynx-host/build.rs` automatically downloads and verifies the matching desktop SDK on first build (set `LYNX_SDK_NO_AUTO_FETCH=1` to disable, or override with `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`).
+- `lynx-build-support` centralizes build-script resolution: `LYNX_OFFLINE=1` (or `CARGO_NET_OFFLINE`) disables all network access and fails with actionable errors when artifacts are missing; `LYNX_CACHE_DIR` overrides `<workspace>/.deps`. `lynx-wasm` caches built `libiwasm.a` per WAMR revision/target under `.deps/wamr/` and accepts a prebuilt `LYNX_WAMR_LIB_DIR` / `LYNX_WAMR_CACHE_DIR` override.
+- `scripts/check-architecture.sh` enforces crate dependency boundaries (run as part of `scripts/verify.sh`), and `crates/lynx-renderer-sys/tests/header_layout.rs` compiles a C probe against `include/lynx_renderer.h` to catch Rust FFI layout/constant drift.
 - To build the SDK locally:
 
 ```bash

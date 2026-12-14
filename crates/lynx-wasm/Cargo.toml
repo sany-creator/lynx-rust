@@ -13,3 +13,6 @@ categories = ["gui", "wasm"]
 
 [dependencies]
 lynx-renderer.workspace = true
+
+[build-dependencies]
+lynx-build-support.workspace = true

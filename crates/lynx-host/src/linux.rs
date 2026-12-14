@@ -22,7 +22,9 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
-use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
+use crate::{
+    BoxedMountable, Host, HostApp, HostCapabilities, PlatformApp, WindowConfig, WindowPresentation,
+};
 
 #[repr(C)]
 struct LynxViewBuilderOpaque {
@@ -1374,6 +1376,13 @@ struct LinuxPlatformApp {
 }
 
 impl PlatformApp for LinuxPlatformApp {
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::WINDOW
+            .union(HostCapabilities::DIALOG)
+            .union(HostCapabilities::SHEET)
+            .union(HostCapabilities::MULTI_WINDOW)
+    }
+
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
         if let Ok(mut queue) = self.commands.lock() {
             queue.push_back(HostCommand::Open { id, config, page });

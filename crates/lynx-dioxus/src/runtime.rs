@@ -16,7 +16,8 @@ use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, SignId, Value};
 use lynx_renderer::{HostId, Mountable, Renderer, RendererApi};
 
 use crate::events::{InvokeSlot, LynxEventData, LynxMountedPayload, ensure_event_converter};
-use crate::mutations::{BridgeState, MutationWriter};
+use crate::mutations::MutationWriter;
+use lynx_dom::DomBridge;
 
 /// Options passed to [`mount_with_options`].
 #[derive(Clone, Default)]
@@ -137,7 +138,7 @@ pub fn use_lynx_bridge() -> LynxBridge {
 /// strictly on the host's TASM thread while `Renderer<DioxusHandler>` remains `Send + Sync`.
 pub struct DioxusHandler {
     vdom: VirtualDom,
-    bridge: BridgeState,
+    bridge: DomBridge,
     waker: Arc<DioxusWaker>,
     pending_invokes: HashMap<NonZeroU64, Arc<Mutex<InvokeSlot>>>,
     next_invoke_tag: u64,
@@ -169,7 +170,7 @@ impl DioxusHandler {
             }
         });
 
-        let mut bridge = BridgeState::new(ctx.root());
+        let mut bridge = DomBridge::new(ctx.root());
         {
             let mut writer = MutationWriter::new(&mut bridge, ctx);
             vdom.rebuild(&mut writer);
@@ -193,7 +194,7 @@ impl DioxusHandler {
 
     /// Returns the live Lynx [`SignId`] currently mapped to a Dioxus [`ElementId`], if any.
     pub fn sign_for(&self, id: ElementId) -> Option<SignId> {
-        self.bridge.sign_for(id)
+        self.bridge.sign_for(id.0 as u64)
     }
 
     pub(crate) fn start_invoke(
@@ -204,7 +205,7 @@ impl DioxusHandler {
         params: Value<'_>,
         slot: Arc<Mutex<InvokeSlot>>,
     ) {
-        let Some(sign) = self.bridge.sign_for(element) else {
+        let Some(sign) = self.bridge.sign_for(element.0 as u64) else {
             InvokeSlot::complete(
                 &slot,
                 Err(format!("element {:?} is no longer mounted", element)),
@@ -245,7 +246,8 @@ impl DioxusHandler {
         if mounted.is_empty() {
             return Ok(());
         }
-        for element in mounted {
+        for key in mounted {
+            let element = ElementId(key as usize);
             let platform_event = PlatformEventData::new(Box::new(LynxMountedPayload {
                 element,
                 dispatcher: self.waker.dispatcher.clone(),
@@ -314,11 +316,10 @@ impl Handler for DioxusHandler {
                 let platform_event = PlatformEventData::new(Box::new(payload));
                 let dx_event = DioxusEvent::new(Rc::new(platform_event), true);
                 let propagation_probe = dx_event.map(|_| ());
-                self.vdom.runtime().handle_event(
-                    binding.dioxus_name,
-                    dx_event.into_any(),
-                    binding.element,
-                );
+                let element = ElementId(binding.key as usize);
+                self.vdom
+                    .runtime()
+                    .handle_event(binding.event_name, dx_event.into_any(), element);
                 if !propagation_probe.propagates() {
                     dom.stop_propagation();
                 }
@@ -388,6 +389,10 @@ impl Mountable for DioxusApp {
 
     fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
         mount_with_options(api, host, self.root_component, self.options)
+    }
+
+    fn try_clone(&self) -> Option<Self> {
+        Some(self.clone())
     }
 }
 

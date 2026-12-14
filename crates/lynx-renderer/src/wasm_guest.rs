@@ -735,10 +735,16 @@ pub mod __wasm_runtime {
     }
 }
 
-/// Exports the 7 standard Wasm guest entry points (`lynx_wasm_*`) for a `lynx_renderer::Handler`.
+/// Exports the standard Wasm guest entry points (`lynx_wasm_*`) for a
+/// `lynx_renderer::Handler`.
 #[macro_export]
 macro_rules! export_wasm_guest {
     ($init:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn lynx_wasm_abi_version() -> u32 {
+            $crate::wasm_abi::ABI_VERSION
+        }
+
         #[unsafe(no_mangle)]
         pub extern "C" fn lynx_wasm_alloc(size: u32) -> u32 {
             $crate::__wasm_runtime::alloc_bytes(size)

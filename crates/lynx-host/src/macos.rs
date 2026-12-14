@@ -22,8 +22,8 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
 use crate::{
-    BoxedMountable, HeadlessFrame, Host, HostApp, PlatformApp, SnapshotCallback, WindowConfig,
-    WindowPresentation,
+    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, PlatformApp, SnapshotCallback,
+    WindowConfig, WindowPresentation,
 };
 
 const RTLD_NOW: c_int = 0x2;
@@ -1006,6 +1006,18 @@ fn dispatch_on_main(work: Box<dyn FnOnce(MainThreadMarker) + Send + 'static>) {
 }
 
 impl PlatformApp for MacPlatformApp {
+    fn capabilities(&self) -> HostCapabilities {
+        let mut caps = HostCapabilities::WINDOW
+            .union(HostCapabilities::DIALOG)
+            .union(HostCapabilities::SHEET)
+            .union(HostCapabilities::HEADLESS)
+            .union(HostCapabilities::MULTI_WINDOW);
+        if self.dylib.view_take_snapshot.is_some() {
+            caps = caps.union(HostCapabilities::SNAPSHOT);
+        }
+        caps
+    }
+
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
         let dylib = self.dylib;
         if let Some(mtm) = MainThreadMarker::new() {

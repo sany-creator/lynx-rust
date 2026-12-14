@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lynx_renderer::{Error, HostId, RendererApi, Status, sys};
 
-use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
+use crate::{
+    BoxedMountable, Host, HostApp, HostCapabilities, PlatformApp, WindowConfig, WindowPresentation,
+};
 
 const RTLD_LAZY: c_int = 0x0001;
 const RTLD_NOLOAD: c_int = 0x0004;
@@ -207,6 +209,13 @@ pub fn app() -> Option<HostApp> {
 }
 
 impl PlatformApp for AndroidRuntimeBridge {
+    fn capabilities(&self) -> HostCapabilities {
+        HostCapabilities::WINDOW
+            .union(HostCapabilities::DIALOG)
+            .union(HostCapabilities::SHEET)
+            .union(HostCapabilities::MULTI_WINDOW)
+    }
+
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
         {
             let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());

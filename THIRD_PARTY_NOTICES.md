@@ -12,9 +12,10 @@ Each upstream project retains its own terms.
 - License files:
   <https://github.com/yewstack/yew/tree/0e4a05472fac4e5fce1befe60fa4a1e43a36b6a3>
 
-`patches/yew/` modifies this exact revision. `scripts/bootstrap-yew.sh`
-materializes an ignored checkout retaining upstream license files. This
-repository's modifications are Apache-2.0 and do not change Yew's terms.
+Yew is evaluated through an optional, ignored local checkout at `.deps/yew`
+(pinned at the upstream revision above). No Yew patch series is tracked in this
+repository and no published workspace crate depends on Yew; the
+framework-agnostic `lynx-dom` crate is intended to host future Yew integration.
 
 ## Lynx
 
@@ -33,13 +34,11 @@ Copyright (c) 2024 TikTok Inc.
 All rights reserved.
 ```
 
-The exact source is the `third_party/lynx` gitlink. The 15-patch `patches/lynx`
-series (`0002-0016`) adds the native renderer function table, Android host
-registration, lifecycle, diagnostics, event delivery, native-only Android
-product, and tests. The native-only JNI registration filter is applied
-reproducibly to the Lynx-pinned tools_shared revision
-`ff47fee7d41ee3e8e8561041b1ce2c8b50e923ea` by `patches/lynx-tools-shared`. Lynx
-Android modules are published only to an ignored local Maven repository.
+The exact source is the `third_party/lynx` gitlink. The 9-patch `patches/lynx`
+series (`0001-0009`, listed in `patches/lynx/series`) adds the native renderer
+function table, Android host registration, lifecycle, diagnostics, event
+delivery, native-only Android product, and tests. Lynx Android modules are
+published only to an ignored local Maven repository.
 
 The build publishes the preserved stock coordinate
 `org.lynxsdk.lynx:lynx:0.0.1-0df14207` with `liblynx.so`, and the separate

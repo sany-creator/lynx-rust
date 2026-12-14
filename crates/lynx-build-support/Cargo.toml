@@ -1,0 +1,14 @@
+[package]
+name = "lynx-build-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Shared native artifact resolution helpers for lynx-rust build scripts"
+keywords = ["lynx", "build", "native", "cache"]
+categories = ["development-tools::build-utils"]
+
+[dependencies]

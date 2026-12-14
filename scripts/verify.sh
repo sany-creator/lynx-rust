@@ -10,6 +10,7 @@ readonly WAMR_SHA="25bd7eb63e828e4bd242cc9b38d260b4b31c6605"
 readonly SCRIPTS=(
   "$ROOT_DIR/scripts/android-build-utils.sh"
   "$ROOT_DIR/scripts/build-lynx-sdk.sh"
+  "$ROOT_DIR/scripts/check-architecture.sh"
   "$ROOT_DIR/scripts/fetch-lynx-sdk.sh"
   "$ROOT_DIR/scripts/lynx-sdk-tag.sh"
   "$ROOT_DIR/scripts/prepare-hab.sh"
@@ -147,6 +148,9 @@ verify_submodules_and_locks
 
 printf '==> Checking pinned Lynx patch series\n'
 verify_lynx_patches
+
+printf '==> Checking crate architecture boundaries\n'
+"$ROOT_DIR/scripts/check-architecture.sh"
 
 printf '==> Running shell utility tests\n'
 "$ROOT_DIR/scripts/test-android-build-utils.sh"

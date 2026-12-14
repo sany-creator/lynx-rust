@@ -83,6 +83,10 @@ impl Mountable for WasmApp {
     fn mount(self, api: &RendererApi, host: HostId) -> Result<Renderer<Self::Handler>, Error> {
         mount_with_options(api, host, self.wasm_bytes, self.options)
     }
+
+    fn try_clone(&self) -> Option<Self> {
+        Some(self.clone())
+    }
 }
 
 /// Mounts a Wasm guest module (`.wasm` bytecode) onto any Lynx [`HostId`] via [`RendererApi`].
@@ -233,6 +237,39 @@ impl WasmHandler {
                 Ok(func)
             }
         };
+
+        // ABI handshake: the guest must export its ABI revision and match the host's revision
+        // before any other guest entry point is invoked.
+        let abi_fn = match lookup(wasm_abi::EXPORT_ABI_VERSION) {
+            Ok(func) => func,
+            Err(err) => {
+                unsafe { destroy_wasm_instances(exec_env, module_inst, module) };
+                return Err(err);
+            }
+        };
+        let mut abi_results = [wasm_val_t::u32(0)];
+        let abi_ok = unsafe {
+            wamr::wasm_runtime_call_wasm_a(
+                exec_env,
+                abi_fn,
+                1,
+                abi_results.as_mut_ptr(),
+                0,
+                ptr::null_mut(),
+            )
+        };
+        if !abi_ok {
+            unsafe { destroy_wasm_instances(exec_env, module_inst, module) };
+            return Err(Error::new(
+                Status::HostError,
+                format!("wasm guest `{}` trapped", wasm_abi::EXPORT_ABI_VERSION),
+            ));
+        }
+        let guest_abi_version = unsafe { abi_results[0].of.i32 as u32 };
+        if let Err(err) = ensure_guest_abi_version(guest_abi_version) {
+            unsafe { destroy_wasm_instances(exec_env, module_inst, module) };
+            return Err(err);
+        }
 
         let exports = (|| {
             Ok((
@@ -659,72 +696,8 @@ fn ensure_wamr_initialized() -> Result<(), Error> {
             return Err("wasm_runtime_init failed".to_owned());
         }
         unsafe { wamr::wasm_runtime_set_log_level(configured_wamr_log_level()) };
-        let symbols: &'static mut [NativeSymbol] = Box::leak(Box::new([
-            sym(c"capabilities", host_capabilities as *mut c_void, c"()I"),
-            sym(
-                c"create_element",
-                host_create_element as *mut c_void,
-                c"(iii)i",
-            ),
-            sym(
-                c"create_raw_text",
-                host_create_raw_text as *mut c_void,
-                c"(iii)i",
-            ),
-            sym(c"set_raw_text", host_set_raw_text as *mut c_void, c"(iii)i"),
-            sym(c"append_child", host_append_child as *mut c_void, c"(ii)i"),
-            sym(
-                c"insert_before",
-                host_insert_before as *mut c_void,
-                c"(ii)i",
-            ),
-            sym(c"remove_node", host_remove_node as *mut c_void, c"(i)i"),
-            sym(c"destroy_node", host_destroy_node as *mut c_void, c"(i)i"),
-            sym(
-                c"get_related_node",
-                host_get_related_node as *mut c_void,
-                c"(iii)i",
-            ),
-            sym(
-                c"set_attribute",
-                host_set_attribute as *mut c_void,
-                c"(iiiiIFii)i",
-            ),
-            sym(c"set_style", host_set_style as *mut c_void, c"(iiiiIFii)i"),
-            sym(
-                c"add_style_sheet",
-                host_add_style_sheet as *mut c_void,
-                c"(iiiii)i",
-            ),
-            sym(
-                c"remove_style_sheet",
-                host_remove_style_sheet as *mut c_void,
-                c"(i)i",
-            ),
-            sym(
-                c"add_event_listener",
-                host_add_event_listener as *mut c_void,
-                c"(iiiiIi)i",
-            ),
-            sym(
-                c"remove_event_listener",
-                host_remove_event_listener as *mut c_void,
-                c"(i)i",
-            ),
-            sym(c"invoke", host_invoke as *mut c_void, c"(iiiiIFiiI)i"),
-            sym(c"flush", host_flush as *mut c_void, c"()i"),
-            sym(c"post", host_post as *mut c_void, c"(I)i"),
-            sym(
-                c"has_element_query",
-                host_has_element_query as *mut c_void,
-                c"()i",
-            ),
-            sym(
-                c"query_position_info",
-                host_query_position_info as *mut c_void,
-                c"(ii)i",
-            ),
-        ]));
+        let symbols: &'static mut [NativeSymbol] =
+            Box::leak(host_native_symbols().into_boxed_slice());
         let module_name = CString::new(wasm_abi::IMPORT_MODULE).expect("valid module name");
         let ok = unsafe {
             wamr::wasm_runtime_register_natives(
@@ -744,6 +717,105 @@ fn ensure_wamr_initialized() -> Result<(), Error> {
         .as_ref()
         .map(|_| ())
         .map_err(|msg| Error::new(Status::HostError, msg.clone()))
+}
+
+fn host_native_symbols() -> Vec<NativeSymbol> {
+    vec![
+        sym(c"capabilities", host_capabilities as *mut c_void, c"()I"),
+        sym(
+            c"create_element",
+            host_create_element as *mut c_void,
+            c"(iii)i",
+        ),
+        sym(
+            c"create_raw_text",
+            host_create_raw_text as *mut c_void,
+            c"(iii)i",
+        ),
+        sym(c"set_raw_text", host_set_raw_text as *mut c_void, c"(iii)i"),
+        sym(c"append_child", host_append_child as *mut c_void, c"(ii)i"),
+        sym(
+            c"insert_before",
+            host_insert_before as *mut c_void,
+            c"(ii)i",
+        ),
+        sym(c"remove_node", host_remove_node as *mut c_void, c"(i)i"),
+        sym(c"destroy_node", host_destroy_node as *mut c_void, c"(i)i"),
+        sym(
+            c"get_related_node",
+            host_get_related_node as *mut c_void,
+            c"(iii)i",
+        ),
+        sym(
+            c"set_attribute",
+            host_set_attribute as *mut c_void,
+            c"(iiiiIFii)i",
+        ),
+        sym(c"set_style", host_set_style as *mut c_void, c"(iiiiIFii)i"),
+        sym(
+            c"add_style_sheet",
+            host_add_style_sheet as *mut c_void,
+            c"(iiiii)i",
+        ),
+        sym(
+            c"remove_style_sheet",
+            host_remove_style_sheet as *mut c_void,
+            c"(i)i",
+        ),
+        sym(
+            c"add_event_listener",
+            host_add_event_listener as *mut c_void,
+            c"(iiiiIi)i",
+        ),
+        sym(
+            c"remove_event_listener",
+            host_remove_event_listener as *mut c_void,
+            c"(i)i",
+        ),
+        sym(c"invoke", host_invoke as *mut c_void, c"(iiiiIFiiI)i"),
+        sym(c"flush", host_flush as *mut c_void, c"()i"),
+        sym(c"post", host_post as *mut c_void, c"(I)i"),
+        sym(
+            c"has_element_query",
+            host_has_element_query as *mut c_void,
+            c"()i",
+        ),
+        sym(
+            c"query_position_info",
+            host_query_position_info as *mut c_void,
+            c"(ii)i",
+        ),
+    ]
+}
+
+fn ensure_guest_abi_version(guest_version: u32) -> Result<(), Error> {
+    let guest_major = wasm_abi::abi_version_major(guest_version);
+    let guest_minor = wasm_abi::abi_version_minor(guest_version);
+    let host_major = wasm_abi::abi_version_major(wasm_abi::ABI_VERSION);
+    let host_minor = wasm_abi::abi_version_minor(wasm_abi::ABI_VERSION);
+    if guest_major == host_major {
+        // Same major: minor versions are backward compatible in both directions.
+        Ok(())
+    } else {
+        Err(Error::new(
+            Status::Unsupported,
+            format!(
+                "wasm guest ABI version {guest_major}.{guest_minor} is incompatible with host ABI version {host_major}.{host_minor}: major versions must match"
+            ),
+        ))
+    }
+}
+
+unsafe fn destroy_wasm_instances(
+    exec_env: wasm_exec_env_t,
+    module_inst: wasm_module_inst_t,
+    module: wasm_module_t,
+) {
+    unsafe {
+        wamr::wasm_runtime_destroy_exec_env(exec_env);
+        wamr::wasm_runtime_deinstantiate(module_inst);
+        wamr::wasm_runtime_unload(module);
+    }
 }
 
 const fn sym(name: &'static CStr, func_ptr: *mut c_void, signature: &'static CStr) -> NativeSymbol {
@@ -1269,5 +1341,54 @@ unsafe extern "C" fn host_query_position_info(
             }
         }
         Err(err) => err.status.to_raw(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_import_table_matches_shared_contract() {
+        let symbols = host_native_symbols();
+        assert_eq!(symbols.len(), wasm_abi::HOST_IMPORTS.len());
+        for (symbol, (name, signature)) in symbols.iter().zip(wasm_abi::HOST_IMPORTS) {
+            // SAFETY: `sym()` receives 'static CStr names/signatures stored in the binary.
+            let actual_name = unsafe { CStr::from_ptr(symbol.symbol) }
+                .to_str()
+                .expect("ASCII import name");
+            let actual_signature = unsafe { CStr::from_ptr(symbol.signature) }
+                .to_str()
+                .expect("ASCII import signature");
+            assert_eq!(actual_name, *name, "import name contract drift");
+            assert_eq!(actual_signature, *signature, "signature drift for `{name}`");
+        }
+    }
+
+    #[test]
+    fn guest_abi_version_must_match_host() {
+        let major = wasm_abi::ABI_VERSION_MAJOR;
+        let minor = wasm_abi::ABI_VERSION_MINOR;
+
+        assert!(ensure_guest_abi_version(wasm_abi::encode_abi_version(major, minor)).is_ok());
+        // Same major, different minor versions are compatible in both directions.
+        assert!(ensure_guest_abi_version(wasm_abi::encode_abi_version(major, minor + 1)).is_ok());
+        assert!(ensure_guest_abi_version(wasm_abi::encode_abi_version(major, 0)).is_ok());
+        assert!(
+            ensure_guest_abi_version(wasm_abi::encode_abi_version(major, u32::from(u16::MAX)))
+                .is_ok()
+        );
+
+        // Cross-major versions must be rejected.
+        for guest_major in [0, major + 1, major + 2] {
+            let err = ensure_guest_abi_version(wasm_abi::encode_abi_version(guest_major, minor))
+                .expect_err("mismatched major ABI version must be rejected");
+            assert_eq!(err.status, Status::Unsupported);
+            assert!(
+                err.message.contains("major versions must match"),
+                "unexpected error message: {}",
+                err.message
+            );
+        }
     }
 }

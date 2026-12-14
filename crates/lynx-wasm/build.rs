@@ -1,11 +1,40 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use lynx_build_support::{cache_dir, offline};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    for var in [
+        "LYNX_WAMR_LIB_DIR",
+        "LYNX_WAMR_CACHE_DIR",
+        "LYNX_WAMR_SOURCE_KEY",
+        "LYNX_CACHE_DIR",
+        "LYNX_OFFLINE",
+        "CARGO_NET_OFFLINE",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     if env::var_os("DOCS_RS").is_some() {
+        return;
+    }
+
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    // Explicit prebuilt WAMR library takes precedence and works completely offline.
+    if let Some(lib_dir) = env::var_os("LYNX_WAMR_LIB_DIR").filter(|v| !v.is_empty()) {
+        let lib_dir = PathBuf::from(lib_dir);
+        if !lib_dir.join("libiwasm.a").is_file() {
+            panic!(
+                "LYNX_WAMR_LIB_DIR={} does not contain libiwasm.a",
+                lib_dir.display()
+            );
+        }
+        link_wamr(&lib_dir, &target_os);
         return;
     }
 
@@ -22,7 +51,8 @@ fn main() {
     } else {
         panic!(
             "WAMR sources (CMakeLists.txt) not found in {} or {}; \
-             run `git submodule update --init --depth 1 third_party/wasm-micro-runtime`",
+             run `git submodule update --init --depth 1 third_party/wasm-micro-runtime`, \
+             set LYNX_WAMR_LIB_DIR to a prebuilt libiwasm.a directory, or build online once",
             vendor_wamr.display(),
             submodule_wamr.display()
         );
@@ -33,10 +63,34 @@ fn main() {
         wamr_dir.join("CMakeLists.txt").display()
     );
 
+    let cache_key = wamr_cache_key(&wamr_dir, &target_os, &target_arch);
+    let cache_root = env::var_os("LYNX_WAMR_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache_dir(&manifest_dir).join("wamr"));
+    let cache_slot = cache_root.join(&cache_key);
+    let cached_lib = cache_slot.join("libiwasm.a");
+    if cached_lib.is_file() {
+        println!(
+            "cargo:warning=Using cached WAMR static library at {}",
+            cached_lib.display()
+        );
+        link_wamr(&cache_slot, &target_os);
+        return;
+    }
+
+    if offline() {
+        panic!(
+            "LYNX_OFFLINE is set and no cached WAMR library exists for {cache_key} at {}; \
+             populate the cache online once, set LYNX_WAMR_CACHE_DIR, or set LYNX_WAMR_LIB_DIR \
+             to a prebuilt libiwasm.a directory",
+            cached_lib.display()
+        );
+    }
+
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set"));
     let build_dir = out_dir.join("wamr-build");
 
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let wamr_target = match target_arch.as_str() {
         "aarch64" => "AARCH64",
         "x86_64" => "X86_64",
@@ -46,7 +100,6 @@ fn main() {
         other => panic!("unsupported target arch for WAMR: {other}"),
     };
 
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let wamr_platform = match target_os.as_str() {
         "macos" | "ios" => "darwin",
         "linux" => "linux",
@@ -107,9 +160,12 @@ fn main() {
         .arg("-DWAMR_BUILD_LIB_WASI_THREADS=0")
         .arg("-DWAMR_DISABLE_HW_BOUND_CHECK=1");
 
-    let status = configure
-        .status()
-        .expect("failed to execute `cmake` to configure WAMR");
+    let status = configure.status().unwrap_or_else(|err| {
+        panic!(
+            "failed to execute `cmake` to configure WAMR ({err}); install cmake or set \
+             LYNX_WAMR_LIB_DIR to a prebuilt libiwasm.a directory"
+        )
+    });
     assert!(status.success(), "cmake configure for WAMR failed");
 
     let jobs = std::thread::available_parallelism()
@@ -127,11 +183,63 @@ fn main() {
         .expect("failed to execute `cmake --build` for WAMR");
     assert!(status.success(), "cmake build for WAMR failed");
 
-    println!("cargo:rustc-link-search=native={}", build_dir.display());
+    let built_lib = build_dir.join("libiwasm.a");
+    if built_lib.is_file() {
+        persist_cache(&built_lib, &cache_slot, &cached_lib);
+    }
+    link_wamr(&build_dir, &target_os);
+}
+
+fn link_wamr(lib_dir: &Path, target_os: &str) {
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=static=iwasm");
     if target_os == "linux" {
         println!("cargo:rustc-link-lib=m");
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=pthread");
+    }
+}
+
+fn wamr_cache_key(wamr_dir: &Path, target_os: &str, target_arch: &str) -> String {
+    // `crates/lynx-wasm/vendor/wamr` is a directory of symlinks into the real WAMR checkout,
+    // so resolve `CMakeLists.txt` before asking git for the submodule revision.
+    let git_dir = wamr_dir
+        .join("CMakeLists.txt")
+        .canonicalize()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| wamr_dir.to_path_buf());
+    let source = env::var("LYNX_WAMR_SOURCE_KEY")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            Command::new("git")
+                .current_dir(&git_dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .map(|sha| sha.trim().to_owned())
+                .filter(|sha| sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()))
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    let sanitized: String = source
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    format!("wamr-{sanitized}-{target_os}-{target_arch}-fastinterp-v1")
+}
+
+fn persist_cache(built_lib: &Path, cache_slot: &Path, cached_lib: &Path) {
+    if let Err(err) = fs::create_dir_all(cache_slot) {
+        println!("cargo:warning=Failed to create WAMR cache dir: {err}");
+        return;
+    }
+    let tmp = cache_slot.join(format!("libiwasm.a.tmp.{}", std::process::id()));
+    let result = fs::copy(built_lib, &tmp).and_then(|_| fs::rename(&tmp, cached_lib));
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        println!("cargo:warning=Failed to populate WAMR cache: {err}");
     }
 }

@@ -3,6 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lynx_build_support::{
+    download_file, is_truthy_env as is_truthy, offline, parse_sha256_entry, sha256_file,
+    workspace_root,
+};
+
 const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
 const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-8e4372a2";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
@@ -48,6 +53,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LYNX_SDK_NO_AUTO_FETCH");
     println!("cargo:rerun-if-env-changed=LYNX_SDK_REPO");
     println!("cargo:rerun-if-env-changed=LYNX_SDK_TAG");
+    println!("cargo:rerun-if-env-changed=LYNX_OFFLINE");
+    println!("cargo:rerun-if-env-changed=LYNX_CACHE_DIR");
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     println!("cargo:rerun-if-env-changed=CI");
 
@@ -63,7 +70,7 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    if let Some(repo_root) = manifest_dir.parent().and_then(Path::parent) {
+    if let Some(repo_root) = workspace_root(&manifest_dir) {
         let series_path = repo_root.join("patches/lynx/series");
         if series_path.is_file() {
             println!("cargo:rerun-if-changed={}", series_path.display());
@@ -83,9 +90,26 @@ fn main() {
             if is_truthy("CI") {
                 return;
             }
-            fetch_via_monorepo_script(repo_root, &fetch_script, target.platform);
+            if offline() {
+                println!(
+                    "cargo:warning=LYNX_OFFLINE is set but no cached {} Lynx SDK was found at {} or {}; set LYNX_DYLIB_PATH or run ./scripts/fetch-lynx-sdk.sh online first.",
+                    target.platform,
+                    prebuilt_dylib.display(),
+                    local_dylib.display()
+                );
+                return;
+            }
+            fetch_via_monorepo_script(&repo_root, &fetch_script, target.platform);
             return;
         }
+    }
+
+    if offline() {
+        println!(
+            "cargo:warning=LYNX_OFFLINE is set but no {} Lynx SDK is available; set LYNX_DYLIB_PATH to a local SDK.",
+            target.platform
+        );
+        return;
     }
 
     // Standalone (crates.io) build: fetch prebuilt desktop SDK into OUT_DIR.
@@ -233,86 +257,4 @@ fn fetch_prebuilt_into_out_dir(
     })?;
 
     Ok(())
-}
-
-fn download_file(url: &str, dest: &Path) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "--fail",
-        "--location",
-        "--retry",
-        "3",
-        "--silent",
-        "--show-error",
-    ])
-    .arg("--output")
-    .arg(dest);
-    if let Ok(token) = env::var("GITHUB_TOKEN") {
-        if !token.is_empty() {
-            cmd.arg("-H").arg(format!("Authorization: Bearer {token}"));
-        }
-    }
-    cmd.arg(url);
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to invoke curl for {url}: {e}"))?;
-    if !output.status.success() {
-        let _ = fs::remove_file(dest);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "curl failed for {url} ({}): {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-    Ok(())
-}
-
-fn sha256_file(path: &Path) -> Result<String, String> {
-    if let Ok(output) = Command::new("sha256sum").arg(path).output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(hash) = stdout.split_whitespace().next() {
-                return Ok(hash.to_owned());
-            }
-        }
-    }
-    let output = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(path)
-        .output()
-        .map_err(|e| format!("failed to invoke sha256sum or shasum: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("shasum exited with {}", output.status));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .split_whitespace()
-        .next()
-        .map(str::to_owned)
-        .ok_or_else(|| "unexpected shasum output".to_owned())
-}
-
-fn parse_sha256_entry(contents: &str, asset_name: &str) -> Option<String> {
-    for line in contents.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(hash) = parts.next() else {
-            continue;
-        };
-        let Some(name) = parts.next() else {
-            continue;
-        };
-        if name == asset_name || name.strip_prefix('*') == Some(asset_name) {
-            return Some(hash.to_owned());
-        }
-    }
-    None
-}
-
-fn is_truthy(var: &str) -> bool {
-    matches!(
-        env::var(var).ok().as_deref(),
-        Some("1" | "true" | "TRUE" | "yes" | "YES")
-    )
 }

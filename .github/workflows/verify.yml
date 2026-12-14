@@ -34,3 +34,36 @@ jobs:
 
       - name: Run repository verification
         run: ./scripts/verify.sh
+
+      - name: Check feature and target matrix
+        run: |
+          # Non-default feature combinations and wasm32 guest builds must stay green.
+          cargo check -p lynx-dioxus --no-default-features --locked
+          cargo check -p lynx-renderer --target wasm32-unknown-unknown --locked
+          cargo check -p lynx-dom --target wasm32-unknown-unknown --locked
+          cargo check -p lynx-dioxus --target wasm32-unknown-unknown --locked
+
+  macos:
+    name: macOS host check
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.97.1
+          rustc --version
+
+      - name: Check macOS host crate
+        env:
+          CI: true
+        run: |
+          cargo check -p lynx-host --all-targets --locked
+          cargo test -p lynx-host --lib --locked
+          cargo clippy -p lynx-host --all-targets --locked -- -D warnings

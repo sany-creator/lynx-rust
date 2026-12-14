@@ -57,15 +57,27 @@ has three steps.
 3. Render the same class and embed the fragment at launch:
 
    ```rust
-   #[function_component(App)]
-   fn app() -> Html {
-       html! { <view class="counter"><text class="label">{"Count"}</text></view> }
+   use lynx_dioxus::prelude::*;
+
+   #[component]
+   fn App() -> Element {
+       rsx! {
+           view { class: "counter",
+               text { class: "label", "Count" }
+           }
+       }
    }
 
-   lynx::yew::launch_with_style_sheets!(App, [
-       include_bytes!("../styles/counter.lynxcss"),
-   ]);
-    ```
+   fn main() {
+       lynx_dioxus::launch_with_config(
+           WindowConfig::default(),
+           DioxusApp::new(App).with_compiled_css(include_bytes!(concat!(
+               env!("OUT_DIR"),
+               "/counter.lynxcss"
+           ))),
+       );
+   }
+   ```
 
 ### Automatic Cargo builds
 
@@ -92,9 +104,13 @@ static Stylist conversion or native compiler fails. Embed its output without
 hard-coding the target directory:
 
 ```rust
-lynx::yew::launch_with_style_sheets!(App, [
-    lynx::include_lynx_style_sheet!("counter.lynxcss"),
-]);
+lynx_dioxus::launch_with_config(
+    WindowConfig::default(),
+    DioxusApp::new(App).with_compiled_css(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/counter.lynxcss"
+    ))),
+);
 ```
 
 This is not a complete Stylist runtime. It intentionally requires an explicit

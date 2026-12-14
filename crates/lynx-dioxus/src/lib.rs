@@ -47,6 +47,11 @@ pub mod __private {
     pub use lynx_renderer;
     #[cfg(not(target_arch = "wasm32"))]
     pub use lynx_renderer::{HostId, Renderer, RendererApi, sys};
+
+    /// Reports a mount failure that occurs behind a C ABI that can only return a null handle.
+    pub fn report_mount_error(symbol: &str, err: &lynx_renderer::Error) {
+        eprintln!("[lynx-dioxus] export `{symbol}` failed to mount: {err}");
+    }
 }
 
 /// Exports native C entry points (on non-wasm targets) or `lynx_wasm_*` guest entry points
@@ -117,7 +122,10 @@ macro_rules! export {
             match $crate::mount_with_options(&api, host, $app, $options) {
                 Ok(renderer) => ::std::boxed::Box::into_raw(::std::boxed::Box::new(renderer))
                     .cast::<::std::ffi::c_void>(),
-                Err(_) => ::std::ptr::null_mut(),
+                Err(err) => {
+                    $crate::__private::report_mount_error(stringify!($mount_sym), &err);
+                    ::std::ptr::null_mut()
+                }
             }
         }
 
