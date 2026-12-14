@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
+import com.lynx.tasm.LynxEnv
 import com.lynx.tasm.LynxView
 import com.lynx.tasm.LynxViewBuilder
 import com.lynx.tasm.ThreadStrategyForRendering
@@ -41,6 +42,7 @@ object LynxHostRuntime {
 
     fun init(application: Application, nativeLibraryName: String) {
         appContext = application
+        LynxEnv.inst().addBehavior(LynxHostInputBehavior())
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 topActivityRef = WeakReference(activity)

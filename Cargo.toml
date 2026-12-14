@@ -10,7 +10,6 @@ members = [
   "examples/native-demo",
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",
-  "examples/wasm-runner",
   "examples/window-modal-demo",
   "examples/dialect-demo",
   "examples/android-bridge",

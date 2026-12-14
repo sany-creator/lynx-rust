@@ -44,6 +44,33 @@ mod demo_triggers {
     }
 
     #[unsafe(no_mangle)]
+    pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenExplorer(
+        env: *mut c_void,
+        _class: *mut c_void,
+        default_wasm_path_utf8: *mut c_void,
+    ) {
+        let home_url = if default_wasm_path_utf8.is_null() {
+            None
+        } else {
+            let bytes =
+                unsafe { lynx_host::android::read_jbyte_array(env, default_wasm_path_utf8) };
+            String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+        };
+        if let Some(app) = lynx_host::android::app() {
+            let launch = lynx_explorer::LaunchArgs {
+                home_url,
+                ..Default::default()
+            };
+            let _ = app.open(
+                WindowConfig::default()
+                    .with_title("Lynx Explorer")
+                    .with_background_color(0xFF0F_1117),
+                lynx_explorer::explorer_app(&app, launch),
+            );
+        }
+    }
+
+    #[unsafe(no_mangle)]
     pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWasm(
         env: *mut c_void,
         _class: *mut c_void,

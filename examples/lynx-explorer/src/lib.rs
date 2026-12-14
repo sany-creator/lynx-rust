@@ -16,6 +16,9 @@ mod showcases;
 mod theme;
 mod ui;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use home::desktop::fetch_wasm;
+pub use home::file_label;
 pub use showcases::ShowcaseId;
 pub use theme::{Palette, ThemeMode};
 
@@ -109,6 +112,7 @@ pub fn explorer_app(host: &lynx_host::HostApp, launch: LaunchArgs) -> DioxusApp 
         .with_context(launch)
 }
 
+#[cfg(target_arch = "wasm32")]
 lynx_dioxus::export!(app, options = mount_options());
 
 #[component]

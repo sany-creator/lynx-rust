@@ -151,14 +151,14 @@ cargo run -p lynx-window-modal-demo
 # 静态编译 Dioxus 计算器
 cargo run -p lynx-dioxus-calculator
 
-# WAMR 动态加载 Wasm 计算器
+# WAMR 动态加载 Wasm 计算器（支持本地路径或 http(s):// URL）
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
-cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
+cargo run -p lynx-explorer -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
 # Lynx Explorer — Wasm URL 加载器 + 设置 + 主题 + 交互式展示廊
 cargo run -p lynx-explorer
-# 可选首参直接跳转到某页面：showcases、settings、view、layout、text、scroll、css、animation 或 image
-# （例如 `cargo run -p lynx-explorer -- image`）。
+# 可选首参直接跳转到某页面（showcases、settings、view、layout、text、scroll、css、animation、image）
+# 或直接传入本地 .wasm 路径 / http(s):// URL 启动对应页面。
 # 同一套 Explorer 界面也可构建为 wasm32 guest .wasm：
 cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 ```

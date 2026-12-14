@@ -151,14 +151,14 @@ cargo run -p lynx-window-modal-demo
 # Static Dioxus calculator
 cargo run -p lynx-dioxus-calculator
 
-# Dynamic Wasm calculator via WAMR
+# Dynamic Wasm calculator via WAMR (local path or http(s):// URL)
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
-cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
+cargo run -p lynx-explorer -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
 # Lynx Explorer — Wasm URL launcher + Settings + Theme + interactive showcase gallery
 cargo run -p lynx-explorer
-# Optional first arg jumps straight to a page: showcases, settings, view, layout,
-# text, scroll, css, animation, or image (e.g. `cargo run -p lynx-explorer -- image`).
+# Optional first arg jumps straight to a page (showcases, settings, view, layout,
+# text, scroll, css, animation, image) or directly launches a .wasm path / http(s):// URL.
 # The same Explorer UI also builds as a wasm32 guest .wasm:
 cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 ```

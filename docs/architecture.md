@@ -13,8 +13,7 @@ The workspace is organized into three strict library layers plus examples and bu
 |  Application & Examples                                              |
 |    examples/window-modal-demo  (macOS/Linux/Android Window/Modal)    |
 |    examples/dioxus-calculator  (dual-target: native + wasm32 guest)  |
-|    examples/wasm-runner        (host runner loading .wasm modules)   |
-|    examples/lynx-explorer      (Wasm launcher + showcases, dual)     |
+|    examples/lynx-explorer      (Wasm launcher/CLI + showcases, dual) |
 |    examples/dioxus-native-demo / examples/native-demo                |
 +-----------------------------------+----------------------------------+
                                     |
@@ -67,7 +66,7 @@ The workspace is organized into three strict library layers plus examples and bu
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/stylist-lynx-cssc`](../tools/stylist-lynx-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
-| **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `wasm-runner`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
+| **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `dialect-demo`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
 
 ## LynxEngine Patch Series
 

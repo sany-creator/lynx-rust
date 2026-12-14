@@ -46,11 +46,10 @@ pub fn format_bytes(bytes: usize) -> String {
     }
 }
 
-/// Desktop-only guest fetching and window launching.
+/// Native-only guest fetching and window launching.
 #[cfg(not(target_arch = "wasm32"))]
-mod desktop {
-    use std::process::Command;
-    use std::time::Instant;
+pub mod desktop {
+    use std::time::{Duration, Instant};
 
     use lynx_host::{HostApp, WindowConfig};
     use lynx_wasm::WasmApp;
@@ -86,27 +85,20 @@ mod desktop {
     }
 
     fn download_http(url: &str) -> Result<Vec<u8>, String> {
-        let output = Command::new("curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--max-time",
-                "30",
-            ])
-            .arg(url)
-            .output()
-            .map_err(|e| format!("Failed to run `curl` for `{url}`: {e}"))?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            return Err(if detail.trim().is_empty() {
-                format!("Download failed for `{url}` ({})", output.status)
-            } else {
-                format!("Download failed: {}", detail.trim())
-            });
-        }
-        Ok(output.stdout)
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build();
+        let agent: ureq::Agent = config.into();
+        let mut response = agent
+            .get(url)
+            .call()
+            .map_err(|e| format!("Download failed for `{url}`: {e}"))?;
+        response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| format!("Failed to read response body for `{url}`: {e}"))
     }
 
     /// Downloads/reads the guest module, then opens it in a fresh native window via WAMR.
@@ -154,11 +146,13 @@ pub fn Home() -> Element {
     let bridge = use_lynx_bridge();
 
     let p = theme().palette();
-    let mut url_input = use_signal(|| {
-        launch
-            .home_url
-            .clone()
-            .unwrap_or_else(|| DEFAULT_LOCAL_SAMPLE.to_owned())
+    let default_sample = launch
+        .home_url
+        .clone()
+        .unwrap_or_else(|| DEFAULT_LOCAL_SAMPLE.to_owned());
+    let mut url_input = use_signal({
+        let default_sample = default_sample.clone();
+        move || default_sample
     });
     let status = use_signal_sync(|| HomeStatus::Idle);
     let loading = use_signal_sync(|| false);
@@ -236,7 +230,12 @@ pub fn Home() -> Element {
             "Enter a .wasm URL or launch a preset below.".to_owned(),
             p.muted,
         ),
-        HomeStatus::Loading(src) => ("#F59E0B", "Downloading".to_owned(), src, "#F59E0B"),
+        HomeStatus::Loading(src) => (
+            "#F59E0B",
+            "Opening".to_owned(),
+            file_label(&src).to_owned(),
+            "#F59E0B",
+        ),
         HomeStatus::Loaded {
             source,
             bytes,
@@ -309,11 +308,11 @@ pub fn Home() -> Element {
                             padding_right: "12px",
                             margin_right: "8px",
                             display: "flex",
+                            flex_direction: "row",
                             align_items: "center",
 
                             input {
-                                flex: "1",
-                                height: "24px",
+                                style: "flex: 1; height: 28px;",
                                 font_size: "13px",
                                 color: "{p.text}",
                                 placeholder: "https://…/page.wasm or ./local.wasm",
@@ -322,10 +321,15 @@ pub fn Home() -> Element {
                             }
                         }
 
-                        Button {
-                            label: if loading() { "Opening…".to_owned() } else { "Open".to_owned() },
-                            kind: ButtonKind::Primary,
-                            onclick: move |_| launch_open(url_input()),
+                        div {
+                            width: "86px",
+                            display: "flex",
+                            flex_direction: "column",
+                            Button {
+                                label: if loading() { "Opening…".to_owned() } else { "Open".to_owned() },
+                                kind: ButtonKind::Primary,
+                                onclick: move |_| launch_open(url_input()),
+                            }
                         }
                     }
 
@@ -352,7 +356,15 @@ pub fn Home() -> Element {
                                 margin_bottom: "2px",
                                 "{status_title}"
                             }
-                            span { font_size: "11px", color: "{p.muted}", "{status_detail}" }
+                            span {
+                                font_size: "11px",
+                                color: "{p.muted}",
+                                height: "16px",
+                                overflow: "hidden",
+                                text_overflow: "ellipsis",
+                                white_space: "nowrap",
+                                "{status_detail}"
+                            }
                         }
                     }
                 }
@@ -375,7 +387,7 @@ pub fn Home() -> Element {
                     flex_direction: "row",
                     align_items: "center",
                     onclick: move |_| {
-                        let sample = DEFAULT_LOCAL_SAMPLE.to_owned();
+                        let sample = default_sample.clone();
                         url_input.set(sample.clone());
                         launch_preset(sample);
                     },
