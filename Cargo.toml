@@ -13,6 +13,7 @@ members = [
   "examples/wasm-runner",
   "examples/wasm-browser",
   "examples/window-modal-demo",
+  "examples/dialect-demo",
   "examples/android-bridge",
   "examples/lynx-explorer",
 ]

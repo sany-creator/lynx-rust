@@ -21,7 +21,10 @@ use objc2_app_kit::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
-use crate::{BoxedMountable, Host, HostApp, PlatformApp, WindowConfig, WindowPresentation};
+use crate::{
+    BoxedMountable, HeadlessFrame, Host, HostApp, PlatformApp, SnapshotCallback, WindowConfig,
+    WindowPresentation,
+};
 
 const RTLD_NOW: c_int = 0x2;
 const RTLD_GLOBAL: c_int = 0x8;
@@ -83,8 +86,59 @@ type ViewReleaseFn = unsafe extern "C" fn(*mut LynxViewOpaque);
 type ViewSetFrameFn =
     unsafe extern "C" fn(*mut LynxViewOpaque, *const f32, *const f32, *const f32, *const f32);
 type ViewUpdateScreenMetricsV2Fn = unsafe extern "C" fn(*mut LynxViewOpaque, f32, f32, f32);
+#[repr(C)]
+struct LynxWindowlessRendererOpaque {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LynxTask {
+    runner: *mut c_void,
+    task: u64,
+}
+// SAFETY: `LynxTask` is an opaque handle passed from `on_post_task` back to
+// `lynx_windowless_renderer_run_task` on the renderer's platform thread.
+unsafe impl Send for LynxTask {}
+
+type ViewBuilderSetWindowlessRendererFn =
+    unsafe extern "C" fn(*mut LynxViewBuilderOpaque, *mut LynxWindowlessRendererOpaque);
+type WindowlessFinalizerFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut c_void);
+type WindowlessCreateFn = unsafe extern "C" fn(
+    c_int,
+    *mut c_void,
+    Option<WindowlessFinalizerFn>,
+) -> *mut LynxWindowlessRendererOpaque;
+type WindowlessGetUserDataFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> *mut c_void;
+type WindowlessSoftwarePresentV2Fn = unsafe extern "C" fn(
+    *mut LynxWindowlessRendererOpaque,
+    *const c_void,
+    usize,
+    usize,
+    c_int,
+) -> bool;
+type WindowlessBindSoftwarePresentV2Fn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, WindowlessSoftwarePresentV2Fn);
+type WindowlessPostTaskCbFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, LynxTask, u64);
+type WindowlessBindPostTaskFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, WindowlessPostTaskCbFn);
+type WindowlessRunTaskFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, LynxTask);
+type WindowlessReleaseFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque);
+
 type ViewRegisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque) -> u64;
 type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> bool;
+type ViewSnapshotCallbackFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize);
+type ViewTakeSnapshotFn = unsafe extern "C" fn(
+    *mut LynxViewOpaque,
+    usize,
+    usize,
+    c_int,
+    c_int,
+    ViewSnapshotCallbackFn,
+    *mut c_void,
+) -> bool;
+const LYNX_VIEW_SNAPSHOT_FORMAT_PNG: c_int = 0;
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
@@ -169,6 +223,14 @@ struct LynxDylib {
     view_add_client: Option<ViewAddClientFn>,
     view_remove_client: Option<ViewRemoveClientFn>,
     resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
+    view_take_snapshot: Option<ViewTakeSnapshotFn>,
+    view_builder_set_windowless_renderer: Option<ViewBuilderSetWindowlessRendererFn>,
+    windowless_create: Option<WindowlessCreateFn>,
+    windowless_get_user_data: Option<WindowlessGetUserDataFn>,
+    windowless_bind_software_present_v2: Option<WindowlessBindSoftwarePresentV2Fn>,
+    windowless_bind_post_task: Option<WindowlessBindPostTaskFn>,
+    windowless_run_task: Option<WindowlessRunTaskFn>,
+    windowless_release: Option<WindowlessReleaseFn>,
 }
 
 impl LynxDylib {
@@ -297,6 +359,35 @@ impl LynxDylib {
                 view_remove_client: Self::try_load_symbol(loaded_handle, "lynx_view_remove_client"),
                 resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
                     loaded_handle,
+                ),
+                view_take_snapshot: Self::try_load_symbol(loaded_handle, "lynx_view_take_snapshot"),
+                view_builder_set_windowless_renderer: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_view_builder_set_windowless_renderer",
+                ),
+                windowless_create: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_create_with_finalizer",
+                ),
+                windowless_get_user_data: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_get_user_data",
+                ),
+                windowless_bind_software_present_v2: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_software_present_v2",
+                ),
+                windowless_bind_post_task: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_bind_on_post_task",
+                ),
+                windowless_run_task: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_run_task",
+                ),
+                windowless_release: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_release",
                 ),
             })
         }
@@ -957,6 +1048,92 @@ impl PlatformApp for MacPlatformApp {
             }
         }));
     }
+
+    fn take_snapshot_png(
+        &self,
+        id: u64,
+        max_width: usize,
+        max_height: usize,
+        callback: SnapshotCallback,
+    ) {
+        let Some(take_snapshot) = self.dylib.view_take_snapshot else {
+            callback(Err(Error::new(
+                Status::Unsupported,
+                "lynx_view_take_snapshot is not exported by libLynx.dylib",
+            )));
+            return;
+        };
+        dispatch_on_main(Box::new(move |_mtm| {
+            let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
+            let Some(controller) = controller else {
+                callback(Err(Error::new(
+                    Status::InvalidHandle,
+                    format!("window {id} does not exist"),
+                )));
+                return;
+            };
+            let view = {
+                let Ok(inner) = controller.ivars().inner.try_borrow() else {
+                    callback(Err(Error::new(Status::HostError, "window is busy")));
+                    return;
+                };
+                inner.lynx_view
+            };
+            if view.is_null() {
+                callback(Err(Error::new(
+                    Status::InvalidRenderer,
+                    "window LynxView is already closed",
+                )));
+                return;
+            }
+
+            unsafe extern "C" fn on_snapshot(
+                ctx: *mut c_void,
+                data: *const c_char,
+                size: usize,
+            ) {
+                if ctx.is_null() {
+                    return;
+                }
+                let cb = unsafe { Box::from_raw(ctx.cast::<SnapshotCallback>()) };
+                if data.is_null() || size == 0 {
+                    cb(Err(Error::new(
+                        Status::HostError,
+                        "lynx_view_take_snapshot returned empty image",
+                    )));
+                    return;
+                }
+                let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+                match std::str::from_utf8(bytes) {
+                    Ok(b64) => cb(Ok(b64.to_owned())),
+                    Err(err) => cb(Err(Error::new(
+                        Status::HostError,
+                        format!("invalid UTF-8 in snapshot base64: {err}"),
+                    ))),
+                }
+            }
+
+            let ctx = Box::into_raw(Box::new(callback)).cast::<c_void>();
+            let ok = unsafe {
+                take_snapshot(
+                    view,
+                    max_width,
+                    max_height,
+                    100,
+                    LYNX_VIEW_SNAPSHOT_FORMAT_PNG,
+                    on_snapshot,
+                    ctx,
+                )
+            };
+            if !ok {
+                let cb = unsafe { Box::from_raw(ctx.cast::<SnapshotCallback>()) };
+                cb(Err(Error::new(
+                    Status::HostError,
+                    "lynx_view_take_snapshot returned false",
+                )));
+            }
+        }));
+    }
 }
 
 type StartupFn = Box<dyn FnOnce(&HostApp)>;
@@ -1082,4 +1259,249 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
     std::process::exit(0);
+}
+
+struct HeadlessState {
+    get_user_data: WindowlessGetUserDataFn,
+    frame: std::sync::Mutex<Option<HeadlessFrame>>,
+    tasks: std::sync::Mutex<Vec<(std::time::Instant, LynxTask)>>,
+    cv: std::sync::Condvar,
+}
+
+static HEADLESS_GET_UD: std::sync::OnceLock<WindowlessGetUserDataFn> = std::sync::OnceLock::new();
+
+unsafe extern "C" fn headless_software_present_v2(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    allocation: *const c_void,
+    row_bytes: usize,
+    height: usize,
+    color_type: c_int,
+) -> bool {
+    if allocation.is_null() || row_bytes == 0 || height == 0 {
+        return false;
+    }
+    let Some(&get_ud) = HEADLESS_GET_UD.get() else {
+        return false;
+    };
+    let ud = unsafe { get_ud(renderer) };
+    if ud.is_null() {
+        return false;
+    }
+    let state = unsafe { &*ud.cast::<HeadlessState>() };
+    let width = row_bytes / 4;
+    let total = row_bytes * height;
+    let src = unsafe { std::slice::from_raw_parts(allocation.cast::<u8>(), total) };
+    let mut rgba = src.to_vec();
+    // kColorTypeBGRA8888 == 1 -> convert to RGBA
+    if color_type == 1 {
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+    }
+    if let Ok(mut slot) = state.frame.lock() {
+        *slot = Some(HeadlessFrame {
+            width: width as u32,
+            height: height as u32,
+            rgba,
+        });
+    }
+    state.cv.notify_all();
+    true
+}
+
+unsafe extern "C" fn headless_post_task(
+    renderer: *mut LynxWindowlessRendererOpaque,
+    task: LynxTask,
+    interval_nanos: u64,
+) {
+    let Some(&get_ud) = HEADLESS_GET_UD.get() else {
+        return;
+    };
+    let ud = unsafe { get_ud(renderer) };
+    if ud.is_null() {
+        return;
+    }
+    let state = unsafe { &*ud.cast::<HeadlessState>() };
+    let due = std::time::Instant::now() + Duration::from_nanos(interval_nanos);
+    if let Ok(mut queue) = state.tasks.lock() {
+        queue.push((due, task));
+    }
+    state.cv.notify_all();
+}
+
+unsafe extern "C" fn headless_finalizer(
+    _renderer: *mut LynxWindowlessRendererOpaque,
+    user_data: *mut c_void,
+) {
+    if !user_data.is_null() {
+        let _ = unsafe { Arc::from_raw(user_data.cast::<HeadlessState>()) };
+    }
+}
+
+pub(crate) fn render_headless(
+    width: u32,
+    height: u32,
+    scale: f32,
+    page: BoxedMountable,
+) -> Result<HeadlessFrame, Error> {
+    let dylib = LynxDylib::load(None).map_err(|msg| Error::new(Status::HostError, msg))?;
+    let (
+        Some(set_windowless),
+        Some(wl_create),
+        Some(wl_get_ud),
+        Some(wl_bind_sw),
+        Some(wl_bind_post),
+        Some(wl_run_task),
+        Some(wl_release),
+    ) = (
+        dylib.view_builder_set_windowless_renderer,
+        dylib.windowless_create,
+        dylib.windowless_get_user_data,
+        dylib.windowless_bind_software_present_v2,
+        dylib.windowless_bind_post_task,
+        dylib.windowless_run_task,
+        dylib.windowless_release,
+    )
+    else {
+        return Err(Error::new(
+            Status::Unsupported,
+            "libLynx.dylib does not export lynx_windowless_renderer APIs",
+        ));
+    };
+
+    let _ = HEADLESS_GET_UD.set(wl_get_ud);
+    let state = Arc::new(HeadlessState {
+        get_user_data: wl_get_ud,
+        frame: std::sync::Mutex::new(None),
+        tasks: std::sync::Mutex::new(Vec::new()),
+        cv: std::sync::Condvar::new(),
+    });
+    let _ = state.get_user_data;
+
+    let wl_ud = Arc::into_raw(Arc::clone(&state)) as *mut c_void;
+    // kRendererTypeSoftware == 0
+    let wl = unsafe { wl_create(0, wl_ud, Some(headless_finalizer)) };
+    if wl.is_null() {
+        let _ = unsafe { Arc::from_raw(wl_ud.cast::<HeadlessState>()) };
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_windowless_renderer_create_with_finalizer returned null",
+        ));
+    }
+
+    unsafe {
+        wl_bind_sw(wl, headless_software_present_v2);
+        wl_bind_post(wl, headless_post_task);
+    }
+
+    let builder = unsafe { (dylib.view_builder_create)() };
+    if builder.is_null() {
+        unsafe { wl_release(wl) };
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_view_builder_create returned null",
+        ));
+    }
+
+    let x: f32 = 0.0;
+    let y: f32 = 0.0;
+    let w = width as f32;
+    let h = height as f32;
+    unsafe {
+        (dylib.view_builder_set_screen_size)(builder, &w, &h, &scale);
+        (dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
+        (dylib.view_builder_set_enable_js_runtime)(builder, false);
+        if let Some(set_icu) = dylib.view_builder_set_icu_data_path {
+            if let Some(icu_path) = resolve_icu_data_path(None) {
+                if let Some(s) = icu_path.to_str() {
+                    if let Ok(c_icu) = CString::new(s) {
+                        set_icu(builder, c_icu.as_ptr());
+                    }
+                }
+            }
+        }
+        set_windowless(builder, wl);
+    }
+
+    let view = unsafe { (dylib.view_create)(builder, std::ptr::null_mut()) };
+    unsafe { (dylib.view_builder_release)(builder) };
+    if view.is_null() {
+        unsafe { wl_release(wl) };
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_view_create returned null in headless mode",
+        ));
+    }
+
+    let token = unsafe { (dylib.view_register_native_renderer_host)(view) };
+    if token == 0 {
+        unsafe {
+            (dylib.view_release)(view);
+            wl_release(wl);
+        }
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_view_register_native_renderer_host returned 0",
+        ));
+    }
+
+    let api = unsafe { RendererApi::from_get_api(dylib.renderer_get_api) }?;
+    let host_id = HostId::new(token).ok_or_else(|| Error::new(Status::HostError, "invalid host"))?;
+    let mut host = Host::from_api(api, host_id);
+    host.mount_erased(page)?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut first_frame_at: Option<std::time::Instant> = None;
+
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if let Some(t0) = first_frame_at {
+            if now.duration_since(t0) >= Duration::from_millis(250) {
+                break;
+            }
+        }
+
+        let due_tasks: Vec<LynxTask> = {
+            let mut queue = state.tasks.lock().unwrap();
+            let mut ready = Vec::new();
+            let mut i = 0;
+            while i < queue.len() {
+                if queue[i].0 <= now {
+                    ready.push(queue.swap_remove(i).1);
+                } else {
+                    i += 1;
+                }
+            }
+            ready
+        };
+
+        for task in due_tasks {
+            unsafe { wl_run_task(wl, task) };
+        }
+
+        if first_frame_at.is_none() && state.frame.lock().unwrap().is_some() {
+            first_frame_at = Some(std::time::Instant::now());
+        }
+
+        let guard = state.tasks.lock().unwrap();
+        let _ = state.cv.wait_timeout(guard, Duration::from_millis(16));
+    }
+
+    drop(host);
+    unsafe {
+        let _ = (dylib.view_unregister_native_renderer_host)(view, token);
+        (dylib.view_release)(view);
+        wl_release(wl);
+    }
+
+    let result = state.frame.lock().unwrap().take();
+    result.ok_or_else(|| {
+        Error::new(
+            Status::HostError,
+            "headless software renderer timed out before presenting a frame",
+        )
+    })
 }

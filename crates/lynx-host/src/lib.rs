@@ -48,10 +48,24 @@ pub(crate) fn erase_mountable<M: Mountable>(page: M) -> BoxedMountable {
     })
 }
 
+pub(crate) type SnapshotCallback = Box<dyn FnOnce(Result<String, Error>) + Send + 'static>;
+
 pub(crate) trait PlatformApp: Send + Sync {
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error>;
     fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error>;
     fn close(&self, id: u64);
+    fn take_snapshot_png(
+        &self,
+        _id: u64,
+        _max_width: usize,
+        _max_height: usize,
+        callback: SnapshotCallback,
+    ) {
+        callback(Err(Error::new(
+            lynx_renderer::Status::Unsupported,
+            "take_snapshot_png is not supported on this platform",
+        )));
+    }
 }
 
 /// Cross-platform presentation style for [`WindowConfig`].
@@ -264,6 +278,18 @@ impl WindowHandle {
     pub fn close(&self) {
         self.backend.close(self.id);
     }
+
+    /// Asynchronously captures the window's rendered `LynxView` as a Base64-encoded PNG.
+    ///
+    /// Works in-process via LynxEngine's `lynx_view_take_snapshot` without requiring OS screen
+    /// recording permissions or an unlocked display.
+    pub fn take_snapshot_png<F>(&self, max_width: usize, max_height: usize, callback: F)
+    where
+        F: FnOnce(Result<String, Error>) + Send + 'static,
+    {
+        self.backend
+            .take_snapshot_png(self.id, max_width, max_height, Box::new(callback));
+    }
 }
 
 /// Starts the desktop application event loop and invokes `start` with a [`HostApp`].
@@ -307,6 +333,27 @@ pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn run_window<M: Mountable>(_config: WindowConfig, _page: M) -> ! {
     panic!("lynx_host::run_window is supported on macOS and Linux desktop only")
+}
+
+/// Result of a headless software render pass (e.g. [`render_headless`]).
+#[derive(Clone, Debug)]
+pub struct HeadlessFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Straight/premultiplied 8-bit RGBA pixels, top-down, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// Renders `page` offscreen using LynxEngine's CPU software windowless renderer and returns the
+/// rendered RGBA frame. Works without a visible OS window, VSync, or unlocked display.
+#[cfg(target_os = "macos")]
+pub fn render_headless<M: Mountable>(
+    width: u32,
+    height: u32,
+    scale: f32,
+    page: M,
+) -> Result<HeadlessFrame, Error> {
+    macos::render_headless(width, height, scale, erase_mountable(page))
 }
 
 /// Exports the standard Android `com.lynx.host.LynxHostRuntime` JNI entry points and invokes
