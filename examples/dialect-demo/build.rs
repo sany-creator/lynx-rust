@@ -247,7 +247,10 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .get("--primary-bottom-stroke")
         .cloned()
         .unwrap_or_else(|| "transparent".into());
-    let btn_sh = out.get("--btn-shadow").cloned().unwrap_or_else(|| "none".into());
+    let btn_sh = out
+        .get("--btn-shadow")
+        .cloned()
+        .unwrap_or_else(|| "none".into());
     let btn_sh_act = out
         .get("--btn-shadow-active")
         .cloned()
@@ -261,7 +264,10 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .cloned()
         .unwrap_or_else(|| pri_sh.clone());
 
-    out.insert("--btn-box-shadow".into(), compose_shadow(&btn_sh, &btn_stroke));
+    out.insert(
+        "--btn-box-shadow".into(),
+        compose_shadow(&btn_sh, &btn_stroke),
+    );
     out.insert(
         "--btn-box-shadow-active".into(),
         compose_shadow(&btn_sh_act, &btn_stroke),
@@ -279,7 +285,9 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     // or `repeating-linear-gradient` (WinXP progress fill). Provide clean solid fallbacks.
     if let Some(img) = out.get("--progress-track-image") {
         if img.contains("calc(") {
-            let is_dark = out.get("--ui-surface").is_some_and(|s| s.starts_with("#1") || s.starts_with("#2"));
+            let is_dark = out
+                .get("--ui-surface")
+                .is_some_and(|s| s.starts_with("#1") || s.starts_with("#2"));
             out.insert(
                 "--progress-track".into(),
                 if is_dark {
@@ -328,7 +336,10 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
 
     // macOS uses `fit-content` for centered capsule tab strip; Lynx supports `auto` on flex row
     // with `align-self: center`, while other platforms stretch `100%`.
-    let tabs_align = if out.get("--tabs-list-width").is_some_and(|w| w == "fit-content") {
+    let tabs_align = if out
+        .get("--tabs-list-width")
+        .is_some_and(|w| w == "fit-content")
+    {
         out.insert("--tabs-list-width".into(), "auto".into());
         "center"
     } else {

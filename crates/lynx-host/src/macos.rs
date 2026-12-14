@@ -109,7 +109,8 @@ type WindowlessCreateFn = unsafe extern "C" fn(
     *mut c_void,
     Option<WindowlessFinalizerFn>,
 ) -> *mut LynxWindowlessRendererOpaque;
-type WindowlessGetUserDataFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> *mut c_void;
+type WindowlessGetUserDataFn =
+    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> *mut c_void;
 type WindowlessSoftwarePresentV2Fn = unsafe extern "C" fn(
     *mut LynxWindowlessRendererOpaque,
     *const c_void,
@@ -1096,11 +1097,7 @@ impl PlatformApp for MacPlatformApp {
                 return;
             }
 
-            unsafe extern "C" fn on_snapshot(
-                ctx: *mut c_void,
-                data: *const c_char,
-                size: usize,
-            ) {
+            unsafe extern "C" fn on_snapshot(ctx: *mut c_void, data: *const c_char, size: usize) {
                 if ctx.is_null() {
                     return;
                 }
@@ -1455,7 +1452,8 @@ pub(crate) fn render_headless(
     }
 
     let api = unsafe { RendererApi::from_get_api(dylib.renderer_get_api) }?;
-    let host_id = HostId::new(token).ok_or_else(|| Error::new(Status::HostError, "invalid host"))?;
+    let host_id =
+        HostId::new(token).ok_or_else(|| Error::new(Status::HostError, "invalid host"))?;
     let mut host = Host::from_api(api, host_id);
     host.mount_erased(page)?;
 

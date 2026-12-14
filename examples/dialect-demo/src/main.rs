@@ -98,7 +98,12 @@ fn capture_snapshots(out_dir: &str) {
             .unwrap_or_else(|e| panic!("headless render failed for {filename}: {e}"));
         let path = dir.join(filename);
         write_rgba_png(&path, frame.width, frame.height, &frame.rgba);
-        println!("saved {} ({}x{})", path.display(), frame.width, frame.height);
+        println!(
+            "saved {} ({}x{})",
+            path.display(),
+            frame.width,
+            frame.height
+        );
     }
 }
 
