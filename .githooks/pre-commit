@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Only run rustfmt check when Rust files are staged.
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -q '\.rs$'; then
+  exit 0
+fi
+
+if ! command -v cargo >/dev/null 2>&1; then
+  printf 'pre-commit: cargo not found, skipping rustfmt check\n' >&2
+  exit 0
+fi
+
+if ! cargo fmt --all -- --check; then
+  printf '\npre-commit: formatting check failed. Run `cargo fmt --all` and re-stage your changes.\n' >&2
+  exit 1
+fi

@@ -131,6 +131,8 @@ fn App() -> Element {
     let p = theme().palette();
     let show_tab_bar = tab() != Tab::Showcases;
 
+    let show_top_bar = tab() != Tab::Home;
+
     let (title, show_back) = match (tab(), showcase()) {
         (Tab::Showcases, Some(id)) => (id.title().to_owned(), true),
         (Tab::Showcases, None) => ("Showcases".to_owned(), true),
@@ -146,61 +148,63 @@ fn App() -> Element {
             display: "flex",
             flex_direction: "column",
 
-            // Top header bar
-            div {
-                background_color: "{p.surface}",
-                border_bottom_width: "1px",
-                border_bottom_style: "solid",
-                border_bottom_color: "{p.border}",
-                padding_left: "16px",
-                padding_right: "16px",
-                padding_top: "12px",
-                padding_bottom: "12px",
-                display: "flex",
-                flex_direction: "row",
-                align_items: "center",
+            // Top header bar (hidden on Home where the Hero card displays the brand header)
+            if show_top_bar {
+                div {
+                    background_color: "{p.surface}",
+                    border_bottom_width: "1px",
+                    border_bottom_style: "solid",
+                    border_bottom_color: "{p.border}",
+                    padding_left: "16px",
+                    padding_right: "16px",
+                    padding_top: "12px",
+                    padding_bottom: "12px",
+                    display: "flex",
+                    flex_direction: "row",
+                    align_items: "center",
 
-                if show_back {
-                    button {
-                        width: "36px",
-                        height: "36px",
-                        border_radius: "9px",
-                        background_color: "{p.elevated}",
-                        border_width: "1px",
-                        border_style: "solid",
-                        border_color: "{p.border}",
-                        margin_right: "12px",
-                        display: "flex",
-                        align_items: "center",
-                        justify_content: "center",
-                        onclick: move |_| {
-                            if showcase().is_some() {
-                                showcase.set(None);
-                            } else {
-                                tab.set(Tab::Home);
-                            }
-                        },
-                        span { font_size: "18px", color: "{p.text}", "←" }
+                    if show_back {
+                        button {
+                            width: "36px",
+                            height: "36px",
+                            border_radius: "9px",
+                            background_color: "{p.elevated}",
+                            border_width: "1px",
+                            border_style: "solid",
+                            border_color: "{p.border}",
+                            margin_right: "12px",
+                            display: "flex",
+                            align_items: "center",
+                            justify_content: "center",
+                            onclick: move |_| {
+                                if showcase().is_some() {
+                                    showcase.set(None);
+                                } else {
+                                    tab.set(Tab::Home);
+                                }
+                            },
+                            span { font_size: "18px", color: "{p.text}", "←" }
+                        }
+                    } else {
+                        div {
+                            width: "36px",
+                            height: "36px",
+                            border_radius: "10px",
+                            background_color: "{p.primary}",
+                            margin_right: "12px",
+                            display: "flex",
+                            align_items: "center",
+                            justify_content: "center",
+                            span { font_size: "16px", font_weight: "bold", color: "#FFFFFF", "L" }
+                        }
                     }
-                } else {
-                    div {
-                        width: "36px",
-                        height: "36px",
-                        border_radius: "10px",
-                        background_color: "{p.primary}",
-                        margin_right: "12px",
-                        display: "flex",
-                        align_items: "center",
-                        justify_content: "center",
-                        span { font_size: "16px", font_weight: "bold", color: "#FFFFFF", "L" }
-                    }
-                }
 
-                span {
-                    font_size: "18px",
-                    font_weight: "bold",
-                    color: "{p.text}",
-                    "{title}"
+                    span {
+                        font_size: "18px",
+                        font_weight: "bold",
+                        color: "{p.text}",
+                        "{title}"
+                    }
                 }
             }
 
