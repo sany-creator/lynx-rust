@@ -357,15 +357,15 @@ build_android() {
   fi
   if [[ -z "$nm_bin" ]] && command -v llvm-nm >/dev/null 2>&1; then
     nm_bin="llvm-nm"
-  elif [[ -z "$nm_bin" ]] && command -v readelf >/dev/null 2>&1; then
-    if ! readelf -Ws "$tmp_so" | grep -q "lynx_renderer_get_api"; then
+  fi
+  if [[ -n "$nm_bin" ]]; then
+    if ! "$nm_bin" -D "$tmp_so" | grep "lynx_renderer_get_api" >/dev/null; then
       rm -f -- "$tmp_so"
       printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
       exit 1
     fi
-  fi
-  if [[ -n "$nm_bin" ]]; then
-    if ! "$nm_bin" -D "$tmp_so" | grep -q "lynx_renderer_get_api"; then
+  elif command -v readelf >/dev/null 2>&1; then
+    if ! readelf --dyn-syms -W "$tmp_so" | grep "lynx_renderer_get_api" >/dev/null; then
       rm -f -- "$tmp_so"
       printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
       exit 1
