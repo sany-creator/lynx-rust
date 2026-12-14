@@ -14,8 +14,7 @@ The workspace is organized into three strict library layers plus examples and bu
 |    examples/window-modal-demo  (macOS/Linux/Android Window/Modal)    |
 |    examples/dioxus-calculator  (dual-target: native + wasm32 guest)  |
 |    examples/wasm-runner        (host runner loading .wasm modules)   |
-|    examples/wasm-browser       (URL bar fetching & opening .wasm)    |
-|    examples/lynx-explorer      (dual-target: native + wasm32 guest)  |
+|    examples/lynx-explorer      (Wasm launcher + showcases, dual)     |
 |    examples/dioxus-native-demo / examples/native-demo                |
 +-----------------------------------+----------------------------------+
                                     |

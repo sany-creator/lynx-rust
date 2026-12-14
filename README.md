@@ -155,10 +155,7 @@ cargo run -p lynx-dioxus-calculator
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
-# Interactive Wasm browser (fetch http(s):// or local .wasm URLs)
-cargo run -p lynx-wasm-browser
-
-# Lynx Explorer — Home + Settings + Theme + interactive showcase gallery
+# Lynx Explorer — Wasm URL launcher + Settings + Theme + interactive showcase gallery
 cargo run -p lynx-explorer
 # Optional first arg jumps straight to a page: showcases, settings, view, layout,
 # text, scroll, css, animation, or image (e.g. `cargo run -p lynx-explorer -- image`).

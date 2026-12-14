@@ -155,10 +155,7 @@ cargo run -p lynx-dioxus-calculator
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-wasm-runner -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
-# Wasm 浏览器示例（输入 http(s):// 或本地 .wasm 地址自动下载并打开）
-cargo run -p lynx-wasm-browser
-
-# Lynx Explorer — 首页 + 设置 + 主题 + 交互式展示廊
+# Lynx Explorer — Wasm URL 加载器 + 设置 + 主题 + 交互式展示廊
 cargo run -p lynx-explorer
 # 可选首参直接跳转到某页面：showcases、settings、view、layout、text、scroll、css、animation 或 image
 # （例如 `cargo run -p lynx-explorer -- image`）。
