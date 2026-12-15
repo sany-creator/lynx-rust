@@ -904,3 +904,89 @@ fn element_query_extension_reads_live_tree_via_sign_id() {
     assert_eq!(host.drain_posted_tasks(), 1);
     renderer.destroy().unwrap();
 }
+
+#[test]
+fn reentrant_native_events_are_queued_and_delivered() {
+    struct App {
+        host: MockHost,
+        node: SignId,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Handler for App {
+        fn on_event(&mut self, _: &mut Context, event: Event<'_>) -> Result<(), Error> {
+            if let Event::Dom(dom) = event {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", dom.name, dom.tag));
+                if dom.name == "tap" {
+                    // Simulates a native operation emitting a DOM event synchronously while
+                    // the outer event callback is still on the stack.
+                    let report = self.host.dispatch_dom_event(
+                        self.node,
+                        "scroll",
+                        2,
+                        "application/json",
+                        b"{\"scrollTop\":42}",
+                    );
+                    assert_eq!(report.last_status, Status::Ok);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let host = MockHost::new();
+    let api = MockHost::api();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log_c = Arc::clone(&log);
+    let host_c = host.clone();
+    let node_slot = Arc::new(Mutex::new(None));
+    let node_slot_c = Arc::clone(&node_slot);
+
+    let renderer = api
+        .create_renderer(host.id(), move |ctx, _disp| {
+            let node = ctx.create_element("view")?;
+            ctx.append_child(ctx.root(), node)?;
+            ctx.add_event_listener(node, "tap", ListenerFlags::BUBBLE, 7)?;
+            ctx.add_event_listener(node, "scroll", ListenerFlags::BUBBLE, 8)?;
+            *node_slot_c.lock().unwrap() = Some(node);
+            Ok(App {
+                host: host_c,
+                node,
+                log: log_c,
+            })
+        })
+        .unwrap();
+    let node = node_slot.lock().unwrap().unwrap();
+
+    // Reentrant during `on_event_trampoline`.
+    let report = host.dispatch_dom_event(node, "tap", 1, "application/json", b"{}");
+    assert_eq!(report.last_status, Status::Ok);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["tap:7".to_owned(), "scroll:8".to_owned()]
+    );
+
+    // Reentrant during `task_trampoline` (e.g. `scroll` emitted by `invoke("scrollTo")`).
+    log.lock().unwrap().clear();
+    let host_c = host.clone();
+    renderer
+        .post(move |_ctx, _| {
+            let report = host_c.dispatch_dom_event(
+                node,
+                "scroll",
+                3,
+                "application/json",
+                b"{\"scrollTop\":708}",
+            );
+            assert_eq!(report.last_status, Status::Ok);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(host.drain_posted_tasks(), 1);
+    assert_eq!(*log.lock().unwrap(), vec!["scroll:8".to_owned()]);
+
+    renderer.destroy().unwrap();
+}

@@ -268,9 +268,21 @@ fn registry() -> MutexGuard<'static, MockRegistry> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Handle to a registered in-memory mock host. Dropping it unregisters the host.
+/// Handle to a registered in-memory mock host.
+///
+/// Clones share ownership; the host is unregistered when the last clone is dropped.
+#[derive(Clone)]
 pub struct MockHost {
     id: HostId,
+    _owner: std::sync::Arc<HostDropGuard>,
+}
+
+struct HostDropGuard(HostId);
+
+impl Drop for HostDropGuard {
+    fn drop(&mut self) {
+        unregister_host(self.0);
+    }
 }
 
 impl MockHost {
@@ -298,8 +310,10 @@ impl MockHost {
                 pending_unmounts: VecDeque::new(),
             },
         );
+        let id = HostId::new(raw).expect("nonzero mock host id");
         Self {
-            id: HostId::new(raw).expect("nonzero mock host id"),
+            id,
+            _owner: std::sync::Arc::new(HostDropGuard(id)),
         }
     }
 
@@ -788,39 +802,37 @@ impl Default for MockHost {
     }
 }
 
-impl Drop for MockHost {
-    fn drop(&mut self) {
-        let (pending_mount, cancelled, unmount, extra_unmounts) = {
-            let mut reg = registry();
-            if let Some(host) = reg.hosts.remove(&self.id.get()) {
-                let state = host.active_renderer.and_then(|r| reg.renderers.remove(&r));
-                if let Some(s) = state {
-                    let u = if s.mounted && s.app_state != 0 {
-                        Some(PendingUnmount {
-                            on_unmount: s.on_unmount,
-                            app_state: s.app_state,
-                        })
-                    } else {
-                        None
-                    };
-                    (s.pending_mount, s.pending_tasks, u, host.pending_unmounts)
+fn unregister_host(id: HostId) {
+    let (pending_mount, cancelled, unmount, extra_unmounts) = {
+        let mut reg = registry();
+        if let Some(host) = reg.hosts.remove(&id.get()) {
+            let state = host.active_renderer.and_then(|r| reg.renderers.remove(&r));
+            if let Some(s) = state {
+                let u = if s.mounted && s.app_state != 0 {
+                    Some(PendingUnmount {
+                        on_unmount: s.on_unmount,
+                        app_state: s.app_state,
+                    })
                 } else {
-                    (None, VecDeque::new(), None, host.pending_unmounts)
-                }
+                    None
+                };
+                (s.pending_mount, s.pending_tasks, u, host.pending_unmounts)
             } else {
-                (None, VecDeque::new(), None, VecDeque::new())
+                (None, VecDeque::new(), None, host.pending_unmounts)
             }
-        };
-        if let Some(m) = pending_mount {
-            cancel_mount(m);
+        } else {
+            (None, VecDeque::new(), None, VecDeque::new())
         }
-        cancel_tasks(cancelled);
-        if let Some(u) = unmount {
-            unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
-        }
-        for u in extra_unmounts {
-            unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
-        }
+    };
+    if let Some(m) = pending_mount {
+        cancel_mount(m);
+    }
+    cancel_tasks(cancelled);
+    if let Some(u) = unmount {
+        unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
+    }
+    for u in extra_unmounts {
+        unsafe { (u.on_unmount)(u.app_state as *mut c_void) };
     }
 }
 

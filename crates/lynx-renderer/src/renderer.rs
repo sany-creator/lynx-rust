@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem;
@@ -291,12 +293,60 @@ where
     _handler: PhantomData<fn() -> H>,
 }
 
+/// Owned copy of a native event that arrived while a renderer callback was still executing.
+///
+/// Programmatic operations such as `scrollTo` can synchronously emit DOM events (for example
+/// `scroll`) from inside a posted task's `invoke`. Those events must not be dropped by the
+/// reentrancy guard; they are queued here and delivered as soon as the outer callback returns.
+enum OwnedEvent {
+    Dom {
+        target: Option<SignId>,
+        current_target: SignId,
+        listener: ListenerId,
+        phase: EventPhase,
+        timestamp_ms: i64,
+        tag: u64,
+        name: String,
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+    InvokeResult {
+        tag: NonZeroU64,
+        result: Result<(String, Vec<u8>), Error>,
+    },
+}
+
+fn own_event(event: Event<'_>) -> Option<OwnedEvent> {
+    match event {
+        Event::Dom(dom) => Some(OwnedEvent::Dom {
+            target: dom.target,
+            current_target: dom.current_target,
+            listener: dom.listener,
+            phase: dom.phase,
+            timestamp_ms: dom.timestamp_ms,
+            tag: dom.tag,
+            name: dom.name.to_owned(),
+            content_type: dom.payload.content_type.to_owned(),
+            bytes: dom.payload.bytes.to_vec(),
+        }),
+        Event::InvokeResult(invoke) => Some(OwnedEvent::InvokeResult {
+            tag: invoke.tag,
+            result: match invoke.result {
+                Ok(payload) => Ok((payload.content_type.to_owned(), payload.bytes.to_vec())),
+                Err(err) => Err(err),
+            },
+        }),
+        Event::Unknown(_) => None,
+    }
+}
+
 /// TASM-thread-exclusive state created in `on_mount_trampoline` and dropped in
 /// `on_unmount_trampoline` strictly on the TASM thread.
 struct AppState<H: Handler> {
     in_callback: AtomicBool,
     poisoned: AtomicBool,
     owner: ThreadId,
+    pending_events: RefCell<VecDeque<OwnedEvent>>,
     ctx: Context,
     handler: H,
 }
@@ -943,6 +993,7 @@ where
                 in_callback: AtomicBool::new(false),
                 poisoned: AtomicBool::new(false),
                 owner: thread::current().id(),
+                pending_events: RefCell::new(VecDeque::new()),
                 ctx,
                 handler,
             });
@@ -960,6 +1011,68 @@ where
             *sync_mount_error.lock().unwrap_or_else(|p| p.into_inner()) =
                 Some(Error::new(Status::Panic, "panic inside on_mount"));
             sys::LYNX_STATUS_PANIC
+        }
+    }
+}
+
+/// Delivers events that arrived reentrantly while an outer renderer callback held the
+/// callback guard. Runs on the TASM thread with exclusive access to `ctx` / `handler`.
+unsafe fn drain_pending_events<H: Handler>(ptr: *mut AppState<H>) -> Result<(), Error> {
+    loop {
+        let next = unsafe { (&*ptr).pending_events.borrow_mut().pop_front() };
+        let Some(event) = next else {
+            return Ok(());
+        };
+        // SAFETY: only called on the owner thread while `in_callback` is held.
+        let ctx = unsafe { &mut *ptr::addr_of_mut!((*ptr).ctx) };
+        let handler = unsafe { &mut *ptr::addr_of_mut!((*ptr).handler) };
+        match event {
+            OwnedEvent::Dom {
+                target,
+                current_target,
+                listener,
+                phase,
+                timestamp_ms,
+                tag,
+                name,
+                content_type,
+                bytes,
+            } => {
+                let event = Event::Dom(DomEvent {
+                    target,
+                    current_target,
+                    listener,
+                    phase,
+                    timestamp_ms,
+                    tag,
+                    name: &name,
+                    payload: Payload {
+                        content_type: &content_type,
+                        bytes: &bytes,
+                    },
+                    // The native dispatch already completed before deferred delivery, so
+                    // propagation actions cannot affect it; deferred events are delivered
+                    // as observation-only callbacks.
+                    out_actions: None,
+                });
+                handler.on_event(ctx, event)?;
+            }
+            OwnedEvent::InvokeResult { tag, result } => {
+                let event = match &result {
+                    Ok((content_type, bytes)) => Event::InvokeResult(InvokeResult {
+                        tag,
+                        result: Ok(Payload {
+                            content_type,
+                            bytes,
+                        }),
+                    }),
+                    Err(err) => Event::InvokeResult(InvokeResult {
+                        tag,
+                        result: Err(err.clone()),
+                    }),
+                };
+                handler.on_event(ctx, event)?;
+            }
         }
     }
 }
@@ -984,7 +1097,18 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return sys::LYNX_STATUS_REENTRANT;
+            // Native operations such as `invoke("scrollTo")` can synchronously emit DOM
+            // events while this thread is already inside a renderer callback. Copy and
+            // queue the event; the outer callback drains it once it regains exclusive
+            // access to `ctx` / `handler`.
+            let event = match decode_event(raw_event) {
+                Ok(event) => event,
+                Err(err) => return err.status.to_raw(),
+            };
+            if let Some(event) = own_event(event) {
+                (*ptr).pending_events.borrow_mut().push_back(event);
+            }
+            return sys::LYNX_STATUS_OK;
         }
         let _guard = ReentryGuard(in_callback);
 
@@ -1009,7 +1133,14 @@ unsafe extern "C" fn on_event_trampoline<H: Handler>(
         let outcome = catch_unwind(AssertUnwindSafe(|| handler.on_event(ctx, event)));
 
         match outcome {
-            Ok(Ok(())) => sys::LYNX_STATUS_OK,
+            Ok(Ok(())) => match catch_unwind(AssertUnwindSafe(|| drain_pending_events(ptr))) {
+                Ok(Ok(())) => sys::LYNX_STATUS_OK,
+                Ok(Err(err)) => err.status.to_raw(),
+                Err(_) => {
+                    (*ptr::addr_of!((*ptr).poisoned)).store(true, Ordering::Release);
+                    sys::LYNX_STATUS_PANIC
+                }
+            },
             Ok(Err(err)) => err.status.to_raw(),
             Err(_) => {
                 (*ptr::addr_of!((*ptr).poisoned)).store(true, Ordering::Release);
@@ -1083,6 +1214,13 @@ unsafe extern "C" fn task_trampoline<H, F>(
         let outcome = catch_unwind(AssertUnwindSafe(|| task(ctx, handler)));
         if outcome.is_err() {
             (*ptr::addr_of!((*ptr).poisoned)).store(true, Ordering::Release);
+        } else {
+            // Deliver events emitted synchronously by native operations inside the task
+            // (e.g. `scroll` triggered by `invoke("scrollTo")`).
+            let drained = catch_unwind(AssertUnwindSafe(|| drain_pending_events(ptr)));
+            if !matches!(drained, Ok(Ok(()))) {
+                (*ptr::addr_of!((*ptr).poisoned)).store(true, Ordering::Release);
+            }
         }
     }
 }
