@@ -81,7 +81,14 @@ fn main() {
             .join(target.platform)
             .join(target.lib_name);
         let local_dylib = repo_root.join(target.local_out_rel);
-        if prebuilt_dylib.is_file() || local_dylib.is_file() {
+        if prebuilt_dylib.is_file() {
+            // Re-run this build script if the cached SDK disappears or changes, so `cargo run`
+            // can auto-fetch again instead of reusing a stale build-script result.
+            println!("cargo:rerun-if-changed={}", prebuilt_dylib.display());
+            return;
+        }
+        if local_dylib.is_file() {
+            println!("cargo:rerun-if-changed={}", local_dylib.display());
             return;
         }
 
@@ -100,6 +107,9 @@ fn main() {
                 return;
             }
             fetch_via_monorepo_script(&repo_root, &fetch_script, target.platform);
+            if prebuilt_dylib.is_file() {
+                println!("cargo:rerun-if-changed={}", prebuilt_dylib.display());
+            }
             return;
         }
     }
