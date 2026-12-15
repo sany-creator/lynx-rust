@@ -1,0 +1,16 @@
+[package]
+name = "lynx-dioxus-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Collection of small Dioxus examples migrated to lynx-dioxus"
+
+[dependencies]
+lynx-dioxus.workspace = true
+
+[dev-dependencies]
+lynx-renderer.workspace = true
