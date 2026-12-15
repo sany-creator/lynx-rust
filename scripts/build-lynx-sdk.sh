@@ -573,8 +573,20 @@ EOF
     source tools/envsetup.sh
     set -u
     gn gen out/clay_linux --root-target=//platform/linux:linux
-    ninja -C out/clay_linux platform/linux:linux lynx-cssc
+    ninja -C out/clay_linux platform/linux:linux
   )
+
+  printf '==> Building Linux host lynx-cssc\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/lynx-cssc --args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+    ninja -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc"
 
   local lib_src="$out_dir/liblynx.so"
   local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
@@ -590,7 +602,7 @@ EOF
   fi
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
-  stage_host_cssc "$platform_id" "$out_dir/lynx-cssc" "lynx-cssc"
+  stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
   update_current_symlink
 
   printf '==> Staged Linux SDK at %s\n' "$dst"
@@ -684,8 +696,20 @@ GNARGS
     source tools/envsetup.sh
     set -u
     "$gn_exe" gen out/clay_windows --root-target=//platform/windows:windows
-    "$ninja_exe" -C out/clay_windows platform/windows:windows lynx-cssc
+    "$ninja_exe" -C out/clay_windows platform/windows:windows
   )
+
+  printf '==> Building Windows host lynx-cssc.exe\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    "$gn_exe" gen out/lynx-cssc --args='target_cpu="x64" is_debug=false use_flutter_cxx=false is_clang=true enable_unittests=true'
+    "$ninja_exe" -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc.exe"
 
   local dll_src="$out_dir/lynx.dll"
   local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
@@ -698,7 +722,7 @@ GNARGS
   cp -- "$dll_src" "$dst/lynx.dll"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "windows-x64"
-  stage_host_cssc "windows-x64" "$out_dir/lynx-cssc.exe" "lynx-cssc.exe"
+  stage_host_cssc "windows-x64" "$cssc_src" "lynx-cssc.exe"
   update_current_symlink
 
   printf '==> Staged Windows SDK at %s\n' "$dst"
