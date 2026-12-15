@@ -181,10 +181,16 @@ fn main() {
 }
 
 fn fetch_via_monorepo_script(repo_root: &Path, fetch_script: &Path, platform: &str) {
+    let tag = env::var("LYNX_SDK_TAG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_SDK_TAG.to_owned());
     let status = Command::new("bash")
         .arg(fetch_script)
         .arg("--platform")
         .arg(platform)
+        .arg("--tag")
+        .arg(&tag)
         .current_dir(repo_root)
         .status();
 
