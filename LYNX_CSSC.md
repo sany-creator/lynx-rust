@@ -10,14 +10,15 @@ The prebuilt SDK release publishes the compiler as a host-platform archive:
 ```text
 lynx-cssc-macos-arm64.tar.gz
 lynx-cssc-linux-x86_64.tar.gz
-lynx-cssc-windows-x64.tar.gz
 ```
 
-`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` (or `lynx-cssc.exe` on Windows) is fetched together with
+`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` is fetched together with
 the runtime SDK by `scripts/fetch-lynx-sdk.sh` (or automatically by the
 `lynx-host` build script), so ordinary applications do not need to initialize
 `third_party/lynx` or build the C++ host tool. `scripts/build-lynx-sdk.sh`
-builds `lynx-cssc` alongside `libLynx` and packages the host archive.
+builds `lynx-cssc` alongside `libLynx` and packages the host archive on
+macOS/Linux. Windows currently needs an explicit `LYNX_CSSC` or a local build
+because the Lynx binary encoder used by `lynx-cssc` is not yet Windows-compatible.
 
 `crates/lynx-css-build` resolves the compiler in this order:
 

@@ -185,6 +185,12 @@ host_binary_name() {
 fetch_host_cssc() {
   local host_id slot asset dst binary
   host_id="$(host_platform_id)" || return 0
+  case "$host_id" in
+    windows-*)
+      printf '==> Prebuilt host lynx-cssc is not available for %s; set LYNX_CSSC or build it locally.\n' "$host_id"
+      return 0
+      ;;
+  esac
   binary="$(host_binary_name "$host_id")"
   slot="host-${host_id}"
   asset="lynx-cssc-${host_id}.tar.gz"
