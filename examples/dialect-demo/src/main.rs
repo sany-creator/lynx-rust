@@ -1,61 +1,16 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod components;
+mod corridor;
 
 use components::{
     ButtonVariant, DialectButton, DialectCheckbox, DialectProgress, DialectRadio,
     DialectSegmentedControl, DialectSwitch, DialectTabs, DialectTextField,
 };
+use corridor::{Corridor, Platform};
 use lynx_dioxus::prelude::*;
 use lynx_dioxus::{DioxusApp, WindowConfig};
 
 const DIALECT_CSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dialect.lynx.css"));
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Platform {
-    MacOS26,
-    MacOS15,
-    Win11,
-    Win10,
-    WinXP,
-    Gnome,
-}
-
-impl Platform {
-    const ALL: &[Platform] = &[
-        Platform::MacOS26,
-        Platform::MacOS15,
-        Platform::Win11,
-        Platform::Win10,
-        Platform::WinXP,
-        Platform::Gnome,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Platform::MacOS26 => "macOS 26",
-            Platform::MacOS15 => "macOS 15",
-            Platform::Win11 => "Win 11",
-            Platform::Win10 => "Win 10",
-            Platform::WinXP => "Win XP",
-            Platform::Gnome => "GNOME",
-        }
-    }
-
-    fn theme_class(self) -> &'static str {
-        match self {
-            Platform::MacOS26 => "theme-macos",
-            Platform::MacOS15 => "theme-macos15",
-            Platform::Win11 => "theme-win11",
-            Platform::Win10 => "theme-win10",
-            Platform::WinXP => "theme-winxp",
-            Platform::Gnome => "theme-gnome",
-        }
-    }
-
-    fn supports_dark(self) -> bool {
-        !matches!(self, Platform::WinXP)
-    }
-}
 
 #[derive(Clone, Copy)]
 struct InitialTheme {
@@ -69,13 +24,27 @@ fn main() {
         return;
     }
 
-    lynx_host::run_window(
-        WindowConfig::default()
-            .with_title("Dialect UI × lynx-rust")
-            .with_size(640.0, 760.0)
-            .with_min_size(480.0, 560.0),
-        DioxusApp::new(Gallery).with_compiled_css(DIALECT_CSS),
-    );
+    let gallery_mode = std::env::args().skip(1).any(|arg| arg == "gallery");
+    if gallery_mode {
+        lynx_host::run_window(
+            WindowConfig::default()
+                .with_title("Dialect UI × lynx-rust")
+                .with_size(640.0, 760.0)
+                .with_min_size(480.0, 560.0),
+            DioxusApp::new(Gallery).with_compiled_css(DIALECT_CSS),
+        );
+    } else {
+        lynx_host::run_window(
+            WindowConfig::default()
+                .with_title("回忆走廊 · Dialect × lynx-rust")
+                .with_size(760.0, 760.0)
+                .with_resizable(false),
+            DioxusApp::new(Corridor).with_compiled_css(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/dialect.lynx.css"
+            ))),
+        );
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -84,18 +53,19 @@ fn capture_snapshots(out_dir: &str) {
     std::fs::create_dir_all(dir).expect("create snapshot dir");
 
     let cases = [
-        ("macos26-light.png", Platform::MacOS26, false),
-        ("macos26-dark.png", Platform::MacOS26, true),
-        ("win11-light.png", Platform::Win11, false),
-        ("winxp-light.png", Platform::WinXP, false),
-        ("gnome-dark.png", Platform::Gnome, true),
+        ("corridor-winxp-light.png", Platform::WinXP, false),
+        ("corridor-win10-light.png", Platform::Win10, false),
+        ("corridor-win11-dark.png", Platform::Win11, true),
+        ("corridor-macos15-dark.png", Platform::MacOS15, true),
+        ("corridor-macos26-light.png", Platform::MacOS26, false),
+        ("corridor-gnome-dark.png", Platform::Gnome, true),
     ];
 
     for (filename, platform, dark) in cases {
-        let app = DioxusApp::new(Gallery)
+        let app = DioxusApp::new(Corridor)
             .with_compiled_css(DIALECT_CSS)
-            .with_context(InitialTheme { platform, dark });
-        let frame = lynx_host::render_headless(640, 760, 2.0, app)
+            .with_context(corridor::InitialCorridor { platform, dark });
+        let frame = lynx_host::render_headless(760, 760, 2.0, app)
             .unwrap_or_else(|e| panic!("headless render failed for {filename}: {e}"));
         let path = dir.join(filename);
         write_rgba_png(&path, frame.width, frame.height, &frame.rgba);
@@ -195,7 +165,7 @@ fn Gallery() -> Element {
     let mut seg_idx = use_signal(|| 1usize);
     let mut tab_idx = use_signal(|| 0usize);
     let mut progress = use_signal(|| 62.0f64);
-    let mut field_focused = use_signal(|| false);
+    let mut field_name = use_signal(String::new);
 
     let current_platform = platform();
     let is_dark = dark() && current_platform.supports_dark();
@@ -373,10 +343,9 @@ fn Gallery() -> Element {
                 p { class: "gallery-section-title", "TEXT FIELD" }
                 DialectTextField {
                     label: "Workspace name".to_string(),
-                    value: if field_focused() { "lynx-rust".to_string() } else { String::new() },
-                    placeholder: "Click to toggle focus state".to_string(),
-                    focused: field_focused(),
-                    onclick: move |_| field_focused.toggle(),
+                    value: field_name(),
+                    placeholder: "Type a workspace name".to_string(),
+                    oninput: move |value| field_name.set(value),
                 }
             }
 

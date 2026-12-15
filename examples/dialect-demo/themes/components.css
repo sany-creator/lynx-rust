@@ -683,3 +683,297 @@
   color: var(--ui-text-2);
   font-size: 11px;
 }
+
+/* ============================================================
+   Latest upstream (dialect-ui 0.1.3) additions, adapted for LynxEngine.
+   Unsupported Web-only features (pseudo elements, :is/:has, mask, native
+   range/webkit scrollbars) are replaced with classes / child nodes.
+   ============================================================ */
+
+/* ---------------- Panel / demo layout (base.css) ---------------- */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 16px;
+  background-color: transparent;
+  color: var(--ui-text);
+  font-size: var(--ui-font-size);
+}
+
+.group {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.group__title {
+  color: var(--ui-text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.row--tight {
+  gap: 12px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+/* ---------------- Multiline text field ---------------- */
+
+.field__input--multiline {
+  height: auto;
+  min-height: var(--textarea-min-h, 72px);
+  padding: var(--textarea-py, 8px) var(--field-px);
+  border-color: var(--textarea-border, var(--field-border));
+}
+
+/* ---------------- Select ---------------- */
+
+.select {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 220px;
+}
+
+.select__button {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--select-h);
+  min-width: 140px;
+  padding: 0 var(--select-pr, var(--select-px)) 0 var(--select-px);
+  border-width: var(--select-border-w);
+  border-style: solid;
+  border-color: var(--select-border);
+  border-radius: var(--select-radius);
+  background: var(--select-bg);
+  box-shadow: var(--select-shadow, none);
+  transition:
+    background-color var(--ui-duration) var(--ui-ease),
+    border-color var(--ui-duration) var(--ui-ease);
+}
+
+.select__button:hover,
+.select__button.s-hover {
+  background: var(--select-bg-hover, var(--select-bg));
+  border-color: var(--select-border-hover, var(--select-border));
+}
+
+.select__button:active,
+.select__button.s-active,
+.select__button.s-open {
+  background: var(--select-bg-active, var(--select-bg));
+  border-color: var(--select-border-active, var(--select-border));
+}
+
+.select__button.s-disabled {
+  background: var(--select-bg-disabled, var(--disabled-bg));
+  border-color: var(--select-border-disabled, var(--disabled-border));
+}
+
+.select__value {
+  color: var(--select-fg, var(--ui-text));
+  font-size: var(--ui-font-size);
+  white-space: nowrap;
+}
+
+.select__chevron {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--select-arrow-w, 0px);
+  height: 100%;
+  padding-left: var(--select-arrow-pad, 0px);
+  border-left-width: var(--select-arrow-sep-w, 0px);
+  border-left-style: solid;
+  border-left-color: var(--select-arrow-sep, transparent);
+  background: var(--select-arrow-bg, transparent);
+  box-shadow: var(--select-arrow-shadow, none);
+  color: var(--select-chevron);
+}
+
+.select__chevron-glyph {
+  color: inherit;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.select__button.s-disabled .select__chevron {
+  color: var(--select-chevron-disabled, var(--select-chevron));
+}
+
+/* ---------------- Menu (dropdown) ---------------- */
+
+.menu {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  padding: var(--menu-pad);
+  border-width: var(--menu-border-w);
+  border-style: solid;
+  border-color: var(--menu-border);
+  border-radius: var(--menu-radius);
+  background: var(--menu-bg);
+  box-shadow: var(--menu-shadow);
+}
+
+.menu__item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  height: var(--menu-item-h);
+  padding: 0 var(--menu-item-pad-x);
+  border-radius: var(--menu-item-radius);
+  color: var(--menu-fg);
+  font-size: var(--menu-item-font-size);
+  white-space: nowrap;
+}
+
+.menu__item:hover {
+  background: var(--menu-item-hover-bg);
+  color: var(--menu-item-hover-fg, var(--menu-fg));
+}
+
+.menu__item.s-selected {
+  background: var(--menu-item-selected-bg);
+  color: var(--menu-item-selected-fg);
+}
+
+.menu__item.s-disabled {
+  background: transparent;
+  color: var(--menu-item-disabled-fg, var(--ui-text-disabled));
+}
+
+.menu__separator {
+  height: var(--menu-sep-h, 1px);
+  margin: var(--menu-sep-margin, 4px 8px);
+  background-color: var(--menu-sep-color, rgba(0, 0, 0, 0.12));
+  box-shadow: var(--menu-sep-shadow, none);
+}
+
+.menu__shortcut {
+  margin-left: auto;
+  padding-left: 24px;
+  color: var(--menu-shortcut-fg, var(--menu-fg));
+  opacity: var(--menu-shortcut-opacity, 1);
+}
+
+/* ---------------- Slider (custom Lynx track/thumb) ---------------- */
+
+.slider-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.slider {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 220px;
+  height: var(--slider-h, 24px);
+}
+
+.slider__track {
+  position: relative;
+  width: 100%;
+  height: var(--slider-track-h, 4px);
+  border-radius: var(--slider-track-radius, 999px);
+  background-color: var(--slider-track);
+  box-shadow: var(--slider-track-shadow, none), inset 0 0 0 var(--slider-track-edge-w, 0px) var(--slider-track-edge, transparent);
+}
+
+.slider__fill {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  bottom: 0px;
+  border-radius: var(--slider-track-radius, 999px);
+  background-color: var(--slider-fill);
+  box-shadow: inset 0 0 0 var(--slider-track-edge-w, 0px) var(--slider-track-edge, transparent);
+}
+
+.slider__thumb {
+  position: absolute;
+  top: 50%;
+  width: var(--slider-thumb-w, var(--slider-thumb, 20px));
+  height: var(--slider-thumb-h, var(--slider-thumb, 20px));
+  border-width: var(--slider-thumb-border-w, 0px);
+  border-style: solid;
+  border-color: var(--slider-thumb-border, transparent);
+  border-radius: var(--slider-thumb-radius, 999px);
+  background-color: var(--slider-thumb-bg);
+  box-shadow: var(--slider-thumb-shadow, none);
+  transform: translate(-50%, -50%);
+}
+
+.slider__zone {
+  position: absolute;
+  top: 0px;
+  bottom: 0px;
+  height: 100%;
+}
+
+.slider__value {
+  margin-left: 12px;
+  min-width: 32px;
+  color: var(--ui-text-2);
+  font-size: 12px;
+}
+
+/* ---------------- Tooltip (tap/hover anchored bubble) ---------------- */
+
+.tooltip-anchor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.tooltip {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  margin-top: 6px;
+  padding: var(--tooltip-pad-y, 5px) 9px;
+  border-width: var(--tooltip-border-w, 0px);
+  border-style: solid;
+  border-color: var(--tooltip-border, transparent);
+  border-radius: var(--tooltip-radius, 6px);
+  background-color: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  box-shadow: var(--tooltip-shadow, none);
+}
+
+.tooltip__text {
+  color: var(--tooltip-fg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ---------------- Indeterminate progress sample ---------------- */
+
+.progress--indeterminate .progress__fill {
+  width: 42%;
+}
