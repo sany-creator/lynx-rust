@@ -169,6 +169,19 @@ Build the Android demo APK (`arm64-v8a`, requires JDK 11, Android SDK 33, NDK r2
 (cd examples/android && ./gradlew :app:assembleDebug)
 ```
 
+### Package a macOS `.app` bundle
+
+On macOS, package any workspace binary that uses `lynx-host` into a self-contained `.app` with `libLynx.dylib` in `Contents/Frameworks` and `icudtl.dat` in `Contents/Resources`:
+
+```bash
+cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator"
+# -> target/macos-package/Lynx Calculator.app
+
+cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" --run
+```
+
+`cargo package-macos` is a Cargo alias for `cargo xtask package-macos` (configured in `.cargo/config.toml`). The bundle is ad-hoc signed by default and can be copied outside the repository (the runtime loader prefers `Contents/Frameworks` and `Contents/Resources`). Use `--output-dir`, `--dylib` / `--icu`, `--sign-identity`, `--skip-build`, or `--skip-sign` as needed; pass extra cargo flags after `--` (for example `-- --locked`). Run `cargo package-macos --help` for all options.
+
 ## How It Works (In Brief)
 
 Rather than embedding a JS engine or serializing a virtual DOM over a bridge, `lynx-rust` connects Rust directly to LynxEngine's Fiber element tree through a minimal 20-primitive C ABI:

@@ -9,6 +9,7 @@ members = [
   "crates/lynx-dioxus",
   "crates/lynx-css-build",
   "tools/stylist-lynx-cssc",
+  "xtask",
   "examples/native-demo",
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",

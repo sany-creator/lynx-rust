@@ -169,6 +169,19 @@ cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
 (cd examples/android && ./gradlew :app:assembleDebug)
 ```
 
+### 打包 macOS `.app`
+
+在 macOS 上，可以把任意使用 `lynx-host` 的 workspace 二进制打成自包含的 `.app`，自动把 `libLynx.dylib` 放入 `Contents/Frameworks`、`icudtl.dat` 放入 `Contents/Resources`：
+
+```bash
+cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator"
+# -> target/macos-package/Lynx Calculator.app
+
+cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" --run
+```
+
+`cargo package-macos` 是 `cargo xtask package-macos` 的 Cargo alias（配置在 `.cargo/config.toml`）。默认使用 ad-hoc 签名，产物可复制到仓库外运行（`lynx-host` 的运行时加载会优先使用 `Contents/Frameworks` 与 `Contents/Resources`）。支持 `--output-dir`、`--dylib` / `--icu`、`--sign-identity`、`--skip-build`、`--skip-sign`，`--` 之后的参数会透传给 `cargo build`（例如 `-- --locked`）。完整选项见 `cargo package-macos --help`。
+
 ## 实现思路简介
 
 `lynx-rust` 不嵌入 JS 引擎，也不在跨语言边界上做虚拟 DOM 批处理序列化，而是通过极简的 20 原语 C ABI 将 Rust 直接接到 LynxEngine 的 Fiber 节点引擎上：

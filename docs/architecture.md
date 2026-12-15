@@ -103,6 +103,7 @@ The canonical list is always [`patches/lynx/series`](../patches/lynx/series); up
 - `crates/lynx-host/build.rs` automatically downloads and verifies the matching desktop SDK on first build (set `LYNX_SDK_NO_AUTO_FETCH=1` to disable, or override with `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`).
 - `lynx-build-support` centralizes build-script resolution: `LYNX_OFFLINE=1` (or `CARGO_NET_OFFLINE`) disables all network access and fails with actionable errors when artifacts are missing; `LYNX_CACHE_DIR` overrides `<workspace>/.deps`. `lynx-wasm` caches built `libiwasm.a` per WAMR revision/target under `.deps/wamr/` and accepts a prebuilt `LYNX_WAMR_LIB_DIR` / `LYNX_WAMR_CACHE_DIR` override.
 - `scripts/check-architecture.sh` enforces crate dependency boundaries (run as part of `scripts/verify.sh`), and `crates/lynx-renderer-sys/tests/header_layout.rs` compiles a C probe against `include/lynx_renderer.h` to catch Rust FFI layout/constant drift.
+- The `xtask` crate plus `.cargo/config.toml` aliases (`cargo package-macos` / `cargo xtask package-macos`) assemble a self-contained macOS `.app` bundle (`Contents/MacOS/<binary>`, `Contents/Frameworks/libLynx.dylib`, `Contents/Resources/icudtl.dat`, ad-hoc signed by default). The macOS loader already prefers `Contents/Frameworks/libLynx.dylib` and `Contents/Resources/icudtl.dat`, so bundled apps run without the repository or `.deps` cache.
 - To build the SDK locally:
 
 ```bash

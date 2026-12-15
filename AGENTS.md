@@ -14,7 +14,7 @@ Keep the three layers strictly separated:
 3. **Page Runtime Layer** (peer `impl Mountable` crates):
    - `crates/lynx-dioxus` — static Dioxus 0.7 pages (depends on `lynx-dom` and, on non-`wasm32` targets, `lynx-host` to expose `launch` / `launch_with_config`).
    - `crates/lynx-wasm` — dynamic Wasm pages executed via embedded WAMR Fast-Interp (host verifies the guest `lynx_wasm_abi_version()` handshake: same major accepted across minor versions, cross-major rejected; keep changes within a major backward compatible).
-4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum, cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI.
+4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum, cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI. The workspace-local `xtask` crate (aliased in `.cargo/config.toml`) provides `cargo package-macos` / `cargo xtask package-macos` to assemble a self-contained signed macOS `.app` bundle.
 
 ## LynxEngine Patch Series (`patches/lynx/`)
 
