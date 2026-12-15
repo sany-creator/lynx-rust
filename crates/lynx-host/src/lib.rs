@@ -7,8 +7,29 @@
 //!   (static `DioxusApp`, dynamic `WasmApp`, or a raw mount closure).
 //! - [`WindowHandle::replace`] / [`WindowHandle::close`]: hot-replaces the page inside the same
 //!   window/activity or closes it.
-//! - [`Host::attach`]: attaches directly to an externally managed `LynxView` (`host_token`) when
+//! - `Host::attach`: attaches directly to an externally managed `LynxView` (`host_token`) when
 //!   embedding into an existing native app.
+//!
+//! # First-frame-direct presentation
+//!
+//! On macOS and Linux the built-in desktop backends keep a newly opened window hidden until its
+//! first rendered frame has been produced and presented, so the first visible frame is page
+//! content rather than an empty/background flash. This guarantee lives in the host layer and
+//! applies to every [`Mountable`] page runtime (static `DioxusApp`, dynamic `WasmApp`, or raw
+//! handlers):
+//! - **macOS** (`Window` / `Dialog`): the window stays at `alphaValue = 0` until the first
+//!   `OnFrameRasterized` frame-timing callback, which runs after the frame is committed to the
+//!   view's layer. There is no fixed startup timeout. If the loaded `libLynx.dylib` does not
+//!   export the frame-timing client bindings, the window is shown immediately. Native `Sheet`
+//!   windows use AppKit's `beginSheet` animation path and are not alpha-gated.
+//! - **Linux**: windows are created with `with_visible(false)`. `softbuffer` windows are revealed
+//!   after a complete software frame has been stored and presented into the hidden surface; EGL/GL
+//!   windows are revealed on the main thread after the first successful `on_gl_present`
+//!   (`eglSwapBuffers`) callback. There is no fixed startup timeout.
+//! - **Android**: presentation is owned by `LynxHostActivity` and the platform `LynxView`.
+//!
+//! Custom [`HostBackend`] implementations own their own window visibility policy. Platform notes
+//! and capability details are also in `crates/lynx-host/README.md`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -197,6 +218,10 @@ pub trait HostBackend: Send + Sync {
     }
 
     /// Opens a window/activity for `id` and mounts `page`.
+    ///
+    /// The built-in macOS/Linux backends keep the window hidden until the first rendered frame is
+    /// presented (see the crate-level documentation); custom backends choose their own visibility
+    /// policy.
     fn open(&self, id: u64, config: WindowConfig, page: Page) -> Result<(), Error>;
 
     /// Replaces the page mounted in existing window/activity `id`.

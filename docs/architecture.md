@@ -71,7 +71,7 @@ The workspace is organized into three strict library layers plus examples and bu
 | **Core (FFI)** | [`crates/lynx-renderer-sys`](../crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](native-renderer-api.md) |
 | **Core (Safe)** | [`crates/lynx-renderer`](../crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](../crates/lynx-renderer/README.md) |
 | **DOM Bridge** | [`crates/lynx-dom`](../crates/lynx-dom) | Framework-agnostic tag/event/UA mappings and `DomBridge` consolidated `NodeState` bookkeeping | — |
-| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`) | — |
+| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`); desktop backends guarantee first-frame-direct window reveal | [Host README](../crates/lynx-host/README.md) |
 | **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy, WAMR cache support | — |
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
