@@ -36,26 +36,29 @@ lynx_commit_sha() {
 }
 
 patches_sha256() {
-  local series="$ROOT_DIR/patches/lynx/series"
-  if [[ ! -f "$series" ]]; then
-    printf 'Missing %s\n' "$series" >&2
-    exit 1
-  fi
+  local patch_dir series patch_file patch_name
   {
-    printf 'series\n'
-    cat -- "$series"
-    while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
-      patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
-      patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
-      [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
-      local patch_file="$ROOT_DIR/patches/lynx/$patch_name"
-      if [[ ! -f "$patch_file" ]]; then
-        printf 'Missing patch listed in series: %s\n' "$patch_file" >&2
+    for patch_dir in lynx lynx-buildroot; do
+      series="$ROOT_DIR/patches/$patch_dir/series"
+      if [[ ! -f "$series" ]]; then
+        printf 'Missing %s\n' "$series" >&2
         exit 1
       fi
-      printf '\n--- %s ---\n' "$patch_name"
-      cat -- "$patch_file"
-    done <"$series"
+      printf 'series %s\n' "$patch_dir"
+      cat -- "$series"
+      while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+        patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
+        patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
+        [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
+        patch_file="$ROOT_DIR/patches/$patch_dir/$patch_name"
+        if [[ ! -f "$patch_file" ]]; then
+          printf 'Missing patch listed in series: %s\n' "$patch_file" >&2
+          exit 1
+        fi
+        printf '\n--- patches/%s/%s ---\n' "$patch_dir" "$patch_name"
+        cat -- "$patch_file"
+      done <"$series"
+    done
     if [[ -f "$ROOT_DIR/scripts/build-lynx-sdk.sh" ]]; then
       printf '\n--- scripts/build-lynx-sdk.sh ---\n'
       cat -- "$ROOT_DIR/scripts/build-lynx-sdk.sh"

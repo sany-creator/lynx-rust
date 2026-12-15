@@ -1,8 +1,8 @@
 # Lynx native renderer patch series
 
 This directory contains the clean-slate native renderer patch series applied to
-the pinned upstream Lynx source. The maintained series is the 3 patches
-`0001-0003` listed in `series`.
+the pinned upstream Lynx source. The maintained series is the ordered list in
+`series`.
 
 ## Base Revision
 
@@ -46,6 +46,33 @@ the pinned upstream Lynx source. The maintained series is the 3 patches
    - Adds `LynxShell::CanRunOnTasmThreadNow()`, `LynxJNI` native bindings, and
      `LynxView` / `LynxTemplateRender` host registration and teardown adapted
      to upstream's `LynxJNI.java` and `mNativeShellLifecycleLock` lifecycle.
+4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch`
+   - Adds Clay embedder host C API (`lynx_view_register_native_renderer_host`)
+     and exports `lynx_renderer_*` from the macOS dylib.
+5. `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch`
+   - Downgrades routine teardown lifecycle logs (`ElementManager::WillDestroy`,
+     `LayoutContext::UnlinkNode*`) from `LOGE`.
+6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch`
+   - Downgrades the missing-view log in Clay `ViewContext::RemoveView` to
+     `FML_DLOG`.
+7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch`
+   - Releases the Clay `ServiceManager` before `EmbedderThreadHost` teardown so
+     `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`.
+8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch`
+   - Drains and destroys pending closures in
+     `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting
+     `thread_host_destroyed_ = true`.
+9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch`
+   - Enables default `PageConfig` CSS and layout features in `NativeRenderer`.
+10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch`
+    - Links `third_party/napi:env` into the Windows lite build so `core/shell`'s
+      `Napi::` wrapper references resolve when `enable_napi_binding = false`.
+11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch`
+    - Adds the GNU version script for exporting only the public C API from
+      `liblynx.so` and links the Linux target with it.
+
+Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
+are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
 
 ## Applying & Testing
 

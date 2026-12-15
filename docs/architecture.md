@@ -94,14 +94,15 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` — Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`
 9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch` — Enable default `PageConfig` CSS and layout features in the native renderer
 10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` — Link `third_party/napi:env` into the Windows lite build so `core/shell`'s `Napi::` wrapper references resolve when `enable_napi_binding = false`
+11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch` — Restrict Linux `liblynx.so` dynamic exports to the public C API via a GNU version script
 
-The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes.
+The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
 
 ## Prebuilt SDK Delivery & CI
 
-`scripts/lynx-sdk-tag.sh` computes a content-addressed SDK tag (`lynx-sdk-<lynx_sha8>-<patches_sha8>`) from `third_party/lynx` HEAD and `patches/lynx/series` + all listed patches.
+`scripts/lynx-sdk-tag.sh` computes a content-addressed SDK tag (`lynx-sdk-<lynx_sha8>-<patches_sha8>`) from `third_party/lynx` HEAD plus `patches/lynx/` and `patches/lynx-buildroot/` series and all listed patches.
 
-- On changes to `third_party/lynx` or `patches/lynx/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
+- On changes to `third_party/lynx`, `patches/lynx/`, or `patches/lynx-buildroot/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
 - `crates/lynx-host/build.rs` automatically downloads and verifies the matching desktop SDK on first build (set `LYNX_SDK_NO_AUTO_FETCH=1` to disable, or override with `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`).
 - `lynx-build-support` centralizes build-script resolution: `LYNX_OFFLINE=1` (or `CARGO_NET_OFFLINE`) disables all network access and fails with actionable errors when artifacts are missing; `LYNX_CACHE_DIR` overrides `<workspace>/.deps`. `lynx-wasm` caches built `libiwasm.a` per WAMR revision/target under `.deps/wamr/` and accepts a prebuilt `LYNX_WAMR_LIB_DIR` / `LYNX_WAMR_CACHE_DIR` override.
 - `scripts/check-architecture.sh` enforces crate dependency boundaries (run as part of `scripts/verify.sh`), and `crates/lynx-renderer-sys/tests/header_layout.rs` compiles a C probe against `include/lynx_renderer.h` to catch Rust FFI layout/constant drift.

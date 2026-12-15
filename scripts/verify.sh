@@ -6,6 +6,7 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly ROOT_DIR
 readonly LYNX_SHA="fb3beae2f0d2f7e536b686fb551f1d4723d14eef"
 readonly LYNX_PATCH_DIR="$ROOT_DIR/patches/lynx"
+readonly BUILDROOT_PATCH_DIR="$ROOT_DIR/patches/lynx-buildroot"
 readonly WAMR_SHA="25bd7eb63e828e4bd242cc9b38d260b4b31c6605"
 readonly SCRIPTS=(
   "$ROOT_DIR/scripts/android-build-utils.sh"
@@ -134,6 +135,32 @@ verify_lynx_patches() {
   ((apply_status == 0 && verification_status == 0))
 }
 
+verify_buildroot_patches() {
+  local series="$BUILDROOT_PATCH_DIR/series"
+  local patch_name patch_file
+
+  [[ -s "$series" ]] || {
+    printf 'verify: missing buildroot patch series\n' >&2
+    return 1
+  }
+  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+    patch_name="${patch_name%$'\r'}"
+    case "$patch_name" in
+      '' | \#*) continue ;;
+    esac
+    case "/$patch_name/" in
+      */../* | */./*) return 1 ;;
+    esac
+    [[ "$patch_name" != /* ]] || return 1
+    patch_file="$BUILDROOT_PATCH_DIR/$patch_name"
+    [[ -f "$patch_file" ]] || {
+      printf 'verify: missing patch listed in series: %s\n' "$patch_file" >&2
+      return 1
+    }
+    git patch-id --stable < "$patch_file" | grep -Eq '^[0-9a-f]{40} [0-9a-f]{40}$'
+  done < "$series"
+}
+
 printf '==> Checking shell scripts\n'
 bash -n "${SCRIPTS[@]}"
 if command -v shellcheck >/dev/null 2>&1; then
@@ -148,6 +175,9 @@ verify_submodules_and_locks
 
 printf '==> Checking pinned Lynx patch series\n'
 verify_lynx_patches
+
+printf '==> Checking pinned Lynx buildroot patch series\n'
+verify_buildroot_patches
 
 printf '==> Checking crate architecture boundaries\n'
 "$ROOT_DIR/scripts/check-architecture.sh"

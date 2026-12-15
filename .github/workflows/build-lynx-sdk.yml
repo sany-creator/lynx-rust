@@ -8,6 +8,7 @@ on:
     paths:
       - third_party/lynx
       - patches/lynx/**
+      - patches/lynx-buildroot/**
       - scripts/build-lynx-sdk.sh
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh

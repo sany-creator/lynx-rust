@@ -8,3 +8,4 @@
 0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch
 0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch
 0010-Add-napi-env-dependency-for-Windows-lite-builds.patch
+0011-Add-Linux-symbol-export-filter-for-liblynx.patch

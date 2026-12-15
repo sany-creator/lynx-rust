@@ -8,7 +8,7 @@
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/{libquick.so,libnapi.so},manifest.json}
+#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/libquick.so,manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
 # Optional `--package <dir>` also emits release tarballs:
@@ -140,6 +140,27 @@ prepare_hab_windows() {
   printf 'Locked Habitat executable (Windows): %s\n' "$output"
 }
 
+apply_buildroot_patches() {
+  local series="$ROOT_DIR/patches/lynx-buildroot/series"
+  printf '==> Ensuring patches/lynx-buildroot/series are applied to third_party/lynx/build\n'
+  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+    patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
+    patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
+    [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
+    local patch_file="$ROOT_DIR/patches/lynx-buildroot/$patch_name"
+    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
+      printf '    applying %s\n' "$patch_name"
+      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
+    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
+      printf '    already applied: %s\n' "$patch_name"
+    else
+      printf 'ERROR: failed to apply buildroot patch %s\n' "$patch_name" >&2
+      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
+      exit 1
+    fi
+  done <"$series"
+}
+
 sync_lynx_deps() {
   if ((SKIP_SYNC)); then
     printf '==> Skipping hab sync (--skip-sync)\n'
@@ -216,6 +237,7 @@ build_macos() {
 
   apply_lynx_patches
   sync_lynx_deps --target clay
+  apply_buildroot_patches
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
   mkdir -p -- "$out_dir"
@@ -362,11 +384,14 @@ build_android() {
       -PVERSION="$LYNX_MAVEN_VERSION" \
       -Penable_lite=true \
       -Penable_lite_production=true \
+      -Penable_lite_keep_lepus_vm=false \
       -Penable_napi_binding=false \
       -Penable_lepusng_worklet=false \
       -Penable_v8=false \
       -Penable_native_renderer_only=false \
       -Penable_trace=none \
+      -PbuildLynxDebugSo=true \
+      -Pcompiler_optimization_level=Oz \
       -PabiList=arm64-v8a \
       --no-daemon
   )
@@ -432,10 +457,8 @@ build_android() {
     "$native_deps"
 
   local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
-  for lib in libquick.so libnapi.so; do
-    [[ -f "$primjs_src/$lib" ]] || { printf 'Missing %s\n' "$primjs_src/$lib" >&2; exit 1; }
-    cp -- "$primjs_src/$lib" "$jni_dir/$lib"
-  done
+  [[ -f "$primjs_src/libquick.so" ]] || { printf 'Missing %s\n' "$primjs_src/libquick.so" >&2; exit 1; }
+  cp -- "$primjs_src/libquick.so" "$jni_dir/libquick.so"
 
   write_manifest "$dst" "android-arm64"
   update_current_symlink
@@ -466,13 +489,13 @@ build_linux() {
 
   apply_lynx_patches
   sync_lynx_deps --target clay
+  apply_buildroot_patches
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_linux"
   mkdir -p -- "$out_dir"
   cat >"$out_dir/args.gn" <<EOF
 target_cpu = "$target_cpu"
 enable_clay_standalone = true
-disable_visibility_hidden = true
 use_ndk_static_cxx = false
 enable_linker_map = false
 enable_clay = true
