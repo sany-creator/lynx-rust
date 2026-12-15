@@ -15,6 +15,7 @@ const MACOS_ARM64_SHA256: &str = "8947c4953ef44631b726ae4bdd4b9490ad5dff426d7e06
 const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
 const LINUX_X86_64_SHA256: &str =
     "5f6cf855eeb87eb82e7bbdca8682e3de0ba752021f9165a892fcce2541ae4d06";
+const WINDOWS_X86_64_ASSET: &str = "lynx-sdk-windows-x64.tar.gz";
 
 struct DesktopTarget {
     platform: &'static str,
@@ -42,6 +43,14 @@ fn desktop_target() -> Option<DesktopTarget> {
             supported_arch: "x86_64",
             asset_name: LINUX_X86_64_ASSET,
             pinned_sha256: Some(LINUX_X86_64_SHA256),
+        }),
+        Ok("windows") => Some(DesktopTarget {
+            platform: "windows",
+            lib_name: "lynx.dll",
+            local_out_rel: "third_party/lynx/out/clay_windows/lynx.dll",
+            supported_arch: "x86_64",
+            asset_name: WINDOWS_X86_64_ASSET,
+            pinned_sha256: None,
         }),
         _ => None,
     }
@@ -92,11 +101,12 @@ fn main() {
             return;
         }
 
+        if is_truthy("CI") {
+            return;
+        }
+
         let fetch_script = repo_root.join("scripts/fetch-lynx-sdk.sh");
-        if fetch_script.is_file() {
-            if is_truthy("CI") {
-                return;
-            }
+        if fetch_script.is_file() && target.platform != "windows" {
             if offline() {
                 println!(
                     "cargo:warning=LYNX_OFFLINE is set but no cached {} Lynx SDK was found at {} or {}; set LYNX_DYLIB_PATH or run ./scripts/fetch-lynx-sdk.sh online first.",

@@ -645,7 +645,7 @@ new file mode 100644
 index 000000000..d06dcc32b
 --- /dev/null
 +++ b/core/renderer/native_renderer.cc
-@@ -0,0 +1,2409 @@
+@@ -0,0 +1,2417 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -3052,7 +3052,15 @@ index 000000000..d06dcc32b
 +}  // namespace tasm
 +}  // namespace lynx
 +
-+extern "C" LYNX_EXPORT const LynxRendererApi* lynx_renderer_get_api(void) {
++#if defined(_WIN32)
++// MSVC/clang-cl do not export symbols by default from a DLL.
++#define LYNX_RENDERER_CAPI_EXPORT __declspec(dllexport)
++#else
++#define LYNX_RENDERER_CAPI_EXPORT __attribute__((visibility("default")))
++#endif
++
++extern "C" LYNX_RENDERER_CAPI_EXPORT const LynxRendererApi*
++lynx_renderer_get_api(void) {
 +  return &lynx::tasm::kApiV1;
 +}
 diff --git a/core/renderer/native_renderer.h b/core/renderer/native_renderer.h

@@ -49,7 +49,7 @@ verify_submodules_and_locks() {
     printf 'verify: missing android/hab.lock\n' >&2
     return 1
   }
-  bash -c 'set -u; source "$1"; [[ "$HABITAT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$HABITAT_SHA256" =~ ^[0-9a-f]{64}$ ]]' \
+  bash -c 'set -u; source "$1"; [[ "$HABITAT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$HABITAT_SHA256" =~ ^[0-9a-f]{64}$ && "$HABITAT_WINEXE_SHA256" =~ ^[0-9a-f]{64}$ ]]' \
     bash "$ROOT_DIR/android/hab.lock"
 
   local sdk_tag

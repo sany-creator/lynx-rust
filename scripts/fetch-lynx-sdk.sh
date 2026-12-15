@@ -19,7 +19,7 @@ usage() {
 Usage: scripts/fetch-lynx-sdk.sh [options]
 
 Options:
-  --platform <macos|linux|android|all>  Platform to fetch (default: macos on macOS, linux on Linux)
+  --platform <macos|linux|windows|android|all>  Platform to fetch (default: host platform)
   --tag <tag>                           Override computed SDK tag
   --repo <owner/name>                   GitHub repository (default: ykai55/lynx-rust)
   --force                               Re-download even if already cached locally
@@ -58,17 +58,17 @@ while (($# > 0)); do
 done
 
 if [[ -z "$PLATFORM" ]]; then
-  if [[ "$(uname -s)" == "Darwin" ]]; then
-    PLATFORM="macos"
-  else
-    PLATFORM="linux"
-  fi
+  case "$(uname -s)" in
+    Darwin) PLATFORM="macos" ;;
+    MINGW*|MSYS*|CYGWIN*) PLATFORM="windows" ;;
+    *) PLATFORM="linux" ;;
+  esac
 fi
 
 case "$PLATFORM" in
-  macos|linux|android|all) ;;
+  macos|linux|windows|android|all) ;;
   *)
-    printf 'Invalid --platform: %s (expected macos, linux, android, or all)\n' "$PLATFORM" >&2
+    printf 'Invalid --platform: %s (expected macos, linux, windows, android, or all)\n' "$PLATFORM" >&2
     exit 2
     ;;
 esac
@@ -159,12 +159,16 @@ case "$PLATFORM" in
   linux)
     fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
     ;;
+  windows)
+    fetch_one windows "lynx-sdk-windows-x64.tar.gz"
+    ;;
   android)
     fetch_one android "lynx-sdk-android-arm64.tar.gz"
     ;;
   all)
     fetch_one macos "lynx-sdk-macos-arm64.tar.gz"
     fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
+    fetch_one windows "lynx-sdk-windows-x64.tar.gz"
     fetch_one android "lynx-sdk-android-arm64.tar.gz"
     ;;
 esac

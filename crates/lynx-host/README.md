@@ -1,7 +1,8 @@
 # `lynx-host`
 
 Cross-platform host runtime for [`lynx-renderer`](../lynx-renderer). It unifies desktop
-windows (`NSWindow` on macOS, `winit` + `softbuffer`/EGL on Linux) and Android `LynxView`
+windows (`NSWindow` on macOS, `winit` + `softbuffer`/EGL on Linux, `winit` + `softbuffer` on
+Windows) and Android `LynxView`
 hosting behind one API (`HostApp`, `WindowHandle`, `Host`, `HostBackend`,
 `HostCapabilities`, `WindowConfig`, `WindowPresentation`).
 
@@ -24,6 +25,11 @@ window hidden until its first rendered frame has been produced and presented:
   first mapped frame already contains the rendered content. EGL/GL windows are revealed
   on the main thread after the first successful `on_gl_present` (`eglSwapBuffers`)
   callback. There is no fixed startup timeout.
+- **Windows** — windows are created with `with_visible(false)`. Once the first software
+  frame is available, the host maps the window, presents the frame, and uncloaks it only
+  after the mapped surface already holds the rendered content (DWM cloak); the window is
+  revealed without a blank/background flash. If DWM cloaking is unavailable, the fallback
+  path still maps and presents immediately.
 - **Android** — presentation is owned by `LynxHostActivity` and the platform `LynxView`;
   the host does not insert an alpha or visibility gate.
 
@@ -42,6 +48,7 @@ at runtime.
 | --- | --- |
 | macOS | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
 | Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
+| Windows | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
 | Android | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
 
 `HostApp::from_backend` accepts a custom `HostBackend` for embedding, tests, or additional

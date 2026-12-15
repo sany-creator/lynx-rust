@@ -11,7 +11,7 @@ The workspace is organized into three strict library layers plus examples and bu
 ```text
 +----------------------------------------------------------------------+
 |  Application & Examples                                              |
-|    examples/window-modal-demo  (macOS/Linux/Android Window/Modal)    |
+|    examples/window-modal-demo  (macOS/Linux/Windows/Android Modal)   |
 |    examples/dioxus-calculator  (dual-target: native + wasm32 guest)  |
 |    examples/lynx-explorer      (Wasm launcher/CLI + showcases, dual) |
 |    examples/dioxus-native-demo / examples/native-demo                |
@@ -33,7 +33,8 @@ The workspace is organized into three strict library layers plus examples and bu
 |  2. Platform Container Layer (framework-agnostic)                    |
 |    crates/lynx-host       — Host / HostApp / WindowHandle            |
 |                             HostCapabilities + injectable HostBackend|
-|                             macOS / Linux Clay + Android             |
+|                             macOS AppKit / Linux & Windows winit      |
+|                             + softbuffer / Android LynxView          |
 |    examples/android       — Android LynxHostRuntime & demo APK       |
 +-----------------------------------+----------------------------------+
                                     |
@@ -57,10 +58,10 @@ The workspace is organized into three strict library layers plus examples and bu
 3. **Strict Layer Separation**:
    - `lynx-renderer-sys` and `lynx-renderer` have zero OS/windowing dependencies and zero UI framework dependencies.
    - `lynx-dom` (framework-agnostic DOM bridge) owns HTML/DSL semantic mappings and consolidated Rust-side node bookkeeping; it depends only on `lynx-renderer` and has no UI-framework dependency.
-   - `lynx-host` stays framework-agnostic — it only knows how to open windows/activities/dialogs/sheets and mount any `impl lynx_renderer::Mountable`. Backends advertise `HostCapabilities` and expose presentation support up front via `Unsupported` errors.
+   - `lynx-host` stays framework-agnostic — it only knows how to open windows/activities/dialogs/sheets and mount any `impl lynx_renderer::Mountable`. Backends advertise `HostCapabilities` and expose presentation support up front via `Unsupported` errors. The Windows backend uses `winit` + `softbuffer` and drives LynxEngine's windowless software renderer through `lynx.dll` (`HostCapabilities::{WINDOW, DIALOG, SHEET, HEADLESS, MULTI_WINDOW}`); `render_headless` is available on macOS and Windows.
    - `lynx-dioxus` and `lynx-wasm` are peer page runtimes that both implement `Mountable`; `lynx-dioxus` reuses `lynx-dom`. `scripts/check-architecture.sh` enforces these dependency boundaries in CI.
 4. **Unified Static + Dynamic Mounting (`Mountable`)**: Both `DioxusApp` (compiled natively) and `WasmApp` (`.wasm` bytecode interpreted by WAMR Fast-Interp) implement `lynx_renderer::Mountable`, so `lynx-host` opens and hot-replaces them identically across desktop and Android. Cloneable pages expose a `try_clone` rollback copy so a failed replacement restores the previous page.
-5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS and `LynxHostActivity` / system `Dialog` on Android. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
+5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS, `LynxHostActivity` / system `Dialog` on Android, and always-on-top frames on Linux / Windows. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
 6. **Versioned Wasm ABI & Verified FFI Layout**: The Wasm guest ABI uses a packed `major.minor` version word (`major << 16 | minor`). Guests export `lynx_wasm_abi_version()` and hosts accept any guest with the same major version (minor versions are backward compatible in both directions) while rejecting cross-major versions before invoking any other guest entry point. Within a major version the host import table and export semantics stay frozen/additive; incompatible changes require bumping `ABI_VERSION_MAJOR`. Host import names/signatures live in a shared contract table, and an integration test compiles a C probe against `include/lynx_renderer.h` to verify every Rust FFI constant, struct size, and field offset.
 
 ## Workspace Packages
@@ -76,7 +77,7 @@ The workspace is organized into three strict library layers plus examples and bu
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/stylist-lynx-cssc`](../tools/stylist-lynx-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
-| **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
+| **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux, Windows & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
 | **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `dialect-demo`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
 
 ## LynxEngine Patch Series
@@ -92,6 +93,7 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` — Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`
 8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` — Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`
 9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch` — Enable default `PageConfig` CSS and layout features in the native renderer
+10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` — Link `third_party/napi:env` into the Windows lite build so `core/shell`'s `Napi::` wrapper references resolve when `enable_napi_binding = false`
 
 The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes.
 
@@ -107,8 +109,10 @@ The canonical list is always [`patches/lynx/series`](../patches/lynx/series); up
 - To build the SDK locally:
 
 ```bash
-./scripts/build-lynx-sdk.sh --platform macos|linux|android
+./scripts/build-lynx-sdk.sh --platform macos|linux|windows|android
 ```
+
+Windows SDK builds are assembled into `.deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}` from Git Bash and use `buildtools/gn/gn.exe` + `buildtools/ninja/ninja.exe` with Visual Studio 2022's Clang/LLVM toolchain (`is_clang = true`), targeting `//platform/windows:windows`. Patch `0001` exports `lynx_renderer_get_api` with `__declspec(dllexport)` on Windows so the host can `GetProcAddress` it from `lynx.dll`.
 
 ## Contributing & Running Tests
 

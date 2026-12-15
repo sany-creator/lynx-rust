@@ -1,5 +1,5 @@
 #![deny(unsafe_code)]
-
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #[cfg(not(target_arch = "wasm32"))]
 use lynx_explorer::{LaunchArgs, ShowcaseId, Tab};
 

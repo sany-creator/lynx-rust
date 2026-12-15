@@ -107,7 +107,7 @@ pub(crate) struct ResourceFetcherApi {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `dlsym` resolution, identical on Linux and macOS without adding `libc` to the macOS build.
+// `dlsym` / `GetProcAddress` resolution for each desktop platform without extra dependencies.
 // ---------------------------------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
@@ -123,6 +123,15 @@ unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_voi
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
     unsafe { dlsym(handle, name) }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+    }
+    unsafe { GetProcAddress(handle, name) }
 }
 
 // SAFETY: `handle` must be a valid `dlopen` handle; `name` a NUL-terminated symbol name. Returns
@@ -487,24 +496,38 @@ fn fetch_url_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     std::fs::read(&path).map_err(|e| format!("failed to read `{}`: {e}", path.display()))
 }
 
-/// Maps a plain local path or a `file://` URL to a filesystem path. Only the empty
-/// (`file:///...`) and `localhost` authorities are supported.
+/// Maps a plain local path or a `file://` URL to a filesystem path. Supports the empty
+/// (`file:///...`) and `localhost` authorities, plus Windows drive-letter forms such as
+/// `file:///C:/path` and `file://C:/path`.
 fn local_path_from_url(url: &str) -> Result<PathBuf, String> {
     let Some(rest) = url.strip_prefix("file://") else {
         return Ok(PathBuf::from(url));
     };
     let path = if let Some(host_path) = rest.strip_prefix("localhost") {
         if host_path.is_empty() || host_path.starts_with('/') {
-            format!("/{host_path}")
+            host_path.to_owned()
         } else {
             return Err(format!("unsupported `file://` URL host in `{url}`"));
         }
-    } else if rest.starts_with('/') {
+    } else if rest.starts_with('/') || is_windows_drive_path(rest) {
         rest.to_owned()
     } else {
         return Err(format!("unsupported `file://` URL host in `{url}`"));
     };
+    // `/C:/dir/file` is the canonical URL path form of `C:/dir/file` on Windows.
+    let path = match path.strip_prefix('/') {
+        Some(stripped) if cfg!(windows) && is_windows_drive_path(stripped) => stripped.to_owned(),
+        _ => path,
+    };
     Ok(PathBuf::from(path))
+}
+
+fn is_windows_drive_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
 }
 
 /// Decodes a `data:` URI into raw bytes. Only base64 payloads (`;base64`) are supported;
@@ -612,15 +635,28 @@ mod tests {
             fetch_url_bytes(file.to_str().unwrap(), MAX_RESOURCE_BYTES).unwrap(),
             content
         );
-        // `file://` URL with an empty authority.
-        let url = format!("file://{}", file.display());
+        // `file://` URL with an empty authority. Windows paths need `file:///C:/...` form.
+        let file_url_path = if cfg!(windows) {
+            format!("/{}", file.to_string_lossy().replace('\\', "/"))
+        } else {
+            file.to_string_lossy().into_owned()
+        };
+        let url = format!("file://{file_url_path}");
         assert_eq!(fetch_url_bytes(&url, MAX_RESOURCE_BYTES).unwrap(), content);
         // `file://localhost` authority.
-        let localhost_url = format!("file://localhost{}", file.display());
+        let localhost_url = format!("file://localhost{file_url_path}");
         assert_eq!(
             fetch_url_bytes(&localhost_url, MAX_RESOURCE_BYTES).unwrap(),
             content
         );
+        if cfg!(windows) {
+            // Alternate Windows drive-letter form without the leading slash.
+            let drive_url = format!("file://{}", file.to_string_lossy().replace('\\', "/"));
+            assert_eq!(
+                fetch_url_bytes(&drive_url, MAX_RESOURCE_BYTES).unwrap(),
+                content
+            );
+        }
     }
 
     #[test]

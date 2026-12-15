@@ -9,12 +9,12 @@ Keep the three layers strictly separated:
    - Zero OS/windowing dependencies and zero UI framework dependencies.
    - `crates/lynx-dom` is the framework-agnostic DOM bridge (HTML tag/event/UA mappings + consolidated `NodeState` bookkeeping); it depends only on `lynx-renderer` and is shared by page runtimes.
 2. **Platform Container Layer**: `crates/lynx-host`
-   - Imperative OS window / `Activity` / `Dialog` / `Sheet` + `LynxView` lifecycle primitives (`HostApp`, `WindowHandle`, `Host`, `HostCapabilities`, injectable `HostBackend`).
+   - Imperative OS window / `Activity` / `Dialog` / `Sheet` + `LynxView` lifecycle primitives (`HostApp`, `WindowHandle`, `Host`, `HostCapabilities`, injectable `HostBackend`); desktop backends are AppKit on macOS and `winit` + `softbuffer` on Linux/Windows.
    - Must stay framework-agnostic: do **not** add UI framework dependencies (such as `lynx-dioxus` or `yew`) back into `lynx-host`.
 3. **Page Runtime Layer** (peer `impl Mountable` crates):
    - `crates/lynx-dioxus` — static Dioxus 0.7 pages (depends on `lynx-dom` and, on non-`wasm32` targets, `lynx-host` to expose `launch` / `launch_with_config`).
    - `crates/lynx-wasm` — dynamic Wasm pages executed via embedded WAMR Fast-Interp (host verifies the guest `lynx_wasm_abi_version()` handshake: same major accepted across minor versions, cross-major rejected; keep changes within a major backward compatible).
-4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum, cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI. The workspace-local `xtask` crate (aliased in `.cargo/config.toml`) provides `cargo package-macos` / `cargo xtask package-macos` to assemble a self-contained signed macOS `.app` bundle.
+4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum (in-process SHA-256 so Windows works without shell tools), cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI. The workspace-local `xtask` crate (aliased in `.cargo/config.toml`) provides `cargo package-macos` / `cargo xtask package-macos` to assemble a self-contained signed macOS `.app` bundle.
 
 ## LynxEngine Patch Series (`patches/lynx/`)
 

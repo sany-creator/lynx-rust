@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Mon, 15 Dec 2026 13:42:00 +0800
+Subject: [PATCH] Add napi env dependency for Windows lite builds
+
+Windows lite builds (`enable_napi_binding = false`) still reference
+Napi:: C++ wrapper methods from `core/shell` headers, but only the
+Apple embedder links `third_party/napi:env` in that configuration.
+Add `third_party/napi:env` to `lynx_windows_group` so `lynx.dll` links
+without unresolved `Napi::*` symbols.
+---
+ platform/windows/BUILD.gn | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/platform/windows/BUILD.gn b/platform/windows/BUILD.gn
+index 80851fa..1cd46cf 100644
+--- a/platform/windows/BUILD.gn
++++ b/platform/windows/BUILD.gn
+@@ -40,6 +40,9 @@
+     "../../clay/shell/platform/windows:flutter_windows_source",
+     "../embedder:embedder",
+     "common:common",
++    # Napi C++ wrapper helpers are referenced by core/shell even when
++    # enable_napi_binding is false; link the lightweight env source set.
++    "../../third_party/napi:env",
+   ]
+   if (enable_napi_binding) {
+     deps += [

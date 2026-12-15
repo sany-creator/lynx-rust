@@ -23,6 +23,7 @@ on:
           - all
           - macos
           - linux
+          - windows
           - android
       force_rebuild:
         description: Rebuild and overwrite existing release assets for this SDK tag
@@ -46,6 +47,7 @@ jobs:
       patches_hash: ${{ steps.tag.outputs.patches_hash }}
       build_macos: ${{ steps.tag.outputs.build_macos }}
       build_linux: ${{ steps.tag.outputs.build_linux }}
+      build_windows: ${{ steps.tag.outputs.build_windows }}
       build_android: ${{ steps.tag.outputs.build_android }}
     steps:
       - name: Check out repository metadata
@@ -71,11 +73,13 @@ jobs:
 
           want_macos=false
           want_linux=false
+          want_windows=false
           want_android=false
           case "$INPUT_PLATFORM" in
-            all)     want_macos=true; want_linux=true; want_android=true ;;
+            all)     want_macos=true; want_linux=true; want_windows=true; want_android=true ;;
             macos)   want_macos=true ;;
             linux)   want_linux=true ;;
+            windows) want_windows=true ;;
             android) want_android=true ;;
           esac
 
@@ -91,6 +95,9 @@ jobs:
             if grep -qx 'lynx-sdk-linux-x86_64.tar.gz' <<<"$existing_assets"; then
               want_linux=false
             fi
+            if grep -qx 'lynx-sdk-windows-x64.tar.gz' <<<"$existing_assets"; then
+              want_windows=false
+            fi
             if grep -qx 'lynx-sdk-android-arm64.tar.gz' <<<"$existing_assets"; then
               want_android=false
             fi
@@ -98,8 +105,9 @@ jobs:
 
           echo "build_macos=$want_macos" >> "$GITHUB_OUTPUT"
           echo "build_linux=$want_linux" >> "$GITHUB_OUTPUT"
+          echo "build_windows=$want_windows" >> "$GITHUB_OUTPUT"
           echo "build_android=$want_android" >> "$GITHUB_OUTPUT"
-          echo "SDK tag: $TAG (build_macos=$want_macos, build_linux=$want_linux, build_android=$want_android)"
+          echo "SDK tag: $TAG (build_macos=$want_macos, build_linux=$want_linux, build_windows=$want_windows, build_android=$want_android)"
 
   build-macos:
     name: Build macOS Clay SDK (arm64)
@@ -225,13 +233,63 @@ jobs:
           path: dist/lynx-sdk-android-arm64.tar.gz
           retention-days: 1
 
+  build-windows:
+    name: Build Windows Clay SDK (x64)
+    needs: plan
+    if: needs.plan.outputs.build_windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+      GYP_MSVS_VERSION: "2022"
+      vs2022_install: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      GYP_MSVS_OVERRIDE_PATH: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      WINDOWSSDKDIR: 'C:\Program Files (x86)\Windows Kits\10'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Initialize third_party/lynx submodule
+        run: git submodule update --init --depth 1 third_party/lynx
+
+      - name: Install Node.js and pnpm
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pnpm
+        shell: bash
+        run: corepack enable || npm install -g pnpm
+
+      - name: Install Lynx Python dependencies
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/lynx-venv"
+          "$RUNNER_TEMP/lynx-venv/Scripts/python.exe" -m pip install -r third_party/lynx/tools/vpython_tools/requirements.txt
+          # GN build files invoke `python3`; provide a venv shim so scripts use the same interpreter.
+          cp "$RUNNER_TEMP/lynx-venv/Scripts/python.exe" "$RUNNER_TEMP/lynx-venv/Scripts/python3.exe"
+          echo "$RUNNER_TEMP/lynx-venv/Scripts" >> "$GITHUB_PATH"
+
+      - name: Build and package Windows Clay SDK
+        shell: bash
+        run: ./scripts/build-lynx-sdk.sh --platform windows --package dist
+
+      - name: Upload Windows SDK archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lynx-sdk-windows-x64
+          path: dist/lynx-sdk-windows-x64.tar.gz
+          retention-days: 1
+
   publish:
     name: Publish GitHub Release
-    needs: [plan, build-macos, build-linux, build-android]
+    needs: [plan, build-macos, build-linux, build-windows, build-android]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
-      (needs.build-macos.result == 'success' || needs.build-linux.result == 'success' || needs.build-android.result == 'success')
+      (needs.build-macos.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download newly built SDK archives
@@ -247,7 +305,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            for asset in lynx-sdk-macos-arm64.tar.gz lynx-sdk-linux-x86_64.tar.gz lynx-sdk-android-arm64.tar.gz; do
+            for asset in lynx-sdk-macos-arm64.tar.gz lynx-sdk-linux-x86_64.tar.gz lynx-sdk-windows-x64.tar.gz lynx-sdk-android-arm64.tar.gz; do
               if [[ ! -f "dist/$asset" ]]; then
                 gh release download "$SDK_TAG" -R "$GITHUB_REPOSITORY" -p "$asset" -D dist || true
               fi
@@ -264,7 +322,7 @@ jobs:
           PATCHES_HASH: ${{ needs.plan.outputs.patches_hash }}
         run: |
           set -euo pipefail
-          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
+          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++:\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform windows\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
           else

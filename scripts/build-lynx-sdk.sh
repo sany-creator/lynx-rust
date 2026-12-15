@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay), Linux (Clay), and/or Android.
+# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay), Linux (Clay),
+# Windows (Clay, via Git Bash), and/or Android.
 # Shared by GitHub Actions (`.github/workflows/build-lynx-sdk.yml`) and local developers
 # who modify `third_party/lynx` or `patches/lynx/`.
 #
 # Output layout:
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/{libquick.so,libnapi.so},manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
 # Optional `--package <dir>` also emits release tarballs:
 #   <dir>/lynx-sdk-macos-arm64.tar.gz
 #   <dir>/lynx-sdk-linux-x86_64.tar.gz
+#   <dir>/lynx-sdk-windows-x64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 
 set -euo pipefail
@@ -28,10 +31,10 @@ SKIP_SYNC=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/build-lynx-sdk.sh --platform <macos|linux|android|all> [options]
+Usage: scripts/build-lynx-sdk.sh --platform <macos|linux|windows|android|all> [options]
 
 Options:
-  --platform <macos|linux|android|all>  Target platform(s) to build
+  --platform <macos|linux|windows|android|all>  Target platform(s) to build
   --package <dir>                       Also emit .tar.gz release archives into <dir>
   --skip-sync                           Skip `hab sync .` (useful for fast local rebuilds)
   -h, --help                            Show this help
@@ -65,9 +68,9 @@ while (($# > 0)); do
 done
 
 case "$PLATFORM" in
-  macos|linux|android|all) ;;
+  macos|linux|windows|android|all) ;;
   *)
-    printf 'Invalid or missing --platform (expected macos, linux, android, or all)\n' >&2
+    printf 'Invalid or missing --platform (expected macos, linux, windows, android, or all)\n' >&2
     usage >&2
     exit 2
     ;;
@@ -101,6 +104,42 @@ apply_lynx_patches() {
   done <"$series"
 }
 
+hab_file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    printf 'Neither sha256sum nor shasum is available\n' >&2
+    exit 1
+  fi
+}
+
+prepare_hab_windows() {
+  local output="$1"
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/android/hab.lock"
+  local url="https://github.com/lynx-family/habitat/releases/download/${HABITAT_VERSION}/hab.exe"
+  mkdir -p -- "$(dirname -- "$output")"
+  if [[ -f "$output" ]] && [[ "$(hab_file_sha256 "$output")" == "$HABITAT_WINEXE_SHA256" ]]; then
+    printf 'Locked Habitat executable (Windows): %s\n' "$output"
+    return 0
+  fi
+  local temporary="${output}.tmp.$$"
+  curl --fail --location --retry 3 --output "$temporary" "$url"
+  local actual_sha256
+  actual_sha256="$(hab_file_sha256 "$temporary")"
+  if [[ "$actual_sha256" != "$HABITAT_WINEXE_SHA256" ]]; then
+    rm -f -- "$temporary"
+    printf 'Habitat Windows checksum mismatch: expected %s, got %s\n' \
+      "$HABITAT_WINEXE_SHA256" "$actual_sha256" >&2
+    exit 1
+  fi
+  mv -- "$temporary" "$output"
+  chmod +x "$output" 2>/dev/null || true
+  printf 'Locked Habitat executable (Windows): %s\n' "$output"
+}
+
 sync_lynx_deps() {
   if ((SKIP_SYNC)); then
     printf '==> Skipping hab sync (--skip-sync)\n'
@@ -108,7 +147,18 @@ sync_lynx_deps() {
   fi
   local -a extra_args=("$@")
   printf '==> Materializing Habitat and syncing third_party/lynx dependencies (%s)\n' "${extra_args[*]:-default}"
-  "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
+  local -a hab_cmd
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local windows_hab="$ROOT_DIR/.deps/lynx-sdk/hab.exe"
+      prepare_hab_windows "$windows_hab"
+      hab_cmd=("$windows_hab")
+      ;;
+    *)
+      "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
+      hab_cmd=("$HAB_EXECUTABLE")
+      ;;
+  esac
   (
     cd -- "$LYNX_SOURCE_DIR"
     set +u
@@ -117,7 +167,7 @@ sync_lynx_deps() {
     set -u
     local attempt
     for attempt in 1 2 3; do
-      if "$HAB_EXECUTABLE" sync . ${extra_args[@]+"${extra_args[@]}"}; then
+      if "${hab_cmd[@]}" sync . ${extra_args[@]+"${extra_args[@]}"}; then
         break
       fi
       if ((attempt == 3)); then
@@ -145,7 +195,11 @@ EOF
 
 update_current_symlink() {
   mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
-  ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"
+  if ! ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current" 2>/dev/null; then
+    # Git Bash without symlink privileges falls back to a copied directory.
+    rm -rf -- "$ROOT_DIR/.deps/lynx-sdk/current"
+    cp -R -- "$STAGE_ROOT" "$ROOT_DIR/.deps/lynx-sdk/current"
+  fi
 }
 
 build_macos() {
@@ -498,16 +552,124 @@ EOF
   fi
 }
 
+
+build_windows() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+      printf 'Windows Clay SDK build requires Windows host with Git Bash\n' >&2
+      exit 1
+      ;;
+  esac
+  local arch
+  arch="$(uname -m)"
+  if [[ "$arch" != "x86_64" && "$arch" != "amd64" ]]; then
+    printf 'Unsupported Windows host architecture: %s (only x86_64 is supported)\n' "$arch" >&2
+    exit 1
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_windows"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<'GNARGS'
+target_cpu = "x64"
+desktop_enable_embedder_layer = true
+enable_clay_standalone = true
+disable_visibility_hidden = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = false
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = false
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
+enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
+jsengine_type = "quickjs"
+use_flutter_cxx = true
+is_debug = false
+use_primjs_napi = false
+use_weak_suffix_napi = false
+is_clang = true
+GNARGS
+
+  local gn_exe="$LYNX_SOURCE_DIR/buildtools/gn/gn.exe"
+  local ninja_exe="$LYNX_SOURCE_DIR/buildtools/ninja/ninja.exe"
+  [[ -x "$gn_exe" || -f "$gn_exe" ]] || { printf 'Missing Windows GN at %s\n' "$gn_exe" >&2; exit 1; }
+  [[ -x "$ninja_exe" || -f "$ninja_exe" ]] || { printf 'Missing Windows Ninja at %s\n' "$ninja_exe" >&2; exit 1; }
+
+  printf '==> Building Windows Clay lynx.dll (windows-x64)\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    "$gn_exe" gen out/clay_windows --root-target=//platform/windows:windows
+    "$ninja_exe" -C out/clay_windows platform/windows:windows
+  )
+
+  local dll_src="$out_dir/lynx.dll"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$dll_src" ]] || { printf 'Missing %s\n' "$dll_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/windows"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$dll_src" "$dst/lynx.dll"
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "windows-x64"
+  update_current_symlink
+
+  printf '==> Staged Windows SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-windows-x64.tar.gz"
+    tar -C "$dst" -czf "$archive" lynx.dll icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
 case "$PLATFORM" in
   macos) build_macos ;;
   linux) build_linux ;;
+  windows) build_windows ;;
   android) build_android ;;
   all)
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-      build_macos
-    else
-      build_linux
-    fi
+    case "$(uname -s)" in
+      Darwin) build_macos ;;
+      MINGW*|MSYS*|CYGWIN*) build_windows ;;
+      *) build_linux ;;
+    esac
     build_android
     ;;
 esac

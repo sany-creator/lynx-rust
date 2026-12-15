@@ -67,3 +67,28 @@ jobs:
           cargo check -p lynx-host --all-targets --locked
           cargo test -p lynx-host --lib --locked
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings
+
+  windows:
+    name: Windows host check
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.97.1
+          rustc --version
+
+      - name: Check Windows host crate
+        env:
+          CI: true
+        run: |
+          cargo check -p lynx-host --all-targets --locked
+          cargo test -p lynx-host --lib --locked
+          cargo clippy -p lynx-host --all-targets --locked -- -D warnings

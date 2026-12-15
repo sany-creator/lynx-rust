@@ -24,14 +24,20 @@ fn main() {
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let lib_file_name = if target_os == "windows" {
+        "iwasm.lib"
+    } else {
+        "libiwasm.a"
+    };
 
     // Explicit prebuilt WAMR library takes precedence and works completely offline.
     if let Some(lib_dir) = env::var_os("LYNX_WAMR_LIB_DIR").filter(|v| !v.is_empty()) {
         let lib_dir = PathBuf::from(lib_dir);
-        if !lib_dir.join("libiwasm.a").is_file() {
+        if !lib_dir.join(lib_file_name).is_file() {
             panic!(
-                "LYNX_WAMR_LIB_DIR={} does not contain libiwasm.a",
-                lib_dir.display()
+                "LYNX_WAMR_LIB_DIR={} does not contain {}",
+                lib_dir.display(),
+                lib_file_name
             );
         }
         link_wamr(&lib_dir, &target_os);
@@ -69,7 +75,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| cache_dir(&manifest_dir).join("wamr"));
     let cache_slot = cache_root.join(&cache_key);
-    let cached_lib = cache_slot.join("libiwasm.a");
+    let cached_lib = cache_slot.join(lib_file_name);
     if cached_lib.is_file() {
         println!(
             "cargo:warning=Using cached WAMR static library at {}",
@@ -183,7 +189,7 @@ fn main() {
         .expect("failed to execute `cmake --build` for WAMR");
     assert!(status.success(), "cmake build for WAMR failed");
 
-    let built_lib = build_dir.join("libiwasm.a");
+    let built_lib = build_dir.join(lib_file_name);
     if built_lib.is_file() {
         persist_cache(&built_lib, &cache_slot, &cached_lib);
     }

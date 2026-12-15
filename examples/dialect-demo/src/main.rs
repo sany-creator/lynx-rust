@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod components;
 
 use components::{
@@ -77,7 +78,7 @@ fn main() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn capture_snapshots(out_dir: &str) {
     let dir = std::path::Path::new(out_dir);
     std::fs::create_dir_all(dir).expect("create snapshot dir");
@@ -107,7 +108,7 @@ fn capture_snapshots(out_dir: &str) {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
     // Write a minimal uncompressed zlib PNG (zero extra crate dependencies).
     fn crc32(data: &[u8]) -> u32 {
@@ -174,9 +175,11 @@ fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) 
     std::fs::write(path, png).expect("write png");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn capture_snapshots(_out_dir: &str) {
-    panic!("DIALECT_SNAPSHOT_DIR headless rendering is currently supported on macOS only");
+    panic!(
+        "DIALECT_SNAPSHOT_DIR headless rendering is currently supported on macOS and Windows only"
+    );
 }
 
 #[component]

@@ -7,3 +7,4 @@
 0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch
 0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch
 0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch
+0010-Add-napi-env-dependency-for-Windows-lite-builds.patch

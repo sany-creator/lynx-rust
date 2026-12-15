@@ -1,3 +1,4 @@
 # Habitat executable used by the pinned Lynx dependency sync.
 HABITAT_VERSION=0.3.151
 HABITAT_SHA256=7f60bf5726a376733841ce1ae5801f2e39b7e454d80f57aefaa9b5d703f1b4b6
+HABITAT_WINEXE_SHA256=f40aa7efe0a92c6e536f6f9d0d7220e2a8d2c0e6326b262c40c0c08c2f3c3a0e

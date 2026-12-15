@@ -1,7 +1,7 @@
-//! Cross-platform host runtime for `lynx-renderer` (macOS/Linux desktop + Android).
+//! Cross-platform host runtime for `lynx-renderer` (macOS/Linux/Windows desktop + Android).
 //!
-//! Unifies PC windows (`NSWindow` on macOS, `winit` + `softbuffer` on Linux, backed by Clay
-//! `LynxView`) and mobile activities (`LynxHostActivity` + Android `LynxView`) behind one
+//! Unifies PC windows (`NSWindow` on macOS, `winit` + `softbuffer` on Linux/Windows, backed by
+//! Clay `LynxView`) and mobile activities (`LynxHostActivity` + Android `LynxView`) behind one
 //! platform-independent API:
 //! - [`HostApp::open`]: opens a window/activity and mounts any [`Mountable`] page
 //!   (static `DioxusApp`, dynamic `WasmApp`, or a raw mount closure).
@@ -12,9 +12,9 @@
 //!
 //! # First-frame-direct presentation
 //!
-//! On macOS and Linux the built-in desktop backends keep a newly opened window hidden until its
-//! first rendered frame has been produced and presented, so the first visible frame is page
-//! content rather than an empty/background flash. This guarantee lives in the host layer and
+//! On macOS, Linux, and Windows the built-in desktop backends keep a newly opened window hidden
+//! until its first rendered frame has been produced and presented, so the first visible frame is
+//! page content rather than an empty/background flash. This guarantee lives in the host layer and
 //! applies to every [`Mountable`] page runtime (static `DioxusApp`, dynamic `WasmApp`, or raw
 //! handlers):
 //! - **macOS** (`Window` / `Dialog`): the window stays at `alphaValue = 0` until the first
@@ -26,6 +26,10 @@
 //!   after a complete software frame has been stored and presented into the hidden surface; EGL/GL
 //!   windows are revealed on the main thread after the first successful `on_gl_present`
 //!   (`eglSwapBuffers`) callback. There is no fixed startup timeout.
+//! - **Windows**: windows are created with `with_visible(false)`. The first software frame is
+//!   presented after mapping the window while it is cloaked via DWM (`DWMWA_CLOAK`), then the
+//!   window is uncloaked so its first visible frame already contains the rendered content. The
+//!   window falls back to mapping/presenting immediately when DWM cloaking is unavailable.
 //! - **Android**: presentation is owned by `LynxHostActivity` and the platform `LynxView`.
 //!
 //! Custom [`HostBackend`] implementations own their own window visibility policy. Platform notes
@@ -45,8 +49,10 @@ mod linux;
 mod linux_egl;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod resource_fetcher;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// Capability bitmask describing what a host backend / window can do.
 ///
@@ -219,9 +225,9 @@ pub trait HostBackend: Send + Sync {
 
     /// Opens a window/activity for `id` and mounts `page`.
     ///
-    /// The built-in macOS/Linux backends keep the window hidden until the first rendered frame is
-    /// presented (see the crate-level documentation); custom backends choose their own visibility
-    /// policy.
+    /// The built-in macOS/Linux/Windows backends keep the window hidden until the first rendered
+    /// frame is presented (see the crate-level documentation); custom backends choose their own
+    /// visibility policy.
     fn open(&self, id: u64, config: WindowConfig, page: Page) -> Result<(), Error>;
 
     /// Replaces the page mounted in existing window/activity `id`.
@@ -328,7 +334,7 @@ pub struct WindowConfig {
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
     /// desktop windows where supported.
     pub background_color: Option<u32>,
-    /// Optional explicit path to `libLynx.dylib` (macOS) or `liblynx.so` (Linux).
+    /// Optional explicit path to `libLynx.dylib` (macOS), `liblynx.so` (Linux), or `lynx.dll` (Windows).
     pub lynx_dylib_path: Option<PathBuf>,
     /// Optional explicit path to `icudtl.dat` (desktop).
     pub icu_data_path: Option<PathBuf>,
@@ -520,7 +526,12 @@ pub struct HostApp {
 
 impl HostApp {
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", target_os = "android")),
+        not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android"
+        )),
         allow(dead_code)
     )]
     pub(crate) fn new(backend: Arc<dyn PlatformApp>) -> Self {
@@ -629,7 +640,16 @@ where
     linux::run(start)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Starts the desktop application event loop and invokes `start` with a [`HostApp`].
+#[cfg(target_os = "windows")]
+pub fn run<F>(start: F) -> !
+where
+    F: FnOnce(&HostApp) + 'static,
+{
+    windows::run(start)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn run<F>(_start: F) -> !
 where
     F: FnOnce(&HostApp) + 'static,
@@ -649,9 +669,15 @@ pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
     linux::run_window(config, erase_mountable(page))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Convenience shortcut for desktop apps that open a single window and run until it closes.
+#[cfg(target_os = "windows")]
+pub fn run_window<M: Mountable>(config: WindowConfig, page: M) -> ! {
+    windows::run_window(config, erase_mountable(page))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn run_window<M: Mountable>(_config: WindowConfig, _page: M) -> ! {
-    panic!("lynx_host::run_window is supported on macOS and Linux desktop only")
+    panic!("lynx_host::run_window is supported on macOS, Linux, and Windows desktop only")
 }
 
 /// Result of a headless software render pass (e.g. [`render_headless`]).
@@ -676,11 +702,23 @@ pub fn render_headless<M: Mountable>(
 }
 
 /// Renders `page` offscreen using LynxEngine's CPU software windowless renderer and returns the
+/// rendered RGBA frame. Works without a visible OS window, VSync, or unlocked display.
+#[cfg(target_os = "windows")]
+pub fn render_headless<M: Mountable>(
+    width: u32,
+    height: u32,
+    scale: f32,
+    page: M,
+) -> Result<HeadlessFrame, Error> {
+    windows::render_headless(width, height, scale, erase_mountable(page))
+}
+
+/// Renders `page` offscreen using LynxEngine's CPU software windowless renderer and returns the
 /// rendered RGBA frame.
 ///
-/// Headless rendering is currently implemented on macOS only; other platforms return
+/// Headless rendering is implemented on macOS and Windows; other platforms return
 /// [`Status::Unsupported`]. Check [`HostCapabilities::HEADLESS`] to detect availability.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn render_headless<M: Mountable>(
     _width: u32,
     _height: u32,
@@ -689,7 +727,7 @@ pub fn render_headless<M: Mountable>(
 ) -> Result<HeadlessFrame, Error> {
     Err(Error::new(
         Status::Unsupported,
-        "headless rendering is currently supported on macOS only",
+        "headless rendering is not supported on this platform",
     ))
 }
 

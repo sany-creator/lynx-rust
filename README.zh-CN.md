@@ -16,7 +16,7 @@
 - **原生性能、无 JS 运行时** — 直接驱动 LynxEngine 原生 Fiber 节点引擎与 Clay / Android 原生渲染管线，无 Shadow DOM、无中间指令序列化。
 - **开箱即用，无需本地编译引擎** — 首次执行 `cargo run` 自动从 GitHub Releases 拉取匹配的预编译 LynxEngine SDK。
 - **静态原生 + 动态 Wasm 双模式** — 同一份 Dioxus 页面代码既可静态编进二进制，也可编译为 `wasm32` 通过内置 WAMR 动态加载与热替换。
-- **跨平台多窗口与原生弹窗** — 通过统一的 `lynx-host` 接口，在 macOS、Linux 与 Android 上打开多窗口、原生 Dialog 与 Sheet。
+- **跨平台多窗口与原生弹窗** — 通过统一的 `lynx-host` 接口，在 macOS、Linux、Windows 与 Android 上打开多窗口、原生 Dialog 与 Sheet。
 
 ## 快速开始
 
@@ -81,6 +81,8 @@ cargo run
 
 首次构建时，`lynx-host` 会自动下载与当前版本匹配的预编译 LynxEngine SDK，无需手动编译引擎。
 
+> **Windows：** `lynx-host` 通过同一套 SDK 解析逻辑加载 `lynx.dll` + `icudtl.dat`（`.deps/lynx-sdk/current/windows/`、`LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH` 或 `third_party/lynx/out/clay_windows/`）。如需在 Windows 本地构建引擎，请在 Git Bash 中运行 `./scripts/build-lynx-sdk.sh --platform windows`，并预先安装 Visual Studio 2022（含 Clang/LLVM 组件）和 Python。GUI 程序建议添加 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`（示例程序已添加），避免双击 exe 启动时弹出控制台黑框。
+
 ### 自定义窗口配置
 
 ```rust
@@ -98,7 +100,7 @@ fn main() {
 
 ### 多窗口、原生 Dialog 与 Sheet
 
-通过 `HostApp` 打开子窗口、浮动弹窗或附着 Sheet（macOS 映射为原生 `NSWindow` / Sheet，Android 映射为 `Activity` / 系统 `Dialog`）：
+通过 `HostApp` 打开子窗口、浮动弹窗或附着 Sheet（macOS 映射为原生 `NSWindow` / Sheet，Android 映射为 `Activity` / 系统 `Dialog`，Linux / Windows 映射为置顶窗口）：
 
 ```rust
 use lynx_dioxus::{DioxusApp, HostApp, WindowConfig, WindowPresentation};
@@ -142,7 +144,7 @@ cd lynx-rust
 git submodule update --init --depth 1 third_party/wasm-micro-runtime
 ```
 
-运行桌面端示例（macOS / Linux）：
+运行桌面端示例（macOS / Linux / Windows）：
 
 ```bash
 # 多窗口 + 原生 Dialog / Sheet 示例
