@@ -72,12 +72,8 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
       `liblynx.so` and links the Linux target with it.
 12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch`
     - Replaces the POSIX-only directory helpers in the template binary writer
-      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents, neutralizes the
-      `windows.h` `GetObject` macro, and enables `/EHsc` for the Windows
-      `lynx-cssc` host target.
-13. `0013-Enable-Windows-exceptions-for-the-binary-encoder.patch`
-    - Enables `/EHsc` for the `binary_encoder` target on Windows so the
-      template writer's `throw` sites compile when linked into `lynx-cssc`.
+      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents and neutralizes
+      the `windows.h` `GetObject` macro that collides with rapidjson.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).

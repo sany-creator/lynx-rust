@@ -1,0 +1,43 @@
+From 649007889608ec11e8bd32d1acb1696b759ee4fe Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Wed, 16 Dec 2026 01:27:58 +0800
+Subject: [PATCH] Add an opt-in Windows C++ exceptions flag
+
+Host tools such as `lynx-cssc` link codec and parser targets that use
+`throw`. clang-cl rejects those unless `/EHsc` is passed, so expose
+`enable_win_exceptions` for hosts that need it while leaving the runtime
+library build unchanged.
+---
+ build/config/compiler/BUILD.gn | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 012d8a9..abf7e35 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -48,6 +48,11 @@ declare_args() {
+ 
+   # Whether use compiler flag O2
+   enable_optimize_with_O2 = false
++
++  # Whether to enable C++ exception handling on Windows. Host tools such as
++  # `lynx-cssc` link codec and parser targets that use `throw`, which clang-cl
++  # rejects unless `/EHsc` is passed.
++  enable_win_exceptions = false
+ }
+ 
+ # default_include_dirs ---------------------------------------------------------
+@@ -93,7 +98,9 @@ config("compiler") {
+       "/GS",  # Enable buffer security checking.
+       "/FS",  # Preserve previous PDB behavior.
+     ]
+-    if (use_flutter_cxx) {
++    if (enable_win_exceptions) {
++      cflags_cc += [ "/EHsc" ]
++    } else if (use_flutter_cxx) {
+       cflags += [ "/EHs-c-" ]
+     }
+   } else {
+-- 
+2.56.112
+

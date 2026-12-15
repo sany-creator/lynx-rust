@@ -12,3 +12,9 @@ covered by `patches/lynx/`. The maintained patches here are applied by
      `-faddrsig`, ThinLTO, `ld.lld` ICF, and `-O2` LTO link optimization.
    - Keeps `enable_optimize_with_O2 = true` as an opt-out to `-O2` for
      performance-sensitive builds.
+
+2. `0002-Add-opt-in-Windows-C++-exceptions.patch`
+   - Adds an `enable_win_exceptions` GN arg that passes `/EHsc` to C++ compiles
+     when enabled. `scripts/build-lynx-sdk.sh` sets it only for the Windows
+     `lynx-cssc` host build, which links codec/parser targets that use `throw`;
+     `lynx.dll` keeps the default exceptions-disabled configuration.

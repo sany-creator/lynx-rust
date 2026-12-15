@@ -1,16 +1,14 @@
-From cf31a17ad24b06816639ced53b1a0da73147235c Mon Sep 17 00:00:00 2001
+From 0ef6a635e85918c1da56935a7cfe9d4248371a97 Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
-Date: Tue, 15 Dec 2026 23:37:00 +0800
-Subject: [PATCH] Port lynx-cssc binary writer and host target to Windows
+Date: Wed, 16 Dec 2026 01:27:53 +0800
+Subject: [PATCH] Port the template binary writer directory helpers to Windows
 
-The template binary writer used POSIX-only directory helpers, and the
-Windows host target inherits an exceptions-disabled toolchain. Provide
-Win32 directory helpers, neutralize the GetObject macro from windows.h,
-and enable /EHsc for the compiler executable.
+`lynx-cssc` links the template binary encoder, whose directory helpers used
+POSIX-only `dirent.h`, `lstat`, and `unistd.h`. Provide Win32 equivalents and
+neutralize the `windows.h` `GetObject` macro that collides with rapidjson.
 ---
  .../binary_encoder/template_binary_writer.cc  | 52 ++++++++++++++++++-
- tools/lynx-cssc/BUILD.gn                      |  4 ++
- 2 files changed, 55 insertions(+), 1 deletion(-)
+ 1 file changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc b/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
 index 41c3b2e..8745aea 100644
@@ -108,21 +106,6 @@ index 41c3b2e..8745aea 100644
  }
  
  // The format of "parsed_styles_" is as follows:
-diff --git a/tools/lynx-cssc/BUILD.gn b/tools/lynx-cssc/BUILD.gn
-index 0640d87..050dba9 100644
---- a/tools/lynx-cssc/BUILD.gn
-+++ b/tools/lynx-cssc/BUILD.gn
-@@ -7,6 +7,10 @@ import("../../testing/test.gni")
- executable("lynx-cssc") {
-   sources = [ "main.cc" ]
- 
-+  if (is_win) {
-+    cflags_cc = [ "/EHsc" ]
-+  }
-+
-   deps = [
-     "../../base/src:base_group",
-     "../../core/renderer:tasm",
 -- 
 2.56.112
 

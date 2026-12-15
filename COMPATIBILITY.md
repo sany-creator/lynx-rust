@@ -7,7 +7,7 @@ revisions, native targets, and evidence behind the current support claim.
 
 | Component | Revision or target | Evidence |
 | --- | --- | --- |
-| LynxEngine | `fb3beae2f0d2f7e536b686fb551f1d4723d14eef` | Pinned gitlink, 13-patch `0001-0013` series, public-header byte comparison, native renderer tests, `scripts/check-architecture.sh` |
+| LynxEngine | `fb3beae2f0d2f7e536b686fb551f1d4723d14eef` | Pinned gitlink, 12-patch `0001-0012` series, public-header byte comparison, native renderer tests, `scripts/check-architecture.sh` |
 | Dioxus | `0.7.10` | Real `VirtualDom` and `WriteMutations` adapter, renderer/macro integration tests |
 | Rust | `1.88` MSRV, `1.97.1` pinned toolchain | `rust-version` workspace metadata; `cargo +1.88.0 check --workspace --all-targets`, pinned-toolchain check/test/Clippy |
 | Native renderer ABI | `LynxNativeRendererApiV1`, version 1 | Size/version/function validation, opaque handles, callbacks, timers, compiled stylesheet import |
@@ -74,5 +74,5 @@ Engine-facing tests in CI use the in-memory `MockHost`. Loading a real
 `libLynx`, physical-device runs, headless screenshot checks, and the CSS
 compiler smoke test are manual steps; no CI job currently covers them.
 
-A Lynx pin change requires rebasing `0001-0013` and rerunning patch, header,
+A Lynx pin change requires rebasing `0001-0012` and rerunning patch, header,
 host, Android, and device verification.
