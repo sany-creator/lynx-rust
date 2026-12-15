@@ -322,8 +322,20 @@ EOF
     source tools/envsetup.sh
     set -u
     gn gen out/clay_macos
-    ninja -C out/clay_macos lynx_shared_library lynx-cssc
+    ninja -C out/clay_macos lynx_shared_library
   )
+
+  printf '==> Building macOS host lynx-cssc\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/lynx-cssc --args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+    ninja -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc"
 
   local dylib_src="$out_dir/libLynx.dylib"
   local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
@@ -337,7 +349,7 @@ EOF
   strip -x "$dst/libLynx.dylib"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
-  stage_host_cssc "$platform_id" "$out_dir/lynx-cssc" "lynx-cssc"
+  stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
   update_current_symlink
 
   printf '==> Staged macOS SDK at %s\n' "$dst"
