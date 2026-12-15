@@ -4,7 +4,7 @@
 
 ## 1. 当前体积基线
 
-以下为优化前基线（`lynx-sdk-fb3beae2-8e4372a2`）实测；当前 pin 为包含本轮优化的 `lynx-sdk-fb3beae2-21abb758`：
+以下为优化前基线（`lynx-sdk-fb3beae2-8e4372a2`）实测；当前 pin 为包含本轮优化的 `lynx-sdk-fb3beae2-1cda2b6a`：
 
 | 平台 | 核心产物（未压缩） | 主要体积来源 |
 | --- | --- | --- |

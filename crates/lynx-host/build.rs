@@ -9,12 +9,12 @@ use lynx_build_support::{
 };
 
 const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
-const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-21abb758";
+const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-1cda2b6a";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
-const MACOS_ARM64_SHA256: &str = "b836650e09a29fe0d93b2e38c4b72e97c2fe744f7b9b6bfb64e587aba6d2b0cd";
+const MACOS_ARM64_SHA256: &str = "f7462fbf2792c007391648264863f5df5a215eec832ddd37d86a981d3679f940";
 const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
 const LINUX_X86_64_SHA256: &str =
-    "61aa6addecb9e0ecbb81e5a65df068066a53ad1dbbbab6d6dee5bc983233b678";
+    "208ddb667bab2a14f2e81a54753f1867d9e41fb9dfece6cfb67a81e8dc33115c";
 const WINDOWS_X86_64_ASSET: &str = "lynx-sdk-windows-x64.tar.gz";
 
 struct DesktopTarget {
