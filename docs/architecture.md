@@ -2,7 +2,7 @@
 
 This document describes the internal architecture, crate boundaries, LynxEngine patch series, and contributor workflows for `lynx-rust`.
 
-For getting started as an application developer, see the [README](../README.md).
+For getting started as an application developer, see the [README](../README.md). For unsupported capabilities and integration gaps, see [Known Limitations](limitations.md).
 
 ## Layer Architecture
 
@@ -95,6 +95,7 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch` — Enable default `PageConfig` CSS and layout features in the native renderer
 10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` — Link `third_party/napi:env` into the Windows lite build so `core/shell`'s `Napi::` wrapper references resolve when `enable_napi_binding = false`
 11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch` — Restrict Linux `liblynx.so` dynamic exports to the public C API via a GNU version script
+12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch` — Port the template binary writer's directory helpers to Win32 so `lynx-cssc` can ship as a Windows host tool
 
 The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
 
@@ -113,7 +114,7 @@ The canonical list is always [`patches/lynx/series`](../patches/lynx/series); up
 ./scripts/build-lynx-sdk.sh --platform macos|linux|windows|android
 ```
 
-Windows SDK builds are assembled into `.deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}` from Git Bash and use `buildtools/gn/gn.exe` + `buildtools/ninja/ninja.exe` with Visual Studio 2022's Clang/LLVM toolchain (`is_clang = true`), targeting `//platform/windows:windows`. Patch `0001` exports `lynx_renderer_get_api` with `__declspec(dllexport)` on Windows so the host can `GetProcAddress` it from `lynx.dll`.
+Windows SDK builds are assembled into `.deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}` from Git Bash and use `buildtools/gn/gn.exe` + `buildtools/ninja/ninja.exe` with Visual Studio 2022's Clang/LLVM toolchain (`is_clang = true`), targeting `//platform/windows:windows`. The same job also builds `host-windows-x64/lynx-cssc.exe` from a standalone GN out directory. Patch `0001` exports `lynx_renderer_get_api` with `__declspec(dllexport)` on Windows so the host can `GetProcAddress` it from `lynx.dll`.
 
 ## Contributing & Running Tests
 

@@ -35,11 +35,10 @@ pub fn DialectButton(
             onmouseup: move |_| pressed.set(false),
             onmouseleave: move |_| pressed.set(false),
             onclick: move |_| {
-                if !disabled {
-                    if let Some(cb) = &onclick {
+                if !disabled
+                    && let Some(cb) = &onclick {
                         cb.call(());
                     }
-                }
             },
             p {
                 class: "btn__label",
@@ -78,11 +77,10 @@ pub fn DialectSwitch(
             onmouseup: move |_| pressed.set(false),
             onmouseleave: move |_| pressed.set(false),
             onclick: move |_| {
-                if !disabled {
-                    if let Some(cb) = &onchange {
+                if !disabled
+                    && let Some(cb) = &onchange {
                         cb.call(!checked);
                     }
-                }
             },
             div {
                 class: "switch__track",
@@ -131,11 +129,10 @@ pub fn DialectCheckbox(
             onmouseup: move |_| pressed.set(false),
             onmouseleave: move |_| pressed.set(false),
             onclick: move |_| {
-                if !disabled {
-                    if let Some(cb) = &onchange {
+                if !disabled
+                    && let Some(cb) = &onchange {
                         cb.call(!checked);
                     }
-                }
             },
             div {
                 class: "check__box",
@@ -183,11 +180,10 @@ pub fn DialectRadio(
             onmouseup: move |_| pressed.set(false),
             onmouseleave: move |_| pressed.set(false),
             onclick: move |_| {
-                if !disabled {
-                    if let Some(cb) = &onselect {
+                if !disabled
+                    && let Some(cb) = &onselect {
                         cb.call(());
                     }
-                }
             },
             div {
                 class: "radio__dot",

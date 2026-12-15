@@ -1,4 +1,4 @@
-package com.yew.lynx.example
+package com.lynx.rust.example
 
 import android.app.Application
 import android.util.Log

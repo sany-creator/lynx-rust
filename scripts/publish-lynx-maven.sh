@@ -8,6 +8,7 @@ readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
 readonly VERSION="${1:?usage: publish-lynx-maven.sh VERSION [OUTPUT_DIR] [stock|native]}"
 readonly OUTPUT_DIR="${2:-$LYNX_SOURCE_DIR/platform/android/build/release/$VERSION}"
 readonly PRODUCT="${3:-stock}"
+readonly LYNX_SHA="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --lynx-sha)"
 
 publish_aar() {
   local artifact="$1"
@@ -32,7 +33,7 @@ publish_aar() {
   <version>$VERSION</version>
   <packaging>aar</packaging>
   <name>$artifact</name>
-  <description>Public Lynx Android artifact built from 0df14207cebb060f1bed8de12b64a1119dee8f06.</description>
+  <description>Public Lynx Android artifact built from $LYNX_SHA.</description>
   <url>https://github.com/lynx-family/lynx</url>
   <licenses>
     <license>

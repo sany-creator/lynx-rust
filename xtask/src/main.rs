@@ -19,7 +19,7 @@ Options:
   --package <name>        Cargo package to build (default: lynx-dioxus-calculator)
   --bin <name>            Binary name (default: package name)
   --app-name <name>       Bundle name (default: binary name)
-  --bundle-id <id>        CFBundleIdentifier (default: com.yew.lynx.<app-slug>)
+  --bundle-id <id>        CFBundleIdentifier (default: com.lynx.rust.<app-slug>)
   --version <ver>         CFBundleShortVersionString (default: workspace version)
   --profile <name>        Cargo profile: release or debug (default: release)
   --output-dir <dir>      Output directory (default: <target>/macos-package)
@@ -196,7 +196,7 @@ fn package_macos(config: &Config) -> Result<(), String> {
     let bundle_id = config
         .bundle_id
         .clone()
-        .unwrap_or_else(|| format!("com.yew.lynx.{}", slugify(&app_name)));
+        .unwrap_or_else(|| format!("com.lynx.rust.{}", slugify(&app_name)));
 
     let target_dir = resolve_target_dir(&root);
     let resolved_dylib =
@@ -782,14 +782,14 @@ mod tests {
         let plist = render_info_plist(
             "Test & <App>",
             "lynx-demo",
-            "com.yew.lynx.test-app",
+            "com.lynx.rust.test-app",
             "0.1.7",
             true,
         );
         assert!(plist.contains("<string>Test &amp; &lt;App&gt;</string>"));
-        assert!(plist.contains("<string>com.yew.lynx.test-app</string>"));
+        assert!(plist.contains("<string>com.lynx.rust.test-app</string>"));
         assert!(plist.contains("<key>CFBundleIconFile</key>"));
-        let no_icon = render_info_plist("Demo", "demo", "com.yew.lynx.demo", "1.0.0", false);
+        let no_icon = render_info_plist("Demo", "demo", "com.lynx.rust.demo", "1.0.0", false);
         assert!(!no_icon.contains("CFBundleIconFile"));
     }
 

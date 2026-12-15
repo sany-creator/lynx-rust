@@ -1,0 +1,102 @@
+# Known Limitations & Integration Gaps
+
+This document records capabilities that are intentionally incomplete or not yet
+verified. It is a snapshot of the current implementation, not a roadmap. Update
+it whenever a listed behavior changes.
+
+## Platform support
+
+| Platform | Current support | Known gap |
+| --- | --- | --- |
+| macOS | AppKit window host + LynxEngine Clay embedder; prebuilt SDK for Apple Silicon | No prebuilt Intel (`x86_64`) engine SDK |
+| Linux | `winit` host with `softbuffer` and optional EGL; prebuilt SDK for `x86_64` | No prebuilt `aarch64` SDK; no headless renderer |
+| Windows | `winit` host driving LynxEngine's windowless renderer through `lynx.dll`; prebuilt SDK for `x86_64` | Software rendering only; no GPU/accelerated presentation path |
+| Android | `LynxHostActivity` / `LynxView` bridge, `arm64-v8a` only | The Kotlin host runtime, lifecycle, and `<input>` behavior live in `examples/android`; no reusable AAR/library artifact and no CI device or emulator job |
+| iOS | None | No host backend, SDK build, or application integration |
+
+### Window presentation
+
+`WindowPresentation::{Dialog, Sheet}` maps to native `NSWindow` sheets on macOS
+and platform `Dialog` instances on Android. On Linux and Windows both
+presentations are implemented as always-on-top frames, not native modal
+windows.
+
+### Headless rendering
+
+`lynx_host::render_headless` and `WindowHandle::take_snapshot_png` are available
+on macOS and Windows only. On Linux they return `Status::Unsupported`, so
+screenshot-based regression tests cannot run on a Linux CI runner without a
+display server.
+
+## Interaction events
+
+The Dioxus adapter maps a subset of HTML events onto Lynx native events:
+
+- `onclick` → `tap`, `oncontextmenu` → `longpress`
+- `onpointerdown` / `onpointermove` / `onpointerup` → `touchstart` /
+  `touchmove` / `touchend` (Android and windowless Linux/Windows hosts)
+- `onmousedown` / `onmousemove` / `onmouseup` pass through to the native
+  `mousedown` / `mousemove` / `mouseup` events used by the macOS Clay host
+- `onmounted` is synthesized after the first commit
+
+There is no unified cross-host press event: a handler registered for
+`onpointerdown` does not fire on macOS, and a handler registered for
+`onmousedown` does not fire on windowless hosts.
+
+Remaining gaps:
+
+- Keyboard, wheel, focus, animation, transition, selection, drag, and clipboard
+  event payloads are not populated; their `HtmlEventConverter` methods return
+  empty data.
+- Pointer and touch payloads do not carry coordinates yet, and `MouseData`
+  reports the primary button with empty modifier/held-button state.
+- Event names outside the mapping table pass through unchanged and usually
+  never fire, because LynxEngine does not define a matching native event.
+- `<a href="...">` is mapped to a `view`; there is no navigation, deep-link, or
+  external-browser integration.
+
+## Accessibility
+
+LynxEngine does have attribute-level accessibility support. The Rust layer
+forwards these attributes verbatim through `set_attribute`, so they work when
+the target platform implements them:
+
+- `accessibility-label`, `accessibility-value`, `accessibility-status`
+- `accessibility-element`, `accessibility-elements`, `accessibility-elements-hidden`
+- `accessibility-traits`, `accessibility-role-description`, `accessibility-heading`
+- `accessibility-actions`, `accessibility-exclusive-focus`, `a11y-id`
+- `focusable`, `focus-index`
+
+Current limitations:
+
+- Only Android and iOS map these attributes to the platform accessibility tree.
+  Clay records a semantics model, but the macOS, Linux, and Windows hosts do not
+  expose it through NSAccessibility, AT-SPI, or UI Automation.
+- There is no ARIA mapping (`aria-label`, `role`, `aria-hidden`, …). Standard
+  Dioxus accessibility props pass through as inert attributes unless written
+  with the Lynx names above.
+- There is no programmatic focus API, focus traversal policy, or screen-reader
+  verification in CI.
+
+## Ecosystem integration
+
+- **Navigation**: no router integration, history, or back-navigation contract.
+  Android Back closes the activity; it cannot be intercepted by a page.
+- **Assets**: no `asset!`/manganis pipeline, manifest-based asset packaging, or
+  bundled-file resolution. Resources are fetched at runtime by the host's
+  generic resource fetcher.
+- **Developer tooling**: no Lynx DevTool protocol, element inspector, or error
+  overlay. Hot reload is limited to replacing a whole Wasm page.
+- **System integration**: no window menu/shortcut API, clipboard API, theme or
+  appearance change notifications, application lifecycle (foreground/background)
+  callbacks, permissions, notifications, or deep-link handling.
+- **Custom native components**: there is no host-side registration API for new
+  native elements or behaviors. Extending the element set requires an engine
+  change.
+
+## Verification
+
+- Engine-facing tests run against the in-memory `MockHost`. Loading a real
+  `libLynx` and exercising the macOS/Android host paths is a manual step.
+- There is no fuzzing, sanitizer, or leak-stress job yet.
+- There are no performance benchmarks or frame-time budgets.

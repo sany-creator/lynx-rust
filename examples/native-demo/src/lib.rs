@@ -360,7 +360,7 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn Java_com_yew_lynx_example_NativeDemoHost_nativeMount(
+    pub extern "C" fn Java_com_lynx_rust_nativedemo_NativeDemoHost_nativeMount(
         _env: *mut c_void,
         _class: *mut c_void,
         host_token: i64,
@@ -396,7 +396,7 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn Java_com_yew_lynx_example_NativeDemoHost_nativeDestroy(
+    pub extern "C" fn Java_com_lynx_rust_nativedemo_NativeDemoHost_nativeDestroy(
         _env: *mut c_void,
         _class: *mut c_void,
         renderer_ptr: i64,

@@ -287,10 +287,10 @@ unsafe extern "C" fn on_fetch_resource(
     };
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    if request_id != 0 {
-        if let Ok(mut map) = state.cancel_flags.lock() {
-            map.insert(request_id, Arc::clone(&cancel_flag));
-        }
+    if request_id != 0
+        && let Ok(mut map) = state.cancel_flags.lock()
+    {
+        map.insert(request_id, Arc::clone(&cancel_flag));
     }
 
     let raw_request = RawRequest(request);
@@ -317,10 +317,10 @@ unsafe extern "C" fn on_cancel_fetch(
     let Some(state) = (unsafe { fetcher_state(fetcher) }) else {
         return;
     };
-    if let Ok(map) = state.cancel_flags.lock() {
-        if let Some(flag) = map.get(&request_id) {
-            flag.store(true, Ordering::Release);
-        }
+    if let Ok(map) = state.cancel_flags.lock()
+        && let Some(flag) = map.get(&request_id)
+    {
+        flag.store(true, Ordering::Release);
     }
 }
 
@@ -384,10 +384,10 @@ fn fetch_and_complete(
         }
     }
 
-    if request_id != 0 {
-        if let Ok(mut map) = state.cancel_flags.lock() {
-            map.remove(&request_id);
-        }
+    if request_id != 0
+        && let Ok(mut map) = state.cancel_flags.lock()
+    {
+        map.remove(&request_id);
     }
 }
 

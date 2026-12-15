@@ -7,12 +7,12 @@ val repositoryRoot = rootProject.projectDir.parentFile.parentFile.parentFile
 buildDir = repositoryRoot.resolve("target/android-build/native-demo-app")
 
 android {
-    namespace = "com.yew.lynx.example"
+    namespace = "com.lynx.rust.nativedemo"
     compileSdkVersion(33)
     buildToolsVersion = "33.0.1"
 
     defaultConfig {
-        applicationId = "com.yew.lynx.nativedemo"
+        applicationId = "com.lynx.rust.nativedemo"
         minSdkVersion(24)
         targetSdkVersion(33)
         versionCode = 1

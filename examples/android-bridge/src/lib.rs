@@ -13,7 +13,7 @@ mod demo_triggers {
     use lynx_wasm::WasmApp;
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenCalculator(
+    pub extern "system" fn Java_com_lynx_rust_example_LauncherActivity_nativeOpenCalculator(
         _env: *mut c_void,
         _class: *mut c_void,
     ) {
@@ -29,7 +29,7 @@ mod demo_triggers {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWindowModalDemo(
+    pub extern "system" fn Java_com_lynx_rust_example_LauncherActivity_nativeOpenWindowModalDemo(
         _env: *mut c_void,
         _class: *mut c_void,
     ) {
@@ -44,7 +44,7 @@ mod demo_triggers {
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenExplorer(
+    pub unsafe extern "system" fn Java_com_lynx_rust_example_LauncherActivity_nativeOpenExplorer(
         env: *mut c_void,
         _class: *mut c_void,
         default_wasm_path_utf8: *mut c_void,
@@ -71,7 +71,7 @@ mod demo_triggers {
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "system" fn Java_com_yew_lynx_example_LauncherActivity_nativeOpenWasm(
+    pub unsafe extern "system" fn Java_com_lynx_rust_example_LauncherActivity_nativeOpenWasm(
         env: *mut c_void,
         _class: *mut c_void,
         wasm_bytes: *mut c_void,

@@ -10,15 +10,15 @@ The prebuilt SDK release publishes the compiler as a host-platform archive:
 ```text
 lynx-cssc-macos-arm64.tar.gz
 lynx-cssc-linux-x86_64.tar.gz
+lynx-cssc-windows-x64.tar.gz
 ```
 
-`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` is fetched together with
-the runtime SDK by `scripts/fetch-lynx-sdk.sh` (or automatically by the
-`lynx-host` build script), so ordinary applications do not need to initialize
-`third_party/lynx` or build the C++ host tool. `scripts/build-lynx-sdk.sh`
-builds `lynx-cssc` alongside `libLynx` and packages the host archive on
-macOS/Linux. Windows currently needs an explicit `LYNX_CSSC` or a local build
-because the Lynx binary encoder used by `lynx-cssc` is not yet Windows-compatible.
+`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` (or `lynx-cssc.exe` on
+Windows) is fetched together with the runtime SDK by
+`scripts/fetch-lynx-sdk.sh` (or automatically by the `lynx-host` build script),
+so ordinary applications do not need to initialize `third_party/lynx` or build
+the C++ host tool. `scripts/build-lynx-sdk.sh` builds `lynx-cssc` alongside
+`libLynx` and packages the host archive on macOS, Linux, and Windows.
 
 `crates/lynx-css-build` resolves the compiler in this order:
 
@@ -26,8 +26,9 @@ because the Lynx binary encoder used by `lynx-cssc` is not yet Windows-compatibl
 2. `LYNX_CACHE_DIR/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
 3. Workspace `.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
 4. Local build outputs: `third_party/lynx/out/clay_macos/lynx-cssc`,
-   `third_party/lynx/out/clay_linux/lynx-cssc`, or
-   `third_party/lynx/out/lynx-cssc/lynx-cssc`
+   `third_party/lynx/out/clay_linux/lynx-cssc`,
+   `third_party/lynx/out/lynx-cssc/lynx-cssc`, or
+   `third_party/lynx/out/lynx-cssc/lynx-cssc.exe`
 
 ## Building the host tool locally
 
@@ -157,13 +158,9 @@ bash ../../scripts/test-lynx-cssc.sh \
 ```
 
 The repository verification applies and checks the Lynx patch series without
-building C++ by default. To include the host-tool build and this smoke test, run:
-
-```bash
-LYNX_VERIFY_CSSC=1 ./scripts/verify.sh
-```
-
-Without the switch, `verify.sh` prints an explicit `lynx-cssc` skip message.
+building C++ by default. It does not build the host tool or run this smoke test;
+run the commands above explicitly after building `lynx-cssc` and the native test
+target.
 
 The payload contract is pinned to this repository's Lynx revision and native
 CSS profile. Normal Cargo builds do not invoke GN or depend on this tool.

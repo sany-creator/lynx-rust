@@ -1,0 +1,108 @@
+From 5b92687820863bbfe5f60ece019c6ac7e15935ba Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 22:02:16 +0800
+Subject: [PATCH] Port binary writer directory helpers to Windows
+
+lynx-cssc links the template binary encoder, whose directory helpers used
+POSIX-only dirent.h, lstat, and unistd.h. Provide Win32 equivalents so the
+host compiler can be built and shipped for Windows alongside macOS and Linux.
+---
+ .../binary_encoder/template_binary_writer.cc  | 49 ++++++++++++++++++-
+ 1 file changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc b/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
+index 41c3b2e..d72df5f 100644
+--- a/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
++++ b/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
+@@ -3,12 +3,17 @@
+ // LICENSE file in the root directory of this source tree.
+ #include "core/template_bundle/template_codec/binary_encoder/template_binary_writer.h"
+ 
+-#include <dirent.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++
++#if defined(_WIN32)
++#include <windows.h>
++#else
++#include <dirent.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#endif
+ 
+ #include <algorithm>
+ #include <cstdint>
+@@ -374,6 +379,11 @@ void TemplateBinaryWriter::EncodeCustomSectionRoute(
+ }
+ 
+ bool TemplateBinaryWriter::IsDir(const char* path) {
++#if defined(_WIN32)
++  const DWORD attributes = GetFileAttributesA(path);
++  return attributes != INVALID_FILE_ATTRIBUTES &&
++         (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
++#else
+   struct stat buf;
+   if (lstat(path, &buf) < 0) {
+     return false;
+@@ -382,6 +392,7 @@ bool TemplateBinaryWriter::IsDir(const char* path) {
+     return true;  // directory
+   }
+   return false;
++#endif
+ }
+ 
+ void TemplateBinaryWriter::EncodeHeader() {
+@@ -542,6 +553,41 @@ void TemplateBinaryWriter::EncodeElementTemplateSection() {
+ int TemplateBinaryWriter::FindJSFileInDirectory(
+     const char* path, const char* relationPath,
+     std::unordered_map<std::string, std::string>& js_map) {
++#if defined(_WIN32)
++  const int MAX_PATH_LEN = 4097;
++  char pattern[MAX_PATH_LEN];
++  snprintf(pattern, sizeof(pattern), "%s/*", path);
++  WIN32_FIND_DATAA entry;
++  HANDLE handle = FindFirstFileA(pattern, &entry);
++  if (handle == INVALID_HANDLE_VALUE) {
++    return 0;
++  }
++  do {
++    if (strcmp(entry.cFileName, ".") == 0 ||
++        strcmp(entry.cFileName, "..") == 0) {
++      continue;
++    }
++    char filename[MAX_PATH_LEN];
++    snprintf(filename, sizeof(filename), "%s/%s", path, entry.cFileName);
++    if (IsDir(filename)) {
++      char newRelation[MAX_PATH_LEN];
++      snprintf(newRelation, sizeof(newRelation), "%s%s/", relationPath,
++               entry.cFileName);
++      FindJSFileInDirectory(filename, newRelation, js_map);
++    } else {
++      // only the *.js file
++      std::string name(entry.cFileName);
++      if (name.size() >= 2 && name.substr(name.size() - 2) == "js") {
++        char newRelation[MAX_PATH_LEN];
++        snprintf(newRelation, sizeof(newRelation), "%s%s", relationPath,
++                 entry.cFileName);
++        js_map[newRelation] = filename;
++      }
++    }
++  } while (FindNextFileA(handle, &entry));
++  FindClose(handle);
++  return 0;
++#else
+   const int MAX_PATH_LEN = 4097;
+   DIR* db;
+   char filename[MAX_PATH_LEN];
+@@ -577,6 +623,7 @@ int TemplateBinaryWriter::FindJSFileInDirectory(
+   }
+   closedir(db);
+   return 0;
++#endif
+ }
+ 
+ // The format of "parsed_styles_" is as follows:
+-- 
+2.56.112
+

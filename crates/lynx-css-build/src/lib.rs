@@ -39,6 +39,7 @@ fn resolve_workspace_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
             "third_party/lynx/out/clay_macos/lynx-cssc",
             "third_party/lynx/out/clay_linux/lynx-cssc",
             "third_party/lynx/out/lynx-cssc/lynx-cssc",
+            "third_party/lynx/out/lynx-cssc/lynx-cssc.exe",
         ] {
             let candidate = cur.join(rel);
             if candidate.is_file() {
@@ -48,7 +49,7 @@ fn resolve_workspace_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
         dir = cur.parent();
     }
     Err(
-        "lynx-cssc host compiler not found: set LYNX_CSSC to a lynx-cssc executable, run ./scripts/fetch-lynx-sdk.sh to fetch the prebuilt SDK host tool, or build third_party/lynx/out/clay_macos/lynx-cssc"
+        "lynx-cssc host compiler not found: set LYNX_CSSC to a lynx-cssc executable, run ./scripts/fetch-lynx-sdk.sh to fetch the prebuilt SDK host tool, or build third_party/lynx/out/lynx-cssc/lynx-cssc"
             .into(),
     )
 }
@@ -171,10 +172,10 @@ fn compile_inner(
     fs::write(&rules_path, json)
         .map_err(|error| format!("failed to write {}: {error}", rules_path.display()))?;
     for stale in [&output, &temporary_output] {
-        if let Err(error) = fs::remove_file(stale) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("failed to remove {}: {error}", stale.display()));
-            }
+        if let Err(error) = fs::remove_file(stale)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("failed to remove {}: {error}", stale.display()));
         }
     }
 

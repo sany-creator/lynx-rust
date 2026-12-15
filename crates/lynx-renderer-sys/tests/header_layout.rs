@@ -14,10 +14,10 @@ use std::process::Command;
 use lynx_renderer_sys as sys;
 
 fn main_compiler() -> Option<String> {
-    if let Ok(cc) = env::var("CC") {
-        if !cc.trim().is_empty() {
-            return Some(cc);
-        }
+    if let Ok(cc) = env::var("CC")
+        && !cc.trim().is_empty()
+    {
+        return Some(cc);
     }
     for candidate in ["cc", "clang", "gcc"] {
         if Command::new(candidate).arg("--version").output().is_ok() {

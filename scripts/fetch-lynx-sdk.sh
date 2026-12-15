@@ -185,12 +185,6 @@ host_binary_name() {
 fetch_host_cssc() {
   local host_id slot asset dst binary
   host_id="$(host_platform_id)" || return 0
-  case "$host_id" in
-    windows-*)
-      printf '==> Prebuilt host lynx-cssc is not available for %s; set LYNX_CSSC or build it locally.\n' "$host_id"
-      return 0
-      ;;
-  esac
   binary="$(host_binary_name "$host_id")"
   slot="host-${host_id}"
   asset="lynx-cssc-${host_id}.tar.gz"
@@ -205,12 +199,12 @@ fetch_host_cssc() {
     return 0
   fi
   if ! awk -v name="$asset" '$2 == name || $2 == ("*" name) {found=1} END {exit !found}' "$SUMS_FILE"; then
-    printf 'Warning: %s is not present in release %s; set LYNX_CSSC or build third_party/lynx/out/clay_macos/lynx-cssc\n' \
+    printf 'Warning: %s is not present in release %s; set LYNX_CSSC or build third_party/lynx/out/lynx-cssc/lynx-cssc\n' \
       "$asset" "$SDK_TAG" >&2
     return 0
   fi
   if ! fetch_one "$slot" "$asset" "$binary"; then
-    printf 'Warning: failed to fetch prebuilt host %s; set LYNX_CSSC or build third_party/lynx/out/clay_macos/lynx-cssc\n' \
+    printf 'Warning: failed to fetch prebuilt host %s; set LYNX_CSSC or build third_party/lynx/out/lynx-cssc/lynx-cssc\n' \
       "$binary" >&2
   fi
 }

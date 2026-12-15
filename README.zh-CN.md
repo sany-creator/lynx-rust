@@ -16,7 +16,7 @@
 - **原生性能、无 JS 运行时** — 直接驱动 LynxEngine 原生 Fiber 节点引擎与 Clay / Android 原生渲染管线，无 Shadow DOM、无中间指令序列化。
 - **开箱即用，无需本地编译引擎** — 首次执行 `cargo run` 自动从 GitHub Releases 拉取匹配的预编译 LynxEngine SDK。
 - **静态原生 + 动态 Wasm 双模式** — 同一份 Dioxus 页面代码既可静态编进二进制，也可编译为 `wasm32` 通过内置 WAMR 动态加载与热替换。
-- **跨平台多窗口与原生弹窗** — 通过统一的 `lynx-host` 接口，在 macOS、Linux、Windows 与 Android 上打开多窗口、原生 Dialog 与 Sheet。
+- **跨平台多窗口与弹窗** — 通过统一的 `lynx-host` 接口，在 macOS、Linux、Windows 与 Android 上打开多窗口、Dialog 与 Sheet。
 
 ## 快速开始
 
@@ -98,7 +98,7 @@ fn main() {
 }
 ```
 
-### 多窗口、原生 Dialog 与 Sheet
+### 多窗口、Dialog 与 Sheet
 
 通过 `HostApp` 打开子窗口、浮动弹窗或附着 Sheet（macOS 映射为原生 `NSWindow` / Sheet，Android 映射为 `Activity` / 系统 `Dialog`，Linux / Windows 映射为置顶窗口）：
 
@@ -147,8 +147,11 @@ git submodule update --init --depth 1 third_party/wasm-micro-runtime
 运行桌面端示例（macOS / Linux / Windows）：
 
 ```bash
-# 多窗口 + 原生 Dialog / Sheet 示例
+# 多窗口 + Dialog / Sheet 示例
 cargo run -p lynx-window-modal-demo
+
+# Dialect UI 展示（编译 CSS 片段、主题与原生控件）
+cargo run -p lynx-dialect-demo
 
 # 静态编译 Dioxus 计算器
 cargo run -p lynx-dioxus-calculator
@@ -195,6 +198,7 @@ cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" -
 
 - **[架构与设计文档](docs/architecture.md)**
 - **[Native Renderer C ABI 规范](docs/native-renderer-api.md)**
+- **[已知限制与集成缺口](docs/limitations.md)**
 - **[LynxEngine SDK 体积优化方案](docs/lynx-sdk-size-optimization.md)**
 
 ## 许可证

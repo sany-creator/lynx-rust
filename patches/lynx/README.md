@@ -70,6 +70,10 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
 11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch`
     - Adds the GNU version script for exporting only the public C API from
       `liblynx.so` and links the Linux target with it.
+12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch`
+    - Replaces the POSIX-only directory helpers in the template binary writer
+      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents so `lynx-cssc`
+      can be built and shipped as a Windows host tool.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).

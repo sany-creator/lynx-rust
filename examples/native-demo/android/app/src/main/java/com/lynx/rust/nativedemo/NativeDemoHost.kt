@@ -1,4 +1,4 @@
-package com.yew.lynx.example
+package com.lynx.rust.nativedemo
 
 object NativeDemoHost {
     init {

@@ -19,6 +19,7 @@
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 #   <dir>/lynx-cssc-macos-arm64.tar.gz
 #   <dir>/lynx-cssc-linux-x86_64.tar.gz
+#   <dir>/lynx-cssc-windows-x64.tar.gz
 
 set -euo pipefail
 
@@ -26,7 +27,6 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly ROOT_DIR
 readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
 readonly HAB_EXECUTABLE="$ROOT_DIR/.deps/android/hab/hab.pex"
-readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-0df14207}"
 
 PLATFORM=""
 PACKAGE_DIR=""
@@ -82,6 +82,7 @@ esac
 SDK_TAG="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)"
 LYNX_SHA="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --lynx-sha)"
 PATCHES_HASH="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --patches-hash)"
+readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-${LYNX_SHA:0:8}}"
 STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
 
 printf '==> Lynx SDK tag: %s\n' "$SDK_TAG"
@@ -710,6 +711,17 @@ GNARGS
     "$ninja_exe" -C out/clay_windows platform/windows:windows
   )
 
+  printf '==> Building Windows host lynx-cssc.exe\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    "$gn_exe" gen out/lynx-cssc --args='target_cpu="x64" is_debug=false use_flutter_cxx=false is_clang=true enable_unittests=true'
+    "$ninja_exe" -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc.exe"
 
   local dll_src="$out_dir/lynx.dll"
   local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
@@ -722,6 +734,7 @@ GNARGS
   cp -- "$dll_src" "$dst/lynx.dll"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "windows-x64"
+  stage_host_cssc "windows-x64" "$cssc_src" "lynx-cssc.exe"
   update_current_symlink
 
   printf '==> Staged Windows SDK at %s\n' "$dst"

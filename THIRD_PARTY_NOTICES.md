@@ -20,10 +20,10 @@ framework-agnostic `lynx-dom` crate is intended to host future Yew integration.
 ## Lynx
 
 - Upstream: <https://github.com/lynx-family/lynx>
-- Audited source revision: `0df14207cebb060f1bed8de12b64a1119dee8f06`
+- Audited source revision: `fb3beae2f0d2f7e536b686fb551f1d4723d14eef`
 - License: Apache-2.0
 - License file:
-  <https://github.com/lynx-family/lynx/blob/0df14207cebb060f1bed8de12b64a1119dee8f06/LICENSE>
+  <https://github.com/lynx-family/lynx/blob/fb3beae2f0d2f7e536b686fb551f1d4723d14eef/LICENSE>
 
 The upstream NOTICE at this revision states:
 
@@ -34,16 +34,16 @@ Copyright (c) 2024 TikTok Inc.
 All rights reserved.
 ```
 
-The exact source is the `third_party/lynx` gitlink. The 9-patch `patches/lynx`
-series (`0001-0009`, listed in `patches/lynx/series`) adds the native renderer
+The exact source is the `third_party/lynx` gitlink. The 12-patch `patches/lynx`
+series (`0001-0012`, listed in `patches/lynx/series`) adds the native renderer
 function table, Android host registration, lifecycle, diagnostics, event
 delivery, native-only Android product, and tests. Lynx Android modules are
 published only to an ignored local Maven repository.
 
 The build publishes the preserved stock coordinate
-`org.lynxsdk.lynx:lynx:0.0.1-0df14207` with `liblynx.so`, and the separate
+`org.lynxsdk.lynx:lynx:0.0.1-fb3beae2` with `liblynx.so`, and the separate
 opt-in coordinate
-`org.lynxsdk.lynx:lynx-native-renderer:0.0.1-0df14207` with
+`org.lynxsdk.lynx:lynx-native-renderer:0.0.1-fb3beae2` with
 `liblynx_native_renderer.so`. The stock product's behavior is unchanged. The
 native product and example app do not depend on stock `lynx`, LynxJSSDK, or the
 JavaScript runtime artifacts.

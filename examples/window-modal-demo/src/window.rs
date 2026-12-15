@@ -92,10 +92,10 @@ pub fn Window(
     let closed_signal = use_signal_sync(|| false);
 
     use_effect(move || {
-        if closed_signal() {
-            if let Some(handler) = &onclose {
-                handler.call(());
-            }
+        if closed_signal()
+            && let Some(handler) = &onclose
+        {
+            handler.call(());
         }
     });
 
@@ -121,11 +121,11 @@ pub fn Window(
             *handle_slot.handle.borrow_mut() = Some(win);
             mounted_content_id.set(current_id);
         }
-    } else if mounted_content_id.get() != current_id {
-        if let Some(win) = handle_slot.handle.borrow().as_ref() {
-            let _ = content.replace(win);
-            mounted_content_id.set(current_id);
-        }
+    } else if mounted_content_id.get() != current_id
+        && let Some(win) = handle_slot.handle.borrow().as_ref()
+    {
+        let _ = content.replace(win);
+        mounted_content_id.set(current_id);
     }
 
     rsx! {}

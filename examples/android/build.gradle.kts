@@ -12,7 +12,8 @@ buildscript {
     }
 }
 
-val lynxVersion = "0.0.1-0df14207"
+// Keep the default in sync with `scripts/build-lynx-sdk.sh` (LYNX_MAVEN_VERSION).
+val lynxVersion = providers.gradleProperty("lynxVersion").getOrElse("0.0.1-fb3beae2")
 val repositoryRoot = rootDir.parentFile.parentFile
 val localProperties = Properties().apply {
     rootDir.resolve("local.properties").takeIf(File::isFile)?.inputStream()?.use(::load)

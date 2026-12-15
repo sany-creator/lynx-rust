@@ -14,8 +14,32 @@ Dioxus 0.7 backend built directly on [`lynx-renderer`](../lynx-renderer).
 | Bare text inside non-`<text>` (e.g. `button { "+ 1" }`) | Auto-wrapped in `<text>` | Dynamic text updates stay O(1) `set_raw_text` |
 | `img` | `image` | `src` forwarded directly |
 | `input` | `input` | `oninput` delivers `FormEvent` (`e.value()` parsed from JSON `detail.value`) |
-| `onclick`, `oncontextmenu`, `onmousedown` / `onpointerdown`, `onmousemove`, `onmouseup` | `tap`, `longpress`, `touchstart`, `touchmove`, `touchend` | `e.stop_propagation()` syncs to Lynx native bubbling |
+| `onclick`, `oncontextmenu` | `tap`, `longpress` | `e.stop_propagation()` syncs to Lynx native bubbling |
+| `onpointerdown`, `onpointermove`, `onpointerup` | `touchstart`, `touchmove`, `touchend` | Touch events; used by Android and windowless Linux/Windows hosts |
+| `onmousedown`, `onmousemove`, `onmouseup` | `mousedown`, `mousemove`, `mouseup` | Native mouse events on macOS; windowless hosts emit touch events instead |
 | `onmounted` | Synthetic post-commit event | `e.get_client_rect().await` queries Lynx `ElementQuery::position_info` |
+
+The mouse and pointer families are platform-specific. Register both when a
+handler must run on both macOS and windowless hosts.
+
+Keyboard, wheel, focus, animation, transition, selection, drag, and clipboard events are not mapped yet; their payloads are currently empty. See [Known Limitations](../../docs/limitations.md).
+
+## Accessibility
+
+LynxEngine accepts native accessibility attributes such as
+`accessibility-label`, `accessibility-traits`, and `accessibility-role-description`
+on Android and iOS. Write them with their native names:
+
+```rust
+rsx! {
+    div { "accessibility-label": "Submit", "accessibility-traits": "button",
+        "Submit"
+    }
+}
+```
+
+Standard ARIA/`role` props are not translated, and desktop hosts do not expose
+the semantics tree yet. See [Known Limitations](../../docs/limitations.md).
 
 ## Styling & CSS Stylesheets
 
@@ -27,7 +51,7 @@ All CSS selector matching, cascade, shorthand parsing, and inheritance are handl
 
 ## Usage Modes
 
-### 1. Mount onto Any Host (Desktop / iOS / Android / Custom Host)
+### 1. Mount onto Any Host (Desktop / Android / Custom Host)
 
 ```rust
 let renderer = lynx_dioxus::mount(&api, host_id, App)?;
@@ -35,26 +59,18 @@ let renderer = lynx_dioxus::mount(&api, host_id, App)?;
 let renderer = lynx_dioxus::mount_with_options(&api, host_id, App, options)?;
 ```
 
-With [`lynx-desktop`](../lynx-desktop):
+With [`lynx-host`](../lynx-host):
 
 ```rust
-use lynx_desktop::WindowConfig;
-use lynx_dioxus::MountOptions;
+use lynx_dioxus::{DioxusApp, WindowConfig};
 
 fn main() {
-    lynx_desktop::run(
+    lynx_host::run_window(
         WindowConfig::default().with_title("Dioxus × Lynx"),
-        |api, host| {
-            lynx_dioxus::mount_with_options(
-                api,
-                host,
-                App,
-                MountOptions::default().with_compiled_css(include_bytes!(concat!(
-                    env!("OUT_DIR"),
-                    "/app.lynx.css"
-                ))),
-            )
-        },
+        DioxusApp::new(App).with_compiled_css(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/app.lynx.css"
+        ))),
     );
 }
 ```

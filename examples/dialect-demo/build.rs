@@ -198,10 +198,10 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         ("--tabs-selected-active-bg", "--tabs-selected-bg"),
     ];
     for &(alias, fallback_key) in defaults {
-        if !out.contains_key(alias) {
-            if let Some(val) = out.get(fallback_key).cloned() {
-                out.insert(alias.to_owned(), val);
-            }
+        if !out.contains_key(alias)
+            && let Some(val) = out.get(fallback_key).cloned()
+        {
+            out.insert(alias.to_owned(), val);
         }
     }
 
@@ -290,31 +290,33 @@ fn resolve_all(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
 
     // LynxEngine does not support `calc()` inside gradient color stops (Win11 progress track)
     // or `repeating-linear-gradient` (WinXP progress fill). Provide clean solid fallbacks.
-    if let Some(img) = out.get("--progress-track-image") {
-        if img.contains("calc(") {
-            let is_dark = out
-                .get("--ui-surface")
-                .is_some_and(|s| s.starts_with("#1") || s.starts_with("#2"));
-            out.insert(
-                "--progress-track".into(),
-                if is_dark {
-                    "rgba(255, 255, 255, 0.28)".into()
-                } else {
-                    "rgba(0, 0, 0, 0.25)".into()
-                },
-            );
-            out.insert("--progress-track-image".into(), "none".into());
-        }
+    if out
+        .get("--progress-track-image")
+        .is_some_and(|img| img.contains("calc("))
+    {
+        let is_dark = out
+            .get("--ui-surface")
+            .is_some_and(|s| s.starts_with("#1") || s.starts_with("#2"));
+        out.insert(
+            "--progress-track".into(),
+            if is_dark {
+                "rgba(255, 255, 255, 0.28)".into()
+            } else {
+                "rgba(0, 0, 0, 0.25)".into()
+            },
+        );
+        out.insert("--progress-track-image".into(), "none".into());
     }
-    if let Some(img) = out.get("--progress-fill-image") {
-        if img.contains("repeating-linear-gradient") {
-            let accent = out
-                .get("--ui-accent")
-                .cloned()
-                .unwrap_or_else(|| "#0a246a".into());
-            out.insert("--progress-fill".into(), accent);
-            out.insert("--progress-fill-image".into(), "none".into());
-        }
+    if out
+        .get("--progress-fill-image")
+        .is_some_and(|img| img.contains("repeating-linear-gradient"))
+    {
+        let accent = out
+            .get("--ui-accent")
+            .cloned()
+            .unwrap_or_else(|| "#0a246a".into());
+        out.insert("--progress-fill".into(), accent);
+        out.insert("--progress-fill-image".into(), "none".into());
     }
 
     // Precompute px expressions so LynxEngine doesn't need nested var() inside calc().

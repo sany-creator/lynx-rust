@@ -159,14 +159,14 @@ fn main() {
     let dylib_path = sdk_dir.join(target.lib_name);
     let icu_path = sdk_dir.join("icudtl.dat");
 
-    if !dylib_path.is_file() {
-        if let Err(err) = fetch_prebuilt_into_out_dir(&out_dir, &sdk_dir, &repo, &tag, &target) {
-            println!(
-                "cargo:warning=Failed to auto-fetch prebuilt {} Lynx SDK ({err}); set LYNX_DYLIB_PATH or LYNX_SDK_NO_AUTO_FETCH=1.",
-                target.platform
-            );
-            return;
-        }
+    if !dylib_path.is_file()
+        && let Err(err) = fetch_prebuilt_into_out_dir(&out_dir, &sdk_dir, &repo, &tag, &target)
+    {
+        println!(
+            "cargo:warning=Failed to auto-fetch prebuilt {} Lynx SDK ({err}); set LYNX_DYLIB_PATH or LYNX_SDK_NO_AUTO_FETCH=1.",
+            target.platform
+        );
+        return;
     }
 
     if dylib_path.is_file() {

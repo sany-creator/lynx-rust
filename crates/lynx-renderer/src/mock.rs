@@ -517,10 +517,10 @@ impl MockHost {
         let mut stop_after_sign: Option<sys::LynxSign> = None;
 
         for (current_target, phase, lid, flags, tag) in plan {
-            if let Some(stopped_sign) = stop_after_sign {
-                if current_target != stopped_sign {
-                    break;
-                }
+            if let Some(stopped_sign) = stop_after_sign
+                && current_target != stopped_sign
+            {
+                break;
             }
             // Verify listener is still live before invoking.
             {
@@ -877,10 +877,10 @@ fn run_mount_on_owner_thread(
         } else {
             // Mount failed: tear down renderer and cancel any queued post() tasks.
             let cancelled = if let Some(state) = reg.renderers.remove(&renderer) {
-                if let Some(host) = reg.hosts.get_mut(&state.host) {
-                    if host.active_renderer == Some(renderer) {
-                        host.active_renderer = None;
-                    }
+                if let Some(host) = reg.hosts.get_mut(&state.host)
+                    && host.active_renderer == Some(renderer)
+                {
+                    host.active_renderer = None;
                 }
                 state.pending_tasks
             } else {
@@ -1127,10 +1127,10 @@ fn with_renderer_extract<T>(
 }
 
 fn detach_if_attached(state: &mut MockRenderer, sign: sys::LynxSign) {
-    if let Some(parent) = state.get_node_mut(sign).and_then(|n| n.parent.take()) {
-        if let Some(parent_node) = state.get_node_mut(parent) {
-            parent_node.children.retain(|&c| c != sign);
-        }
+    if let Some(parent) = state.get_node_mut(sign).and_then(|n| n.parent.take())
+        && let Some(parent_node) = state.get_node_mut(parent)
+    {
+        parent_node.children.retain(|&c| c != sign);
     }
 }
 

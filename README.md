@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md)
 - **Native performance, zero JS overhead** — Drives LynxEngine's native Fiber element tree and Clay / Android native rendering pipeline directly, with no JS engine and no shadow DOM.
 - **Zero local engine setup** — Prebuilt LynxEngine SDKs are downloaded automatically on your first `cargo run`.
 - **Static native + Dynamic Wasm** — Compile your UI directly into the binary, or compile the exact same Dioxus code to `wasm32` and hot-load it via embedded WAMR.
-- **Cross-platform windows & native modals** — Open windows, floating dialogs, and attached sheets across macOS, Linux, Windows, and Android through one unified API (`lynx-host`).
+- **Cross-platform windows & modals** — Open windows, floating dialogs, and attached sheets across macOS, Linux, Windows, and Android through one unified API (`lynx-host`).
 
 ## Quick Start
 
@@ -98,7 +98,7 @@ fn main() {
 }
 ```
 
-### Multi-Window, Native Dialogs & Sheets
+### Multi-Window, Dialogs & Sheets
 
 Use `HostApp` to open secondary windows, floating dialogs, or attached sheets backed by native `NSWindow` / sheets on macOS, `Activity` / system `Dialog` on Android, and always-on-top frames on Linux / Windows:
 
@@ -147,7 +147,7 @@ git submodule update --init --depth 1 third_party/wasm-micro-runtime
 Run desktop examples (macOS / Linux / Windows):
 
 ```bash
-# Multi-window + native Dialog / Sheet demo
+# Multi-window + Dialog / Sheet demo
 cargo run -p lynx-window-modal-demo
 
 # Static Dioxus calculator
@@ -195,7 +195,13 @@ For the full layer diagram, crate boundaries, C ABI spec, and LynxEngine patch w
 
 - **[Architecture & Design](docs/architecture.md)**
 - **[Native Renderer C ABI Spec](docs/native-renderer-api.md)**
+- **[Known Limitations & Integration Gaps](docs/limitations.md)**
 - **[LynxEngine SDK Size Optimization Plan](docs/lynx-sdk-size-optimization.md)**
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+on.md)**
 
 ## License
 

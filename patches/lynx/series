@@ -9,3 +9,4 @@
 0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch
 0010-Add-napi-env-dependency-for-Windows-lite-builds.patch
 0011-Add-Linux-symbol-export-filter-for-liblynx.patch
+0012-Port-lynx-cssc-binary-writer-to-Windows.patch

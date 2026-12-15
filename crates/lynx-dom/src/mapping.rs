@@ -56,6 +56,9 @@ mod tests {
         assert_eq!(map_tag_to_lynx("scroll-view"), "scroll-view");
         assert_eq!(map_event_to_lynx("onclick"), "tap");
         assert_eq!(map_event_to_lynx("pointerdown"), "touchstart");
+        assert_eq!(map_event_to_lynx("onmousedown"), "mousedown");
+        assert_eq!(map_event_to_lynx("onmousemove"), "mousemove");
+        assert_eq!(map_event_to_lynx("onmouseup"), "mouseup");
         assert_eq!(map_event_to_lynx("onscroll"), "scroll");
     }
 

@@ -411,30 +411,28 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(p) = explicit {
         out.push(p.to_path_buf());
     }
-    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH") {
-        if !env_path.is_empty() {
-            out.push(PathBuf::from(env_path));
-        }
+    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH")
+        && !env_path.is_empty()
+    {
+        out.push(PathBuf::from(env_path));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let fw = exe_dir.join("../Frameworks/libLynx.dylib");
-            if fw.is_file() {
-                out.push(fw);
-            }
-            let local = exe_dir.join("libLynx.dylib");
-            if local.is_file() {
-                out.push(local);
-            }
-            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/libLynx.dylib")
-            {
-                out.push(found);
-            }
-            if let Some(found) =
-                find_upwards(exe_dir, "third_party/lynx/out/clay_macos/libLynx.dylib")
-            {
-                out.push(found);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let fw = exe_dir.join("../Frameworks/libLynx.dylib");
+        if fw.is_file() {
+            out.push(fw);
+        }
+        let local = exe_dir.join("libLynx.dylib");
+        if local.is_file() {
+            out.push(local);
+        }
+        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/libLynx.dylib") {
+            out.push(found);
+        }
+        if let Some(found) = find_upwards(exe_dir, "third_party/lynx/out/clay_macos/libLynx.dylib")
+        {
+            out.push(found);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -442,10 +440,10 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             ".deps/lynx-sdk/current/macos/libLynx.dylib",
             "third_party/lynx/out/clay_macos/libLynx.dylib",
         ] {
-            if let Some(found) = find_upwards(&cwd, rel) {
-                if !out.contains(&found) {
-                    out.push(found);
-                }
+            if let Some(found) = find_upwards(&cwd, rel)
+                && !out.contains(&found)
+            {
+                out.push(found);
             }
         }
     }
@@ -460,10 +458,10 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        if p.is_file() {
-            return Some(p.to_path_buf());
-        }
+    if let Some(p) = explicit
+        && p.is_file()
+    {
+        return Some(p.to_path_buf());
     }
     if let Ok(env_path) = std::env::var("LYNX_ICU_DATA_PATH") {
         let p = PathBuf::from(env_path);
@@ -471,21 +469,21 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let res = exe_dir.join("../Resources/icudtl.dat");
-            if res.is_file() {
-                return Some(res);
-            }
-            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/icudtl.dat") {
-                return Some(found);
-            }
-            if let Some(found) = find_upwards(
-                exe_dir,
-                "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-            ) {
-                return Some(found);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let res = exe_dir.join("../Resources/icudtl.dat");
+        if res.is_file() {
+            return Some(res);
+        }
+        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/macos/icudtl.dat") {
+            return Some(found);
+        }
+        if let Some(found) = find_upwards(
+            exe_dir,
+            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
+        ) {
+            return Some(found);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -710,14 +708,12 @@ impl LynxWindowController {
             ));
         }
 
-        if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path {
-            if let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref()) {
-                if let Some(icu_str) = icu_path.to_str() {
-                    if let Ok(c_icu) = CString::new(icu_str) {
-                        unsafe { set_icu(builder, c_icu.as_ptr()) };
-                    }
-                }
-            }
+        if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path
+            && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
+            && let Some(icu_str) = icu_path.to_str()
+            && let Ok(c_icu) = CString::new(icu_str)
+        {
+            unsafe { set_icu(builder, c_icu.as_ptr()) };
         }
 
         let x: f32 = 0.0;
@@ -777,30 +773,30 @@ impl LynxWindowController {
         };
 
         let mut defer_reveal = false;
-        if sheet_parent.is_none() {
-            if let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
+        if sheet_parent.is_none()
+            && let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
                 inner.dylib.view_client_create,
                 inner.dylib.view_client_get_user_data,
                 inner.dylib.view_client_bind_on_frame_timing,
                 inner.dylib.view_add_client,
-            ) {
-                let _ = CLIENT_GET_USER_DATA.set(get_ud);
-                let gate = Arc::new(FirstFrameGate {
-                    revealed: AtomicBool::new(false),
-                    closed: AtomicBool::new(false),
-                    window_id: inner.window_id,
-                });
-                let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
-                let client = unsafe { client_create(gate_ptr) };
-                if !client.is_null() {
-                    unsafe {
-                        bind_frame_timing(client, on_first_frame_timing);
-                        add_client(view, client);
-                    }
-                    inner.lynx_client = client;
-                    inner.first_frame_gate = Some(gate);
-                    defer_reveal = true;
+            )
+        {
+            let _ = CLIENT_GET_USER_DATA.set(get_ud);
+            let gate = Arc::new(FirstFrameGate {
+                revealed: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                window_id: inner.window_id,
+            });
+            let gate_ptr = Arc::as_ptr(&gate) as *mut c_void;
+            let client = unsafe { client_create(gate_ptr) };
+            if !client.is_null() {
+                unsafe {
+                    bind_frame_timing(client, on_first_frame_timing);
+                    add_client(view, client);
                 }
+                inner.lynx_client = client;
+                inner.first_frame_gate = Some(gate);
+                defer_reveal = true;
             }
         }
 
@@ -949,15 +945,16 @@ impl LynxWindowController {
         // Unmount the Rust/Dioxus host BEFORE detaching `contentView` so `NativeRenderer::ClearRootState`
         // still sees a live Clay `ShadowNodeOwner` during layout flush.
         drop(host);
-        if !view.is_null() && !client.is_null() {
-            if let Some(remove) = remove_client {
-                unsafe { remove(view, client) };
-            }
+        if !view.is_null()
+            && !client.is_null()
+            && let Some(remove) = remove_client
+        {
+            unsafe { remove(view, client) };
         }
-        if !client.is_null() {
-            if let Some(rel) = release_client {
-                unsafe { rel(client) };
-            }
+        if !client.is_null()
+            && let Some(rel) = release_client
+        {
+            unsafe { rel(client) };
         }
         drop(first_frame_gate);
         if !view.is_null() && token != 0 {
@@ -1051,10 +1048,10 @@ impl PlatformApp for MacPlatformApp {
         }
         dispatch_on_main(Box::new(move |_mtm| {
             let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
-            if let Some(controller) = controller {
-                if let Err(err) = controller.replace_page(page) {
-                    eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
-                }
+            if let Some(controller) = controller
+                && let Err(err) = controller.replace_page(page)
+            {
+                eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
             }
         }));
         Ok(())
@@ -1427,14 +1424,12 @@ pub(crate) fn render_headless(
         (dylib.view_builder_set_screen_size)(builder, &w, &h, &scale);
         (dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
         (dylib.view_builder_set_enable_js_runtime)(builder, false);
-        if let Some(set_icu) = dylib.view_builder_set_icu_data_path {
-            if let Some(icu_path) = resolve_icu_data_path(None) {
-                if let Some(s) = icu_path.to_str() {
-                    if let Ok(c_icu) = CString::new(s) {
-                        set_icu(builder, c_icu.as_ptr());
-                    }
-                }
-            }
+        if let Some(set_icu) = dylib.view_builder_set_icu_data_path
+            && let Some(icu_path) = resolve_icu_data_path(None)
+            && let Some(s) = icu_path.to_str()
+            && let Ok(c_icu) = CString::new(s)
+        {
+            set_icu(builder, c_icu.as_ptr());
         }
         set_windowless(builder, wl);
     }
@@ -1475,10 +1470,10 @@ pub(crate) fn render_headless(
         if now >= deadline {
             break;
         }
-        if let Some(t0) = first_frame_at {
-            if now.duration_since(t0) >= Duration::from_millis(250) {
-                break;
-            }
+        if let Some(t0) = first_frame_at
+            && now.duration_since(t0) >= Duration::from_millis(250)
+        {
+            break;
         }
 
         let due_tasks: Vec<LynxTask> = {

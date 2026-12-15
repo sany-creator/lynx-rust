@@ -119,8 +119,8 @@ pub fn ScrollShowcase() -> Element {
                         label: "Jump to bottom".to_owned(),
                         kind: ButtonKind::Neutral,
                         onclick: move |_| async move {
-                            if let Some(el) = scroller.cloned() {
-                                if let Ok(size) = el.get_scroll_size().await {
+                            if let Some(el) = scroller.cloned()
+                                && let Ok(size) = el.get_scroll_size().await {
                                     let _ = el
                                         .scroll(
                                             PixelsVector2D::new(0.0, size.height),
@@ -128,7 +128,6 @@ pub fn ScrollShowcase() -> Element {
                                         )
                                         .await;
                                 }
-                            }
                         },
                     }
                     div { width: "8px" }

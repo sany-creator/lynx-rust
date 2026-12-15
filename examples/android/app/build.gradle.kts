@@ -172,11 +172,11 @@ val stageAndroidRustArtifacts by tasks.registering {
 }
 
 android {
-    namespace = "com.yew.lynx.example"
+    namespace = "com.lynx.rust.example"
     compileSdkVersion(33)
     buildToolsVersion = "33.0.1"
     defaultConfig {
-        applicationId = "com.yew.lynx.example"
+        applicationId = "com.lynx.rust.example"
         minSdkVersion(24)
         targetSdkVersion(33)
         versionCode = 1

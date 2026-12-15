@@ -34,7 +34,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key>
   <string>LynxNativeDemo</string>
   <key>CFBundleIdentifier</key>
-  <string>com.yew.lynx.nativedemo</string>
+  <string>com.lynx.rust.nativedemo</string>
   <key>CFBundleName</key>
   <string>LynxNativeDemo</string>
   <key>CFBundlePackageType</key>

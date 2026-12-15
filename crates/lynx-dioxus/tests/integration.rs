@@ -581,11 +581,10 @@ fn mounted_scroll_and_get_scroll_offset_invoke_roundtrip() {
                 button {
                     id: "read-offset",
                     onclick: move |_| async move {
-                        if let Some(el) = scroller_el.cloned() {
-                            if let Ok(off) = el.get_scroll_offset().await {
+                        if let Some(el) = scroller_el.cloned()
+                            && let Ok(off) = el.get_scroll_offset().await {
                                 status.set(format!("y={}", off.y));
                             }
-                        }
                     },
                 }
                 p { id: "status", "{status}" }

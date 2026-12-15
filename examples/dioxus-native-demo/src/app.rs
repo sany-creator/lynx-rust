@@ -149,8 +149,8 @@ pub fn App() -> Element {
                     light_text: true,
                     label: "Measure".to_owned(),
                     onclick: move |_| async move {
-                        if let Some(el) = card_el.cloned() {
-                            if let Ok(rect) = el.get_client_rect().await {
+                        if let Some(el) = card_el.cloned()
+                            && let Ok(rect) = el.get_client_rect().await {
                                 rect_info.set(format!(
                                     "{:.0}×{:.0} @ ({:.0}, {:.0})",
                                     rect.width(),
@@ -159,7 +159,6 @@ pub fn App() -> Element {
                                     rect.origin.y
                                 ));
                             }
-                        }
                     }
                 }
             }
