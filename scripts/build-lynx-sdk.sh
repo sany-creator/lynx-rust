@@ -718,7 +718,7 @@ GNARGS
     # shellcheck disable=SC1091
     source tools/envsetup.sh
     set -u
-    "$gn_exe" gen out/lynx-cssc --args='target_cpu="x64" is_debug=false use_flutter_cxx=false is_clang=true enable_unittests=true'
+    "$gn_exe" gen out/lynx-cssc --args='target_cpu="x64" is_debug=false use_flutter_cxx=false is_clang=true enable_unittests=true windows_runtime_library_mode="md"'
     "$ninja_exe" -C out/lynx-cssc lynx-cssc
   )
   local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc.exe"

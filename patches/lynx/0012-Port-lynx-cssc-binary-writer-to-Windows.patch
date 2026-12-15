@@ -1,20 +1,22 @@
-From 5b92687820863bbfe5f60ece019c6ac7e15935ba Mon Sep 17 00:00:00 2001
+From cf31a17ad24b06816639ced53b1a0da73147235c Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
-Date: Tue, 15 Dec 2026 22:02:16 +0800
-Subject: [PATCH] Port binary writer directory helpers to Windows
+Date: Tue, 15 Dec 2026 23:37:00 +0800
+Subject: [PATCH] Port lynx-cssc binary writer and host target to Windows
 
-lynx-cssc links the template binary encoder, whose directory helpers used
-POSIX-only dirent.h, lstat, and unistd.h. Provide Win32 equivalents so the
-host compiler can be built and shipped for Windows alongside macOS and Linux.
+The template binary writer used POSIX-only directory helpers, and the
+Windows host target inherits an exceptions-disabled toolchain. Provide
+Win32 directory helpers, neutralize the GetObject macro from windows.h,
+and enable /EHsc for the compiler executable.
 ---
- .../binary_encoder/template_binary_writer.cc  | 49 ++++++++++++++++++-
- 1 file changed, 48 insertions(+), 1 deletion(-)
+ .../binary_encoder/template_binary_writer.cc  | 52 ++++++++++++++++++-
+ tools/lynx-cssc/BUILD.gn                      |  4 ++
+ 2 files changed, 55 insertions(+), 1 deletion(-)
 
 diff --git a/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc b/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
-index 41c3b2e..d72df5f 100644
+index 41c3b2e..8745aea 100644
 --- a/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
 +++ b/core/template_bundle/template_codec/binary_encoder/template_binary_writer.cc
-@@ -3,12 +3,17 @@
+@@ -3,12 +3,20 @@
  // LICENSE file in the root directory of this source tree.
  #include "core/template_bundle/template_codec/binary_encoder/template_binary_writer.h"
  
@@ -24,7 +26,10 @@ index 41c3b2e..d72df5f 100644
  #include <string.h>
 +
 +#if defined(_WIN32)
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
 +#include <windows.h>
++#undef GetObject
 +#else
 +#include <dirent.h>
  #include <sys/stat.h>
@@ -33,7 +38,7 @@ index 41c3b2e..d72df5f 100644
  
  #include <algorithm>
  #include <cstdint>
-@@ -374,6 +379,11 @@ void TemplateBinaryWriter::EncodeCustomSectionRoute(
+@@ -374,6 +382,11 @@ void TemplateBinaryWriter::EncodeCustomSectionRoute(
  }
  
  bool TemplateBinaryWriter::IsDir(const char* path) {
@@ -45,7 +50,7 @@ index 41c3b2e..d72df5f 100644
    struct stat buf;
    if (lstat(path, &buf) < 0) {
      return false;
-@@ -382,6 +392,7 @@ bool TemplateBinaryWriter::IsDir(const char* path) {
+@@ -382,6 +395,7 @@ bool TemplateBinaryWriter::IsDir(const char* path) {
      return true;  // directory
    }
    return false;
@@ -53,7 +58,7 @@ index 41c3b2e..d72df5f 100644
  }
  
  void TemplateBinaryWriter::EncodeHeader() {
-@@ -542,6 +553,41 @@ void TemplateBinaryWriter::EncodeElementTemplateSection() {
+@@ -542,6 +556,41 @@ void TemplateBinaryWriter::EncodeElementTemplateSection() {
  int TemplateBinaryWriter::FindJSFileInDirectory(
      const char* path, const char* relationPath,
      std::unordered_map<std::string, std::string>& js_map) {
@@ -95,7 +100,7 @@ index 41c3b2e..d72df5f 100644
    const int MAX_PATH_LEN = 4097;
    DIR* db;
    char filename[MAX_PATH_LEN];
-@@ -577,6 +623,7 @@ int TemplateBinaryWriter::FindJSFileInDirectory(
+@@ -577,6 +626,7 @@ int TemplateBinaryWriter::FindJSFileInDirectory(
    }
    closedir(db);
    return 0;
@@ -103,6 +108,21 @@ index 41c3b2e..d72df5f 100644
  }
  
  // The format of "parsed_styles_" is as follows:
+diff --git a/tools/lynx-cssc/BUILD.gn b/tools/lynx-cssc/BUILD.gn
+index 0640d87..050dba9 100644
+--- a/tools/lynx-cssc/BUILD.gn
++++ b/tools/lynx-cssc/BUILD.gn
+@@ -7,6 +7,10 @@ import("../../testing/test.gni")
+ executable("lynx-cssc") {
+   sources = [ "main.cc" ]
+ 
++  if (is_win) {
++    cflags_cc = [ "/EHsc" ]
++  }
++
+   deps = [
+     "../../base/src:base_group",
+     "../../core/renderer:tasm",
 -- 
 2.56.112
 

@@ -72,8 +72,9 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
       `liblynx.so` and links the Linux target with it.
 12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch`
     - Replaces the POSIX-only directory helpers in the template binary writer
-      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents so `lynx-cssc`
-      can be built and shipped as a Windows host tool.
+      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents, neutralizes the
+      `windows.h` `GetObject` macro, and enables `/EHsc` for the Windows
+      `lynx-cssc` host target.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
