@@ -75,6 +75,9 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
       (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents, neutralizes the
       `windows.h` `GetObject` macro, and enables `/EHsc` for the Windows
       `lynx-cssc` host target.
+13. `0013-Enable-Windows-exceptions-for-the-binary-encoder.patch`
+    - Enables `/EHsc` for the `binary_encoder` target on Windows so the
+      template writer's `throw` sites compile when linked into `lynx-cssc`.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).

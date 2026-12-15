@@ -1,0 +1,30 @@
+From dc449ca284fa089a84ea2e774cf556ea0909acc7 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Wed, 16 Dec 2026 00:42:38 +0800
+Subject: [PATCH] Enable exceptions for the Windows binary encoder
+
+`lynx-cssc` links the template binary encoder, whose writer sources use
+`throw`. Clang-cl disables exceptions by default, so enable `/EHsc` for the
+`binary_encoder` target on Windows.
+---
+ core/template_bundle/template_codec/binary_encoder/BUILD.gn | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/core/template_bundle/template_codec/binary_encoder/BUILD.gn b/core/template_bundle/template_codec/binary_encoder/BUILD.gn
+index a3ca898..aa0d9c8 100644
+--- a/core/template_bundle/template_codec/binary_encoder/BUILD.gn
++++ b/core/template_bundle/template_codec/binary_encoder/BUILD.gn
+@@ -23,6 +23,10 @@ lynx_core_source_set("binary_encoder") {
+     "template_binary_writer_impl.cc",
+   ]
+ 
++  if (is_win) {
++    cflags_cc = [ "/EHsc" ]
++  }
++
+   public_deps = [
+     "css_encoder:css_encoder",
+     "style_object_encoder:style_object_encoder",
+-- 
+2.56.112
+
