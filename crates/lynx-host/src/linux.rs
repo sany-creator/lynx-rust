@@ -813,6 +813,7 @@ struct WindowShared {
     clipboard_buf: Mutex<CString>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
     egl: Option<Arc<crate::linux_egl::EglWindow>>,
+    first_gl_frame_presented: AtomicBool,
 }
 
 fn shared_from_renderer(
@@ -995,7 +996,11 @@ unsafe extern "C" fn on_gl_present(renderer: *mut LynxWindowlessRendererOpaque) 
     let Some(egl) = shared.egl.as_deref() else {
         return false;
     };
-    egl.present()
+    let presented = egl.present();
+    if presented && !shared.first_gl_frame_presented.swap(true, Ordering::AcqRel) {
+        let _ = shared.proxy.send_event(LinuxEvent::Redraw(shared.host_id));
+    }
+    presented
 }
 
 unsafe extern "C" fn on_gl_create_fbo(
@@ -1228,6 +1233,7 @@ struct LinuxWindow {
     pointer_added: bool,
     cursor_pos: (f64, f64),
     pressed_buttons: i64,
+    revealed: bool,
 }
 
 impl LinuxWindow {
@@ -1291,6 +1297,35 @@ impl LinuxWindow {
             (dylib.view_set_frame)(self.lynx_view, &x, &y, &logical_w, &logical_h);
         }
         self.window.request_redraw();
+    }
+
+    fn has_software_frame(&self) -> bool {
+        self.shared.frame.lock().is_ok_and(|fb| {
+            fb.width > 0 && fb.height > 0 && fb.pixels.len() >= fb.width * fb.height
+        })
+    }
+
+    fn reveal_first_frame(&mut self) {
+        if self.revealed {
+            return;
+        }
+        if self.surface.is_some() {
+            if !self.has_software_frame() {
+                return;
+            }
+            // Present into the still-hidden window first so its backing surface already holds
+            // the rendered frame when it is mapped, then map and present once more for
+            // compositors that ignore presents to hidden surfaces.
+            self.present_frame();
+            self.window.set_visible(true);
+            self.revealed = true;
+            self.present_frame();
+            self.window.request_redraw();
+        } else {
+            // GL mode: the first `eglSwapBuffers` has already submitted the frame.
+            self.window.set_visible(true);
+            self.revealed = true;
+        }
     }
 
     fn present_frame(&mut self) {
@@ -1434,6 +1469,7 @@ impl LinuxDesktopApp {
         let mut attrs = WindowAttributes::default()
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
+            .with_visible(false)
             .with_name(wayland_app_id(), "");
 
         match config.presentation {
@@ -1555,6 +1591,7 @@ impl LinuxDesktopApp {
             clipboard_buf: Mutex::new(CString::default()),
             clipboard: Mutex::new(None),
             egl,
+            first_gl_frame_presented: AtomicBool::new(false),
         });
 
         let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
@@ -1741,7 +1778,6 @@ impl LinuxDesktopApp {
 
         let winit_id = window.id();
         let background_rgb = config.background_color.unwrap_or(0xFFFF_FFFF) & 0x00FF_FFFF;
-        window.request_redraw();
 
         self.windows.insert(
             id,
@@ -1759,6 +1795,7 @@ impl LinuxDesktopApp {
                 pointer_added: false,
                 cursor_pos: (0.0, 0.0),
                 pressed_buttons: 0,
+                revealed: false,
             },
         );
         self.winit_to_host.insert(winit_id, id);
@@ -1919,8 +1956,12 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 self.pump_due_tasks(event_loop);
             }
             LinuxEvent::Redraw(host_id) => {
-                if let Some(win) = self.windows.get(&host_id) {
-                    win.window.request_redraw();
+                if let Some(win) = self.windows.get_mut(&host_id) {
+                    if win.revealed {
+                        win.window.request_redraw();
+                    } else {
+                        win.reveal_first_frame();
+                    }
                 }
             }
             LinuxEvent::SetCursor(host_id, icon) => {
@@ -1978,7 +2019,9 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             }
             WindowEvent::RedrawRequested => {
                 if let Some(win) = self.windows.get_mut(&host_id) {
-                    win.present_frame();
+                    if win.revealed {
+                        win.present_frame();
+                    }
                 }
             }
             WindowEvent::CursorEntered { .. } => {

@@ -4,7 +4,6 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -799,11 +798,6 @@ impl LynxWindowController {
                         add_client(view, client);
                     }
                     inner.lynx_client = client;
-                    let timeout_gate = Arc::clone(&gate);
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(250));
-                        timeout_gate.trigger_reveal();
-                    });
                     inner.first_frame_gate = Some(gate);
                     defer_reveal = true;
                 }
@@ -828,6 +822,10 @@ impl LynxWindowController {
             parent.beginSheet_completionHandler(&window, Some(&completion));
         } else {
             if defer_reveal {
+                // Keep the window transparent until the first rasterized frame is committed to
+                // its layer, so the window's first visible frame is actual page content instead
+                // of an empty flash. Do not use a fixed timeout here: first-frame rendering can
+                // legitimately exceed any small deadline on cold starts or debug builds.
                 window.setAlphaValue(0.0);
             }
             if config.presentation == WindowPresentation::Dialog {
