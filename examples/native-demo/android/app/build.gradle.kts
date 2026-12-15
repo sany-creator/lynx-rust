@@ -39,7 +39,5 @@ android {
 
 dependencies {
     val lynxVersion: String by rootProject.extra
-    implementation("org.lynxsdk.lynx:lynx:$lynxVersion")
-    implementation("com.google.code.gson:gson:2.8.5")
-    implementation("com.squareup.okhttp3:okhttp:3.12.13")
+    implementation("org.lynxsdk.lynx:lynx-native-renderer:$lynxVersion")
 }
