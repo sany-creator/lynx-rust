@@ -3,8 +3,35 @@
 `lynx-cssc` converts a Lynx `ruleList` JSON array into one raw compiled CSS
 fragment. It does not parse CSS text and does not emit a template bundle.
 
+## Prebuilt host tool
+
+The prebuilt SDK release publishes the compiler as a host-platform archive:
+
+```text
+lynx-cssc-macos-arm64.tar.gz
+lynx-cssc-linux-x86_64.tar.gz
+lynx-cssc-windows-x64.tar.gz
+```
+
+`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` (or `lynx-cssc.exe` on Windows) is fetched together with
+the runtime SDK by `scripts/fetch-lynx-sdk.sh` (or automatically by the
+`lynx-host` build script), so ordinary applications do not need to initialize
+`third_party/lynx` or build the C++ host tool. `scripts/build-lynx-sdk.sh`
+builds `lynx-cssc` alongside `libLynx` and packages the host archive.
+
+`crates/lynx-css-build` resolves the compiler in this order:
+
+1. `LYNX_CSSC` (explicit absolute path override)
+2. `LYNX_CACHE_DIR/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
+3. Workspace `.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
+4. Local build outputs: `third_party/lynx/out/clay_macos/lynx-cssc`,
+   `third_party/lynx/out/clay_linux/lynx-cssc`, or
+   `third_party/lynx/out/lynx-cssc/lynx-cssc`
+
+## Building the host tool locally
+
 From a clean pinned `third_party/lynx` checkout, apply the maintained patches
-in order and build the host targets:
+in order and build the host targets (needed when developing `lynx-cssc` itself):
 
 ```bash
 while IFS= read -r patch; do
@@ -81,9 +108,9 @@ has three steps.
 
 ### Automatic Cargo builds
 
-Applications can run both conversion steps from `build.rs`. Build the pinned
-`lynx-cssc` target once, set `LYNX_CSSC` to its absolute path, and add the build
-helper:
+Applications can run both conversion steps from `build.rs`. Fetch the prebuilt
+SDK (so `.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` exists) or set
+`LYNX_CSSC` to an absolute local compiler path, and add the build helper:
 
 ```toml
 [build-dependencies]
@@ -98,9 +125,9 @@ fn main() {
 }
 ```
 
-The helper emits Cargo rebuild directives for the CSS input and `LYNX_CSSC`,
-writes the generated files under `OUT_DIR`, and fails the build if either the
-static Stylist conversion or native compiler fails. Embed its output without
+The helper emits Cargo rebuild directives for the CSS input, `LYNX_CSSC`, and
+`LYNX_CACHE_DIR`, writes the generated files under `OUT_DIR`, and fails the
+build if either the static Stylist conversion or native compiler fails. Embed its output without
 hard-coding the target directory:
 
 ```rust

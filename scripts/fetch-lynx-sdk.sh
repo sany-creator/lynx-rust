@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Downloads prebuilt Lynx SDK runtime artifacts for the current checkout from GitHub Releases
-# into `.deps/lynx-sdk/<TAG>/` and updates `.deps/lynx-sdk/current`.
+# Downloads prebuilt Lynx SDK runtime artifacts and the host `lynx-cssc` compiler for the
+# current checkout from GitHub Releases into `.deps/lynx-sdk/<TAG>/` and updates
+# `.deps/lynx-sdk/current`.
 #
 # Developers do NOT need to clone `third_party/lynx` or build any C++ code.
 
@@ -118,60 +119,117 @@ ensure_checksums() {
 }
 
 fetch_one() {
-  local slot="$1"       # macos | android
-  local asset_name="$2" # lynx-sdk-macos-arm64.tar.gz | lynx-sdk-android-arm64.tar.gz
+  local slot="$1"        # macos | linux | windows | android | host-<os>-<arch>
+  local asset_name="$2"  # lynx-sdk-*.tar.gz | lynx-cssc-*.tar.gz
+  local marker="${3:-manifest.json}"
   local dst="$STAGE_ROOT/$slot"
 
-  if (( ! FORCE )) && [[ -f "$dst/manifest.json" ]]; then
-    printf '==> Cached %s SDK already present: %s\n' "$slot" "$dst"
+  if (( ! FORCE )) && [[ -f "$dst/$marker" ]]; then
+    printf '==> Cached %s artifact already present: %s\n' "$slot" "$dst"
     return 0
   fi
 
-  ensure_checksums
+  ensure_checksums || return 1
   local archive="$TMP_DIR/$asset_name"
   printf '==> Downloading %s (%s)\n' "$asset_name" "$SDK_TAG"
-  download_asset "$asset_name" "$archive"
+  if ! download_asset "$asset_name" "$archive"; then
+    return 1
+  fi
 
   local expected_sha
   expected_sha="$(awk -v name="$asset_name" '$2 == name || $2 == ("*" name) {print $1; exit}' "$SUMS_FILE")"
   if [[ -z "$expected_sha" ]]; then
     printf 'No checksum entry for %s in SHA256SUMS.txt\n' "$asset_name" >&2
-    exit 1
+    return 1
   fi
   local actual_sha
   actual_sha="$(sha256_file "$archive")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then
     printf 'Checksum mismatch for %s: expected %s, got %s\n' \
       "$asset_name" "$expected_sha" "$actual_sha" >&2
-    exit 1
+    return 1
   fi
 
   rm -rf -- "$dst"
   mkdir -p -- "$dst"
-  tar -C "$dst" -xzf "$archive"
-  printf '==> Installed %s SDK at %s\n' "$slot" "$dst"
+  if ! tar -C "$dst" -xzf "$archive"; then
+    printf 'Failed to extract %s\n' "$asset_name" >&2
+    rm -rf -- "$dst"
+    return 1
+  fi
+  printf '==> Installed %s artifact at %s\n' "$slot" "$dst"
+}
+
+host_platform_id() {
+  local os arch
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "${os}-${arch}" in
+    Darwin-arm64) printf 'macos-arm64\n' ;;
+    Darwin-x86_64) printf 'macos-x86_64\n' ;;
+    Linux-x86_64) printf 'linux-x86_64\n' ;;
+    Linux-aarch64|Linux-arm64) printf 'linux-arm64\n' ;;
+    MINGW*-x86_64|MSYS*-x86_64|CYGWIN*-x86_64|MINGW*-amd64|MSYS*-amd64|CYGWIN*-amd64)
+      printf 'windows-x64\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+host_binary_name() {
+  case "$1" in
+    windows-*) printf 'lynx-cssc.exe\n' ;;
+    *) printf 'lynx-cssc\n' ;;
+  esac
+}
+
+fetch_host_cssc() {
+  local host_id slot asset dst binary
+  host_id="$(host_platform_id)" || return 0
+  binary="$(host_binary_name "$host_id")"
+  slot="host-${host_id}"
+  asset="lynx-cssc-${host_id}.tar.gz"
+  dst="$STAGE_ROOT/$slot"
+
+  if (( ! FORCE )) && [[ -f "$dst/$binary" ]]; then
+    printf '==> Cached host %s already present: %s\n' "$binary" "$dst"
+    return 0
+  fi
+  if ! ensure_checksums; then
+    printf 'Warning: failed to read SHA256SUMS.txt; skipping host %s fetch\n' "$binary" >&2
+    return 0
+  fi
+  if ! awk -v name="$asset" '$2 == name || $2 == ("*" name) {found=1} END {exit !found}' "$SUMS_FILE"; then
+    printf 'Warning: %s is not present in release %s; set LYNX_CSSC or build third_party/lynx/out/clay_macos/lynx-cssc\n' \
+      "$asset" "$SDK_TAG" >&2
+    return 0
+  fi
+  if ! fetch_one "$slot" "$asset" "$binary"; then
+    printf 'Warning: failed to fetch prebuilt host %s; set LYNX_CSSC or build third_party/lynx/out/clay_macos/lynx-cssc\n' \
+      "$binary" >&2
+  fi
 }
 
 case "$PLATFORM" in
   macos)
-    fetch_one macos "lynx-sdk-macos-arm64.tar.gz"
+    fetch_one macos "lynx-sdk-macos-arm64.tar.gz" || exit 1
     ;;
   linux)
-    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
+    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz" || exit 1
     ;;
   windows)
-    fetch_one windows "lynx-sdk-windows-x64.tar.gz"
+    fetch_one windows "lynx-sdk-windows-x64.tar.gz" || exit 1
     ;;
   android)
-    fetch_one android "lynx-sdk-android-arm64.tar.gz"
+    fetch_one android "lynx-sdk-android-arm64.tar.gz" || exit 1
     ;;
   all)
-    fetch_one macos "lynx-sdk-macos-arm64.tar.gz"
-    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz"
-    fetch_one windows "lynx-sdk-windows-x64.tar.gz"
-    fetch_one android "lynx-sdk-android-arm64.tar.gz"
+    fetch_one macos "lynx-sdk-macos-arm64.tar.gz" || exit 1
+    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz" || exit 1
+    fetch_one windows "lynx-sdk-windows-x64.tar.gz" || exit 1
+    fetch_one android "lynx-sdk-android-arm64.tar.gz" || exit 1
     ;;
 esac
+fetch_host_cssc
 
 mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
 ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"

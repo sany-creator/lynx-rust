@@ -9,6 +9,7 @@
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/libquick.so,manifest.json}
+#   .deps/lynx-sdk/<TAG>/host-<os>-<arch>/{lynx-cssc[.exe],manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
 # Optional `--package <dir>` also emits release tarballs:
@@ -16,6 +17,9 @@
 #   <dir>/lynx-sdk-linux-x86_64.tar.gz
 #   <dir>/lynx-sdk-windows-x64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
+#   <dir>/lynx-cssc-macos-arm64.tar.gz
+#   <dir>/lynx-cssc-linux-x86_64.tar.gz
+#   <dir>/lynx-cssc-windows-x64.tar.gz
 
 set -euo pipefail
 
@@ -223,6 +227,28 @@ update_current_symlink() {
   fi
 }
 
+stage_host_cssc() {
+  local platform_id="$1"
+  local src="$2"
+  local binary="$3"
+  [[ -f "$src" ]] || { printf 'Missing %s\n' "$src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/host-${platform_id}"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$src" "$dst/$binary"
+  chmod +x -- "$dst/$binary" 2>/dev/null || true
+  write_manifest "$dst" "host-${platform_id}"
+  printf '==> Staged host %s at %s\n' "$binary" "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-cssc-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" "$binary" manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
 build_macos() {
   if [[ "$(uname -s)" != "Darwin" ]]; then
     printf 'macOS Clay SDK build requires macOS host\n' >&2
@@ -297,7 +323,7 @@ EOF
     source tools/envsetup.sh
     set -u
     gn gen out/clay_macos
-    ninja -C out/clay_macos lynx_shared_library
+    ninja -C out/clay_macos lynx_shared_library lynx-cssc
   )
 
   local dylib_src="$out_dir/libLynx.dylib"
@@ -312,6 +338,7 @@ EOF
   strip -x "$dst/libLynx.dylib"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
+  stage_host_cssc "$platform_id" "$out_dir/lynx-cssc" "lynx-cssc"
   update_current_symlink
 
   printf '==> Staged macOS SDK at %s\n' "$dst"
@@ -546,7 +573,7 @@ EOF
     source tools/envsetup.sh
     set -u
     gn gen out/clay_linux --root-target=//platform/linux:linux
-    ninja -C out/clay_linux platform/linux:linux
+    ninja -C out/clay_linux platform/linux:linux lynx-cssc
   )
 
   local lib_src="$out_dir/liblynx.so"
@@ -563,6 +590,7 @@ EOF
   fi
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
+  stage_host_cssc "$platform_id" "$out_dir/lynx-cssc" "lynx-cssc"
   update_current_symlink
 
   printf '==> Staged Linux SDK at %s\n' "$dst"
@@ -656,7 +684,7 @@ GNARGS
     source tools/envsetup.sh
     set -u
     "$gn_exe" gen out/clay_windows --root-target=//platform/windows:windows
-    "$ninja_exe" -C out/clay_windows platform/windows:windows
+    "$ninja_exe" -C out/clay_windows platform/windows:windows lynx-cssc
   )
 
   local dll_src="$out_dir/lynx.dll"
@@ -670,6 +698,7 @@ GNARGS
   cp -- "$dll_src" "$dst/lynx.dll"
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "windows-x64"
+  stage_host_cssc "windows-x64" "$out_dir/lynx-cssc.exe" "lynx-cssc.exe"
   update_current_symlink
 
   printf '==> Staged Windows SDK at %s\n' "$dst"

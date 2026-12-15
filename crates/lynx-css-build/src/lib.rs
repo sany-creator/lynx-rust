@@ -3,14 +3,41 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-fn resolve_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
-    if let Some(env_path) = env::var_os("LYNX_CSSC") {
-        return Ok(PathBuf::from(env_path));
+fn host_platform() -> Option<(&'static str, &'static str)> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => Some(("macos-arm64", "lynx-cssc")),
+        ("macos", "x86_64") => Some(("macos-x86_64", "lynx-cssc")),
+        ("linux", "x86_64") => Some(("linux-x86_64", "lynx-cssc")),
+        ("linux", "aarch64") => Some(("linux-arm64", "lynx-cssc")),
+        ("windows", "x86_64") => Some(("windows-x64", "lynx-cssc.exe")),
+        _ => None,
     }
+}
+
+fn cached_compiler(cache_root: &Path) -> Option<PathBuf> {
+    let (platform, binary) = host_platform()?;
+    let candidate = cache_root
+        .join("lynx-sdk")
+        .join("current")
+        .join(format!("host-{platform}"))
+        .join(binary);
+    candidate.is_file().then_some(candidate)
+}
+
+fn emit_compiler_env_directives() {
+    println!("cargo:rerun-if-env-changed=LYNX_CSSC");
+    println!("cargo:rerun-if-env-changed=LYNX_CACHE_DIR");
+}
+
+fn resolve_workspace_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
     let mut dir = Some(manifest_dir);
     while let Some(cur) = dir {
+        if let Some(candidate) = cached_compiler(&cur.join(".deps")) {
+            return Ok(candidate);
+        }
         for rel in [
             "third_party/lynx/out/clay_macos/lynx-cssc",
+            "third_party/lynx/out/clay_linux/lynx-cssc",
             "third_party/lynx/out/lynx-cssc/lynx-cssc",
         ] {
             let candidate = cur.join(rel);
@@ -21,9 +48,24 @@ fn resolve_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
         dir = cur.parent();
     }
     Err(
-        "LYNX_CSSC must point to the pinned lynx-cssc host executable (or build third_party/lynx/out/clay_macos/lynx-cssc)"
+        "lynx-cssc host compiler not found: set LYNX_CSSC to a lynx-cssc executable, run ./scripts/fetch-lynx-sdk.sh to fetch the prebuilt SDK host tool, or build third_party/lynx/out/clay_macos/lynx-cssc"
             .into(),
     )
+}
+
+fn resolve_compiler(manifest_dir: &Path) -> Result<PathBuf, String> {
+    if let Some(env_path) = env::var_os("LYNX_CSSC")
+        && !env_path.is_empty()
+    {
+        return Ok(PathBuf::from(env_path));
+    }
+    if let Some(cache_dir) = env::var_os("LYNX_CACHE_DIR")
+        && !cache_dir.is_empty()
+        && let Some(candidate) = cached_compiler(Path::new(&cache_dir))
+    {
+        return Ok(candidate);
+    }
+    resolve_workspace_compiler(manifest_dir)
 }
 
 pub fn compile(
@@ -31,6 +73,7 @@ pub fn compile(
     class: &str,
     output: impl AsRef<Path>,
 ) -> Result<PathBuf, String> {
+    emit_compiler_env_directives();
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("CARGO_MANIFEST_DIR is unavailable outside a Cargo build script")?;
     let out_dir =
@@ -53,6 +96,7 @@ pub fn compile_global(
     input: impl AsRef<Path>,
     output: impl AsRef<Path>,
 ) -> Result<PathBuf, String> {
+    emit_compiler_env_directives();
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
         .ok_or("CARGO_MANIFEST_DIR is unavailable outside a Cargo build script")?;
     let out_dir =
@@ -108,7 +152,6 @@ fn compile_inner(
 
     println!("cargo:rerun-if-changed={}", input.display());
     println!("cargo:rerun-if-changed={}", compiler.display());
-    println!("cargo:rerun-if-env-changed=LYNX_CSSC");
 
     let css = fs::read_to_string(&input)
         .map_err(|error| format!("failed to read {}: {error}", input.display()))?;
@@ -182,7 +225,7 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
-    use super::compile_with;
+    use super::{compile_with, host_platform, resolve_workspace_compiler};
 
     #[cfg(unix)]
     #[test]
@@ -231,6 +274,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("file name"));
+    }
+
+    #[test]
+    fn resolves_prebuilt_sdk_host_compiler() {
+        let Some((platform, binary)) = host_platform() else {
+            return;
+        };
+        let temp = std::env::temp_dir().join(format!(
+            "lynx-css-build-sdk-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = fs::remove_dir_all(&temp);
+        let manifest_dir = temp.join("examples/app");
+        fs::create_dir_all(&manifest_dir).unwrap();
+        let compiler = temp
+            .join(".deps/lynx-sdk/current")
+            .join(format!("host-{platform}"))
+            .join(binary);
+        fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+        fs::write(&compiler, "host tool").unwrap();
+
+        assert_eq!(resolve_workspace_compiler(&manifest_dir).unwrap(), compiler);
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[cfg(unix)]
