@@ -603,28 +603,27 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(p) = explicit {
         out.push(p.to_path_buf());
     }
-    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH") {
-        if !env_path.is_empty() {
-            out.push(PathBuf::from(env_path));
-        }
+    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH")
+        && !env_path.is_empty()
+    {
+        out.push(PathBuf::from(env_path));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let local = exe_dir.join("liblynx.so");
-            if local.is_file() {
-                out.push(local);
-            }
-            let lib = exe_dir.join("../lib/liblynx.so");
-            if lib.is_file() {
-                out.push(lib);
-            }
-            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/liblynx.so") {
-                out.push(found);
-            }
-            if let Some(found) = find_upwards(exe_dir, "third_party/lynx/out/clay_linux/liblynx.so")
-            {
-                out.push(found);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let local = exe_dir.join("liblynx.so");
+        if local.is_file() {
+            out.push(local);
+        }
+        let lib = exe_dir.join("../lib/liblynx.so");
+        if lib.is_file() {
+            out.push(lib);
+        }
+        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/liblynx.so") {
+            out.push(found);
+        }
+        if let Some(found) = find_upwards(exe_dir, "third_party/lynx/out/clay_linux/liblynx.so") {
+            out.push(found);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -632,10 +631,10 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
             ".deps/lynx-sdk/current/linux/liblynx.so",
             "third_party/lynx/out/clay_linux/liblynx.so",
         ] {
-            if let Some(found) = find_upwards(&cwd, rel) {
-                if !out.contains(&found) {
-                    out.push(found);
-                }
+            if let Some(found) = find_upwards(&cwd, rel)
+                && !out.contains(&found)
+            {
+                out.push(found);
             }
         }
     }
@@ -650,10 +649,10 @@ fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        if p.is_file() {
-            return Some(p.to_path_buf());
-        }
+    if let Some(p) = explicit
+        && p.is_file()
+    {
+        return Some(p.to_path_buf());
     }
     if let Ok(env_path) = std::env::var("LYNX_ICU_DATA_PATH") {
         let p = PathBuf::from(env_path);
@@ -661,25 +660,25 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let local = exe_dir.join("icudtl.dat");
-            if local.is_file() {
-                return Some(local);
-            }
-            let data = exe_dir.join("../share/lynx/icudtl.dat");
-            if data.is_file() {
-                return Some(data);
-            }
-            if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/icudtl.dat") {
-                return Some(found);
-            }
-            if let Some(found) = find_upwards(
-                exe_dir,
-                "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-            ) {
-                return Some(found);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let local = exe_dir.join("icudtl.dat");
+        if local.is_file() {
+            return Some(local);
+        }
+        let data = exe_dir.join("../share/lynx/icudtl.dat");
+        if data.is_file() {
+            return Some(data);
+        }
+        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/icudtl.dat") {
+            return Some(found);
+        }
+        if let Some(found) = find_upwards(
+            exe_dir,
+            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
+        ) {
+            return Some(found);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
@@ -1709,20 +1708,18 @@ impl LinuxDesktopApp {
             ));
         }
 
-        if let Some(set_icu) = self.dylib.view_builder_set_icu_data_path {
-            if let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref()) {
-                if let Some(icu_str) = icu_path.to_str() {
-                    if let Ok(c_icu) = CString::new(icu_str) {
-                        unsafe { set_icu(builder, c_icu.as_ptr()) };
-                    }
-                }
-            }
+        if let Some(set_icu) = self.dylib.view_builder_set_icu_data_path
+            && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
+            && let Some(icu_str) = icu_path.to_str()
+            && let Ok(c_icu) = CString::new(icu_str)
+        {
+            unsafe { set_icu(builder, c_icu.as_ptr()) };
         }
 
-        if let Some(bg) = config.background_color {
-            if let Some(set_bg) = self.dylib.view_builder_set_default_background_color {
-                unsafe { set_bg(builder, bg) };
-            }
+        if let Some(bg) = config.background_color
+            && let Some(set_bg) = self.dylib.view_builder_set_default_background_color
+        {
+            unsafe { set_bg(builder, bg) };
         }
 
         let x: f32 = 0.0;
@@ -1865,14 +1862,11 @@ impl LinuxDesktopApp {
                     }
                 }
                 HostCommand::Replace { id, page } => {
-                    if let Some(win) = self.windows.get_mut(&id) {
-                        if let Some(host) = win.host.as_mut() {
-                            if let Err(err) = host.mount_erased(page) {
-                                eprintln!(
-                                    "[lynx-host] failed to replace page in window {id}: {err}"
-                                );
-                            }
-                        }
+                    if let Some(win) = self.windows.get_mut(&id)
+                        && let Some(host) = win.host.as_mut()
+                        && let Err(err) = host.mount_erased(page)
+                    {
+                        eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
                     }
                 }
                 HostCommand::Close { id } => {
@@ -2018,10 +2012,10 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(win) = self.windows.get_mut(&host_id) {
-                    if win.revealed {
-                        win.present_frame();
-                    }
+                if let Some(win) = self.windows.get_mut(&host_id)
+                    && win.revealed
+                {
+                    win.present_frame();
                 }
             }
             WindowEvent::CursorEntered { .. } => {
@@ -2030,13 +2024,14 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                if let Some(win) = self.windows.get_mut(&host_id) {
-                    if win.pointer_added && win.pressed_buttons == 0 {
-                        win.pointer_added = false;
-                        let mut ev = win.make_pointer_event(K_POINTER_PHASE_REMOVE);
-                        ev.buttons = 0;
-                        win.send_pointer(&dylib, ev);
-                    }
+                if let Some(win) = self.windows.get_mut(&host_id)
+                    && win.pointer_added
+                    && win.pressed_buttons == 0
+                {
+                    win.pointer_added = false;
+                    let mut ev = win.make_pointer_event(K_POINTER_PHASE_REMOVE);
+                    ev.buttons = 0;
+                    win.send_pointer(&dylib, ev);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2062,31 +2057,31 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     MouseButton::Other(n) if n < 60 => 1i64 << (n as u32),
                     MouseButton::Other(_) => 0,
                 };
-                if mask != 0 {
-                    if let Some(win) = self.windows.get_mut(&host_id) {
-                        win.ensure_pointer_added(&dylib);
-                        let phase = match state {
-                            ElementState::Pressed => {
-                                let was_empty = win.pressed_buttons == 0;
-                                win.pressed_buttons |= mask;
-                                if was_empty {
-                                    K_POINTER_PHASE_DOWN
-                                } else {
-                                    K_POINTER_PHASE_MOVE
-                                }
+                if mask != 0
+                    && let Some(win) = self.windows.get_mut(&host_id)
+                {
+                    win.ensure_pointer_added(&dylib);
+                    let phase = match state {
+                        ElementState::Pressed => {
+                            let was_empty = win.pressed_buttons == 0;
+                            win.pressed_buttons |= mask;
+                            if was_empty {
+                                K_POINTER_PHASE_DOWN
+                            } else {
+                                K_POINTER_PHASE_MOVE
                             }
-                            ElementState::Released => {
-                                win.pressed_buttons &= !mask;
-                                if win.pressed_buttons == 0 {
-                                    K_POINTER_PHASE_UP
-                                } else {
-                                    K_POINTER_PHASE_MOVE
-                                }
+                        }
+                        ElementState::Released => {
+                            win.pressed_buttons &= !mask;
+                            if win.pressed_buttons == 0 {
+                                K_POINTER_PHASE_UP
+                            } else {
+                                K_POINTER_PHASE_MOVE
                             }
-                        };
-                        let ev = win.make_pointer_event(phase);
-                        win.send_pointer(&dylib, ev);
-                    }
+                        }
+                    };
+                    let ev = win.make_pointer_event(phase);
+                    win.send_pointer(&dylib, ev);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -2114,10 +2109,10 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(win) = self.windows.get(&host_id) {
-                    if !win.windowless_renderer.is_null() {
-                        dispatch_key_event(&dylib, win.windowless_renderer, &event);
-                    }
+                if let Some(win) = self.windows.get(&host_id)
+                    && !win.windowless_renderer.is_null()
+                {
+                    dispatch_key_event(&dylib, win.windowless_renderer, &event);
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) if !text.is_empty() => {

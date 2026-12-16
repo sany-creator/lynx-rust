@@ -630,10 +630,10 @@ impl EglWindow {
                 std::ptr::null_mut(),
             );
             (dylib.egl_destroy_surface)(self.display, self.surface);
-            if !self.wl_egl_window.is_null() {
-                if let Some(destroy) = dylib.wl_egl_window_destroy {
-                    destroy(self.wl_egl_window);
-                }
+            if !self.wl_egl_window.is_null()
+                && let Some(destroy) = dylib.wl_egl_window_destroy
+            {
+                destroy(self.wl_egl_window);
             }
             (dylib.egl_destroy_context)(self.display, self.context);
             // NOTE: never `eglTerminate(display)` — the display is shared per connection across
