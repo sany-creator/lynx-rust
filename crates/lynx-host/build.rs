@@ -9,13 +9,15 @@ use lynx_build_support::{
 };
 
 const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
-const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-1cda2b6a";
+const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-f28e63c8";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
-const MACOS_ARM64_SHA256: &str = "f7462fbf2792c007391648264863f5df5a215eec832ddd37d86a981d3679f940";
+const MACOS_ARM64_SHA256: &str = "528525c865b97f922b33001cbbae5da8a33ba481830812c7c360451d3686c4d0";
 const LINUX_X86_64_ASSET: &str = "lynx-sdk-linux-x86_64.tar.gz";
 const LINUX_X86_64_SHA256: &str =
-    "208ddb667bab2a14f2e81a54753f1867d9e41fb9dfece6cfb67a81e8dc33115c";
+    "fbeda2dc363750f688f01d31495a3ddae30c5b286a4723a177648148f90a75fc";
 const WINDOWS_X86_64_ASSET: &str = "lynx-sdk-windows-x64.tar.gz";
+const WINDOWS_X86_64_SHA256: &str =
+    "6149eef03dd5e2952c9b8ec613ed985169f147c9db47e021d2bfd04028391a6f";
 
 struct DesktopTarget {
     platform: &'static str,
@@ -50,7 +52,7 @@ fn desktop_target() -> Option<DesktopTarget> {
             local_out_rel: "third_party/lynx/out/clay_windows/lynx.dll",
             supported_arch: "x86_64",
             asset_name: WINDOWS_X86_64_ASSET,
-            pinned_sha256: None,
+            pinned_sha256: Some(WINDOWS_X86_64_SHA256),
         }),
         _ => None,
     }
