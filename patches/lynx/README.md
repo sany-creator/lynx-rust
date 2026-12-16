@@ -82,6 +82,9 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
     - Adds an opt-in `enable_host_tool` arg so `lynx-cssc` keeps the Lepus
       encoder sources, QuickJS, and the default `LynxEnv` implementation that
       Windows runtime builds strip, while `lynx.dll` stays unchanged.
+14. `0014-Use-Google-Maven-mirror-for-Jacoco.patch`
+    - Switches the JaCoCo dependency download to Google's Maven Central mirror
+      to avoid HTTP 429 responses from `repo1.maven.org` on shared CI runners.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).

@@ -11,3 +11,4 @@
 0011-Add-Linux-symbol-export-filter-for-liblynx.patch
 0012-Port-lynx-cssc-binary-writer-to-Windows.patch
 0013-Enable-host-tool-sources-on-Windows.patch
+0014-Use-Google-Maven-mirror-for-Jacoco.patch
