@@ -96,6 +96,7 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` — Link `third_party/napi:env` into the Windows lite build so `core/shell`'s `Napi::` wrapper references resolve when `enable_napi_binding = false`
 11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch` — Restrict Linux `liblynx.so` dynamic exports to the public C API via a GNU version script
 12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch` — Port the template binary writer's directory helpers to Win32 and neutralize the `windows.h` `GetObject` macro
+13. `0013-Allow-Windows-host-tools-to-keep-the-Lepus-compiler.patch` — Let Windows host tools keep the Lepus encoder sources via `enable_lepusng_host_compiler`
 
 The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
 

@@ -1,0 +1,55 @@
+From 787693b5fe7e07dc6a9af0ec937b7347ab87f6ed Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Wed, 16 Dec 2026 12:41:38 +0800
+Subject: [PATCH] Allow Windows host tools to keep the Lepus template compiler
+
+Windows runtime builds disable `build_lepus_compile`, which strips the encoder
+sources that `lynx-cssc` links. Add an opt-in `enable_lepusng_host_compiler`
+arg that keeps them, and link QuickJS for those sources on Windows. Runtime
+library builds keep the current configuration.
+---
+ core/Lynx.gni               | 7 ++++++-
+ core/runtime/lepus/BUILD.gn | 2 ++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/core/Lynx.gni b/core/Lynx.gni
+index 8553254..1231a5a 100644
+--- a/core/Lynx.gni
++++ b/core/Lynx.gni
+@@ -12,6 +12,11 @@ declare_args() {
+   # build_lepus_compile indicates whether build with template compiler
+   build_lepus_compile = true
+ 
++  # Host tools such as `lynx-cssc` compile template/CSS fragments with the
++  # same encoder as the template compiler, so they need the Lepus compile
++  # sources even on platforms whose runtime builds exclude them.
++  enable_lepusng_host_compiler = false
++
+   # disable_nanbox corresponds the macro of DISABLE_NANBOX
+   disable_nanbox = false
+ 
+@@ -36,7 +41,7 @@ declare_args() {
+ }
+ 
+ if (is_win) {
+-  build_lepus_compile = false
++  build_lepus_compile = enable_lepusng_host_compiler
+ } else if (is_android) {
+   declare_args() {
+     # gradle will pass these args when building Android.
+diff --git a/core/runtime/lepus/BUILD.gn b/core/runtime/lepus/BUILD.gn
+index 7f54596..9520ff0 100644
+--- a/core/runtime/lepus/BUILD.gn
++++ b/core/runtime/lepus/BUILD.gn
+@@ -27,6 +27,8 @@ lynx_core_source_set("lepus") {
+     deps += [ "../../../third_party/quickjs" ]
+   } else if (is_ios) {
+     deps += [ "../../../third_party/quickjs:quickjs_regexp" ]
++  } else if (is_win && build_lepus_compile) {
++    deps += [ "../../../third_party/quickjs" ]
+   }
+   public_deps = [
+     "../../../base/src:base_values",
+-- 
+2.56.112
+

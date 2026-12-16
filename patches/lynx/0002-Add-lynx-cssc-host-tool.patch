@@ -1,18 +1,22 @@
-From 79647ff2226a462de56861a80af836687a4bc1bd Mon Sep 17 00:00:00 2001
+From bca1a3e15a84ba0d64f2a7d6b67b0d147664a188 Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
-Date: Mon, 7 Dec 2026 19:25:56 +0800
-Subject: [PATCH 2/3] Add lynx-cssc host tool
+Date: Wed, 16 Dec 2026 12:40:38 +0800
+Subject: [PATCH] Add lynx-cssc host tool
 
+`lynx-cssc` converts a Lynx `ruleList` JSON array into one raw compiled CSS
+fragment with the same binary encoder used by the template compiler. It links
+the renderer DOM target so the encoder's vtable and element references resolve
+on every host platform.
 ---
  BUILD.gn                 |   9 ++++
- tools/lynx-cssc/BUILD.gn |  28 ++++++++++
+ tools/lynx-cssc/BUILD.gn |  29 +++++++++++
  tools/lynx-cssc/main.cc  | 108 +++++++++++++++++++++++++++++++++++++++
- 3 files changed, 145 insertions(+)
+ 3 files changed, 146 insertions(+)
  create mode 100644 tools/lynx-cssc/BUILD.gn
  create mode 100644 tools/lynx-cssc/main.cc
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 16935e5e7..0e27e1c58 100644
+index 16935e5..0e27e1c 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -14,6 +14,15 @@ group("root") {
@@ -33,10 +37,10 @@ index 16935e5e7..0e27e1c58 100644
    deps = [ "core:lynx_native" ]
 diff --git a/tools/lynx-cssc/BUILD.gn b/tools/lynx-cssc/BUILD.gn
 new file mode 100644
-index 000000000..0640d8739
+index 0000000..db5b683
 --- /dev/null
 +++ b/tools/lynx-cssc/BUILD.gn
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +# Copyright 2026 The Lynx Authors. All rights reserved.
 +# Licensed under the Apache License Version 2.0 that can be found in the
 +# LICENSE file in the root directory of this source tree.
@@ -49,6 +53,7 @@ index 000000000..0640d8739
 +  deps = [
 +    "../../base/src:base_group",
 +    "../../core/renderer:tasm",
++    "../../core/renderer/dom:dom",
 +    "../../core/template_bundle/template_codec/binary_encoder:binary_encoder",
 +    "../../third_party/rapidjson:rapidjson",
 +  ]
@@ -67,7 +72,7 @@ index 000000000..0640d8739
 +}
 diff --git a/tools/lynx-cssc/main.cc b/tools/lynx-cssc/main.cc
 new file mode 100644
-index 000000000..53c03e4c0
+index 0000000..53c03e4
 --- /dev/null
 +++ b/tools/lynx-cssc/main.cc
 @@ -0,0 +1,108 @@
@@ -179,3 +184,6 @@ index 000000000..53c03e4c0
 +}  // namespace lynx
 +
 +int main(int argc, char** argv) { return lynx::tasm::Run(argc, argv); }
+-- 
+2.56.112
+

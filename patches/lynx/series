@@ -10,3 +10,4 @@
 0010-Add-napi-env-dependency-for-Windows-lite-builds.patch
 0011-Add-Linux-symbol-export-filter-for-liblynx.patch
 0012-Port-lynx-cssc-binary-writer-to-Windows.patch
+0013-Allow-Windows-host-tools-to-keep-the-Lepus-compiler.patch
