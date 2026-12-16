@@ -1,0 +1,75 @@
+From f45a04c7051775947b7da4277bc9ce1a3797a57b Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Wed, 16 Dec 2026 13:28:52 +0800
+Subject: [PATCH] Enable host tool sources that Windows runtime builds omit
+
+`lynx-cssc` links the template encoder and renderer objects, which need the
+Lepus compile sources (plus QuickJS) and the default `LynxEnv` implementation
+that Windows runtime builds strip. Add an opt-in `enable_host_tool` arg that
+restores those sources for the standalone host build while leaving `lynx.dll`
+unchanged.
+---
+ config.gni                    | 5 +++++
+ core/Lynx.gni                 | 2 +-
+ core/renderer/utils/build.gni | 2 +-
+ core/runtime/lepus/BUILD.gn   | 2 ++
+ 4 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/config.gni b/config.gni
+index b84fded..998ebf2 100644
+--- a/config.gni
++++ b/config.gni
+@@ -43,6 +43,11 @@ declare_args() {
+ 
+   # Build lite production
+   enable_lite = false
++
++  # Host tools such as `lynx-cssc` compile template/CSS fragments with the
++  # same encoder as the template compiler, so they need sources that runtime
++  # builds may exclude on some platforms.
++  enable_host_tool = false
+   enable_lite_production = false
+ 
+   # Keep the legacy Lepus VM by default in Android Lite builds.
+diff --git a/core/Lynx.gni b/core/Lynx.gni
+index 8553254..7b936a5 100644
+--- a/core/Lynx.gni
++++ b/core/Lynx.gni
+@@ -36,7 +36,7 @@ declare_args() {
+ }
+ 
+ if (is_win) {
+-  build_lepus_compile = false
++  build_lepus_compile = enable_host_tool
+ } else if (is_android) {
+   declare_args() {
+     # gradle will pass these args when building Android.
+diff --git a/core/renderer/utils/build.gni b/core/renderer/utils/build.gni
+index 2cfba39..9bc0a5b 100644
+--- a/core/renderer/utils/build.gni
++++ b/core/renderer/utils/build.gni
+@@ -74,7 +74,7 @@ lynx_env_shared_sources = [
+   "lynx_trail_hub.h",
+ ]
+ 
+-if (is_apple || is_android || is_linux) {
++if (is_apple || is_android || is_linux || (is_win && enable_host_tool)) {
+   lynx_env_shared_sources += [ "sys_lynx_env/sys_env_default.cc" ]
+ }
+ 
+diff --git a/core/runtime/lepus/BUILD.gn b/core/runtime/lepus/BUILD.gn
+index 7f54596..9520ff0 100644
+--- a/core/runtime/lepus/BUILD.gn
++++ b/core/runtime/lepus/BUILD.gn
+@@ -27,6 +27,8 @@ lynx_core_source_set("lepus") {
+     deps += [ "../../../third_party/quickjs" ]
+   } else if (is_ios) {
+     deps += [ "../../../third_party/quickjs:quickjs_regexp" ]
++  } else if (is_win && build_lepus_compile) {
++    deps += [ "../../../third_party/quickjs" ]
+   }
+   public_deps = [
+     "../../../base/src:base_values",
+-- 
+2.56.112
+

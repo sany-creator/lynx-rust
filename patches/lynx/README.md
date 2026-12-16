@@ -41,9 +41,11 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
    - Adds `core/renderer/native_renderer_unittest.cc`.
 2. `0002-Add-lynx-cssc-host-tool.patch`
    - Adds the standalone host `lynx-cssc` executable and the focused
-     `lynx_cssc_native_test_exec` C++ unit test target. The executable links
-     the renderer DOM target so the encoder's vtable and element references
-     resolve on every host platform.
+     `lynx_cssc_native_test_exec` C++ unit test target. The executable links the
+     renderer DOM, AES, and rapidjson targets so the encoder's vtable and
+     element references resolve on every host platform. Windows links with
+     `/FORCE:MULTIPLE` because `dom:dom` and the template generator both
+     define `lynx::tasm::Fragment`.
 3. `0003-Add-Android-native-renderer-host-LynxJNI.patch`
    - Adds `LynxShell::CanRunOnTasmThreadNow()`, `LynxJNI` native bindings, and
      `LynxView` / `LynxTemplateRender` host registration and teardown adapted
@@ -76,10 +78,10 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
     - Replaces the POSIX-only directory helpers in the template binary writer
       (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents and neutralizes
       the `windows.h` `GetObject` macro that collides with rapidjson.
-13. `0013-Allow-Windows-host-tools-to-keep-the-Lepus-compiler.patch`
-    - Adds an opt-in `enable_lepusng_host_compiler` arg so `lynx-cssc` keeps the
-      Lepus encoder sources that Windows runtime builds strip, while `lynx.dll`
-      stays unchanged.
+13. `0013-Enable-host-tool-sources-on-Windows.patch`
+    - Adds an opt-in `enable_host_tool` arg so `lynx-cssc` keeps the Lepus
+      encoder sources, QuickJS, and the default `LynxEnv` implementation that
+      Windows runtime builds strip, while `lynx.dll` stays unchanged.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
