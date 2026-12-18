@@ -1456,6 +1456,7 @@ struct LinuxDesktopApp {
     winit_to_host: HashMap<WindowId, u64>,
     last_focused_host_id: Option<u64>,
     new_windows: Vec<Arc<Window>>,
+    exit_code: i32,
 }
 
 impl LinuxDesktopApp {
@@ -1861,6 +1862,7 @@ impl LinuxDesktopApp {
                     if let Err(err) = self.open_window(event_loop, id, config, page) {
                         eprintln!("[lynx-host] failed to open Linux window {id}: {err}");
                         if self.startup_completed && self.windows.is_empty() {
+                            self.exit_code = 1;
                             event_loop.exit();
                         }
                     }
@@ -2488,12 +2490,13 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         winit_to_host: HashMap::new(),
         last_focused_host_id: None,
         new_windows: Vec::new(),
+        exit_code: 0,
     };
 
     if let Err(err) = event_loop.run_app(&mut app) {
         panic!("[lynx-host] Linux event loop failed: {err}");
     }
-    std::process::exit(0);
+    std::process::exit(app.exit_code);
 }
 
 #[cfg(test)]

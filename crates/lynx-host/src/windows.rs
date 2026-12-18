@@ -1412,6 +1412,7 @@ struct WindowsDesktopApp {
     host_app: HostApp,
     startup: Option<StartupFn>,
     startup_completed: bool,
+    exit_code: i32,
     proxy: EventLoopProxy<WindowsEvent>,
     commands: Arc<Mutex<VecDeque<HostCommand>>>,
     tasks: TaskQueue,
@@ -1735,6 +1736,7 @@ impl WindowsDesktopApp {
                     if let Err(err) = self.open_window(event_loop, id, config, page) {
                         eprintln!("[lynx-host] failed to open Windows window {id}: {err}");
                         if self.startup_completed && self.windows.is_empty() {
+                            self.exit_code = 1;
                             event_loop.exit();
                         }
                     }
@@ -2599,6 +2601,7 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         host_app,
         startup: Some(startup),
         startup_completed: false,
+        exit_code: 0,
         proxy,
         commands,
         tasks,
@@ -2611,7 +2614,7 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
     if let Err(err) = event_loop.run_app(&mut app) {
         panic!("[lynx-host] Windows event loop failed: {err}");
     }
-    std::process::exit(0);
+    std::process::exit(app.exit_code);
 }
 
 #[cfg(test)]

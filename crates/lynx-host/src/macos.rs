@@ -1252,9 +1252,7 @@ pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
         Box::new(move |app| {
             if let Err(err) = app.open_erased(config, page) {
                 eprintln!("[lynx-host] failed to open initial window: {err}");
-                if let Some(mtm) = MainThreadMarker::new() {
-                    NSApplication::sharedApplication(mtm).terminate(None);
-                }
+                std::process::exit(1);
             }
         }),
     )

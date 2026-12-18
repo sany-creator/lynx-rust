@@ -551,7 +551,8 @@ impl HostApp {
         self.backend.capabilities()
     }
 
-    /// Opens a new window (PC) or activity (Android) and mounts `page` into its `LynxView`.
+    /// Requests a new window (PC) or activity (Android) with `page` mounted in its `LynxView`.
+    /// On asynchronous backends, success means the request was queued; mounting can still fail.
     pub fn open<M: Mountable>(&self, config: WindowConfig, page: M) -> Result<WindowHandle, Error> {
         self.open_erased(config, erase_mountable(page))
     }
