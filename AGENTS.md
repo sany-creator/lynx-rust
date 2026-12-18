@@ -28,5 +28,6 @@ All changes to `third_party/lynx` are maintained as an ordered Quilt-style patch
 ## Documentation & Release Conventions
 
 - In user-facing READMEs, refer to the underlying engine as **LynxEngine** rather than "C++".
+- Run Linux GUI checks in an isolated background Wayland session using available tools. Never open test windows on the user's desktop or download or install tools automatically. If isolation is unavailable, skip the GUI check and report it. See [Wayland testing](docs/wayland-testing.md).
 - Workspace crate versions are managed centrally in root `Cargo.toml` (`[workspace.package].version` and `[workspace.dependencies]`). Pushing a matching `vX.Y.Z` tag triggers `.github/workflows/publish-crates.yml` to publish all 9 library crates to crates.io.
 - Never commit local-only files (`.vscode/`, `.deps/`, or dirty working state inside `third_party/lynx`).

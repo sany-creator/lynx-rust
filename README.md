@@ -197,6 +197,7 @@ For the full layer diagram, crate boundaries, C ABI spec, and LynxEngine patch w
 - **[Native Renderer C ABI Spec](docs/native-renderer-api.md)**
 - **[Known Limitations & Integration Gaps](docs/limitations.md)**
 - **[LynxEngine SDK Size Optimization Plan](docs/lynx-sdk-size-optimization.md)**
+- **[Wayland Testing on Linux](docs/wayland-testing.md)** — run GUI checks in a separate background session without taking keyboard focus
 
 ## License
 

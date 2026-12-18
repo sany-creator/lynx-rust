@@ -26,7 +26,7 @@ windows.
 `lynx_host::render_headless` and `WindowHandle::take_snapshot_png` are available
 on macOS and Windows only. On Linux they return `Status::Unsupported`, so
 screenshot-based regression tests cannot run on a Linux CI runner without a
-display server.
+display server. For Linux GUI checks, use a [background Wayland session](wayland-testing.md).
 
 ## Interaction events
 

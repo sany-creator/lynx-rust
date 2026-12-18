@@ -200,6 +200,7 @@ cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" -
 - **[Native Renderer C ABI 规范](docs/native-renderer-api.md)**
 - **[已知限制与集成缺口](docs/limitations.md)**
 - **[LynxEngine SDK 体积优化方案](docs/lynx-sdk-size-optimization.md)**
+- **[Linux Wayland 测试](docs/wayland-testing.md)** — 在独立的后台 Wayland 会话中运行图形测试，避免抢占键盘焦点
 
 ## 许可证
 
