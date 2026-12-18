@@ -77,10 +77,6 @@ fn main() {
     let cache_slot = cache_root.join(&cache_key);
     let cached_lib = cache_slot.join(lib_file_name);
     if cached_lib.is_file() {
-        println!(
-            "cargo:warning=Using cached WAMR static library at {}",
-            cached_lib.display()
-        );
         link_wamr(&cache_slot, &target_os);
         return;
     }
