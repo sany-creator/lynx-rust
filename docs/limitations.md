@@ -28,6 +28,16 @@ on macOS and Windows only. On Linux they return `Status::Unsupported`, so
 screenshot-based regression tests cannot run on a Linux CI runner without a
 display server. For Linux GUI checks, use a [background Wayland session](wayland-testing.md).
 
+### Linux font fallback
+
+The [Linux SDK build](../scripts/build-lynx-sdk.sh) disables Skia Fontconfig.
+[LynxEngine's Linux font manager](https://github.com/lynx-family/lynx/blob/fb3beae2f0d2f7e536b686fb551f1d4723d14eef/clay/third_party/txt/src/txt/platform_linux.cc)
+scans `/usr/share/fonts/` and defaults to a list of Latin font families.
+Chinese text can appear as missing glyphs even when the desktop finds a
+matching font through Fontconfig. For text and input elements, explicitly set
+`font-family: Noto Sans CJK SC` if that family is installed under the scanned
+directory. A font installed only in the user's font directory may be unavailable.
+
 ## Interaction events
 
 The Dioxus adapter maps a subset of HTML events onto Lynx native events:
