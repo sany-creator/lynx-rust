@@ -242,8 +242,10 @@ impl WasmHandler {
         // before any other guest entry point is invoked.
         let abi_fn = match lookup(wasm_abi::EXPORT_ABI_VERSION) {
             Ok(func) => func,
-            Err(err) => {
+            Err(mut err) => {
                 unsafe { destroy_wasm_instances(exec_env, module_inst, module) };
+                err.message
+                    .push_str("; rebuild the guest with the current lynx-rust version");
                 return Err(err);
             }
         };

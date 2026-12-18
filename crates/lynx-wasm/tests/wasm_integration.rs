@@ -13,6 +13,16 @@ fn renderer_wasm_handler_is_send_sync() {
 }
 
 #[test]
+fn missing_abi_version_reports_how_to_rebuild() {
+    let host = MockHost::new();
+    let err = mount(&MockHost::api(), host.id(), b"\0asm\x01\0\0\0".to_vec())
+        .err()
+        .expect("a module without exports cannot mount");
+    assert!(err.message.contains("lynx_wasm_abi_version"));
+    assert!(err.message.contains("rebuild"));
+}
+
+#[test]
 fn rejects_empty_and_invalid_wasm_bytes() {
     let host = MockHost::new();
     let api = MockHost::api();
