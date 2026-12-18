@@ -1455,6 +1455,7 @@ struct LinuxDesktopApp {
     windows: HashMap<u64, LinuxWindow>,
     winit_to_host: HashMap<WindowId, u64>,
     last_focused_host_id: Option<u64>,
+    new_windows: Vec<Arc<Window>>,
 }
 
 impl LinuxDesktopApp {
@@ -1503,6 +1504,9 @@ impl LinuxDesktopApp {
                 format!("failed to create Linux window: {err}"),
             )
         })?);
+        // Wayland may already have queued a scale/resize event during create_window.
+        // Keep the window alive through winit's close pass even if mounting fails.
+        self.new_windows.push(Arc::clone(&window));
 
         let scale = window.scale_factor().max(1.0);
         let inner_size = window.inner_size();
@@ -2135,12 +2139,14 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.new_windows.clear();
         self.drain_commands(event_loop);
         self.pump_due_tasks(event_loop);
         self.update_control_flow(event_loop);
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.new_windows.clear();
         self.teardown_all_windows();
     }
 }
@@ -2481,6 +2487,7 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         windows: HashMap::new(),
         winit_to_host: HashMap::new(),
         last_focused_host_id: None,
+        new_windows: Vec::new(),
     };
 
     if let Err(err) = event_loop.run_app(&mut app) {
