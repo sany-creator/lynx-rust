@@ -64,6 +64,24 @@ The workspace is organized into three strict library layers plus examples and bu
 5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS, `LynxHostActivity` / system `Dialog` on Android, and always-on-top frames on Linux / Windows. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
 6. **Versioned Wasm ABI & Verified FFI Layout**: The Wasm guest ABI uses a packed `major.minor` version word (`major << 16 | minor`). Guests export `lynx_wasm_abi_version()` and hosts accept any guest with the same major version (minor versions are backward compatible in both directions) while rejecting cross-major versions before invoking any other guest entry point. Within a major version the host import table and export semantics stay frozen/additive; incompatible changes require bumping `ABI_VERSION_MAJOR`. Host import names/signatures live in a shared contract table, and an integration test compiles a C probe against `include/lynx_renderer.h` to verify every Rust FFI constant, struct size, and field offset.
 
+### Open question: Dioxus element vocabulary
+
+`lynx-dioxus` currently uses `lynx-dom` to translate HTML-style RSX into Lynx
+elements and events. A [proposed direct Lynx option](future.md#dioxus-with-native-lynx-elements)
+would keep Dioxus components, hooks and `rsx!` while restricting the element
+tree to structures LynxEngine supports directly.
+
+### Open question: Wasm pages or standalone applications?
+
+Today a Wasm guest renders content inside a host-owned container. The host
+chooses the initial window size, constraints and title before mounting the
+guest. The [Wasm ABI](../crates/lynx-renderer/src/wasm_abi.rs) exposes rendering
+operations and events; it has no native window controls.
+
+Whether guests should also act as standalone applications remains open.
+See [Future directions](future.md#wasm-application-boundary) for the decisions
+that would shape any extension to this contract.
+
 ## Workspace Packages
 
 | Layer | Package / Path | Responsibility | Docs |
