@@ -18,5 +18,6 @@ lynx-dioxus.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lynx-host.workspace = true
+lynx-renderer.workspace = true
 lynx-wasm.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }

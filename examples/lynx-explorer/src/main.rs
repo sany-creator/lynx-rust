@@ -21,12 +21,8 @@ fn main() {
                 eprintln!("{err}");
                 std::process::exit(1);
             });
-            let title = format!("Wasm · {}", lynx_explorer::file_label(&source));
             lynx_host::run_window(
-                WindowConfig::default()
-                    .with_title(title)
-                    .with_size(400.0, 620.0)
-                    .with_min_size(320.0, 480.0),
+                lynx_explorer::guest_window_config(&source),
                 WasmApp::new(wasm_bytes),
             );
         }

@@ -24,6 +24,19 @@ pub use theme::{Palette, ThemeMode};
 
 use lynx_dioxus::prelude::*;
 
+/// Window configuration for a guest `.wasm` page opened from the Explorer Home preset or the CLI.
+///
+/// Every guest opens in the same generic resizable window so it follows the window manager's
+/// tiling/floating layout rather than pinning its own fixed size.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn guest_window_config(source: &str) -> lynx_host::WindowConfig {
+    let title = format!("Wasm · {}", file_label(source));
+    lynx_host::WindowConfig::default()
+        .with_title(title)
+        .with_size(400.0, 620.0)
+        .with_min_size(320.0, 480.0)
+}
+
 /// Desktop-only capability injected into the root context on native builds so the Home URL bar
 /// can download and launch real `.wasm` guest pages. On `wasm32` this is an empty marker: the
 /// Home Open action shows a clean note instead of launching.

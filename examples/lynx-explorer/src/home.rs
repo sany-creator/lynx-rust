@@ -51,10 +51,10 @@ pub fn format_bytes(bytes: usize) -> String {
 pub mod desktop {
     use std::time::{Duration, Instant};
 
-    use lynx_host::{HostApp, WindowConfig};
-    use lynx_wasm::WasmApp;
+    use lynx_host::HostApp;
+    use lynx_renderer::RendererApi;
 
-    use super::{file_label, is_wasm_magic};
+    use super::is_wasm_magic;
 
     pub struct Opened {
         pub bytes: usize,
@@ -101,20 +101,24 @@ pub mod desktop {
             .map_err(|e| format!("Failed to read response body for `{url}`: {e}"))
     }
 
-    /// Downloads/reads the guest module, then opens it in a fresh native window via WAMR.
+    /// Called on the download worker only: the UI thread must remain free to mount the page.
     pub fn open_wasm(host: &HostApp, source: &str) -> Result<Opened, String> {
         let started = Instant::now();
         let bytes = fetch_wasm(source)?;
         let byte_len = bytes.len();
-        let title = format!("Wasm · {}", file_label(source));
+        // open() may just enqueue the request. Report success only after WAMR mounts the guest.
+        let (tx, rx) = std::sync::mpsc::channel();
         host.open(
-            WindowConfig::default()
-                .with_title(title)
-                .with_size(400.0, 620.0)
-                .with_min_size(320.0, 480.0),
-            WasmApp::new(bytes),
+            crate::guest_window_config(source),
+            move |api: &RendererApi, id| {
+                let result = lynx_wasm::mount(api, id, bytes);
+                let _ = tx.send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
+                result
+            },
         )
-        .map_err(|e| format!("Failed to open Wasm page: {e}"))?;
+        .map_err(|e| e.to_string())?;
+        rx.recv()
+            .map_err(|_| "Window closed before mounting the Wasm page.")??;
         Ok(Opened {
             bytes: byte_len,
             elapsed_ms: started.elapsed().as_millis(),
@@ -155,7 +159,7 @@ pub fn Home() -> Element {
         move || default_sample
     });
     let status = use_signal_sync(|| HomeStatus::Idle);
-    let loading = use_signal_sync(|| false);
+    let loading = matches!(*status.read(), HomeStatus::Loading(_));
 
     let launch = {
         let launcher = launcher.clone();
@@ -163,10 +167,11 @@ pub fn Home() -> Element {
         let bridge = bridge.clone();
         let mut status = status;
         #[cfg(not(target_arch = "wasm32"))]
-        let mut loading = loading;
-        #[cfg(not(target_arch = "wasm32"))]
         let mut history = history;
         move |raw: String| {
+            if matches!(*status.peek(), HomeStatus::Loading(_)) {
+                return;
+            }
             let source = raw.trim().to_owned();
             if source.is_empty() {
                 status.set(HomeStatus::Error(
@@ -192,28 +197,29 @@ pub fn Home() -> Element {
                     return;
                 };
 
-                loading.set(true);
                 status.set(HomeStatus::Loading(source.clone()));
 
                 let bridge = bridge.clone();
                 std::thread::spawn(move || {
-                    let result = desktop::open_wasm(&host, &source);
-                    match result {
+                    let next = match desktop::open_wasm(&host, &source) {
                         Ok(opened) => {
                             if let Ok(mut entries) = history.try_write() {
                                 entries.retain(|item| item != &source);
                                 entries.insert(0, source.clone());
                                 entries.truncate(MAX_HISTORY);
                             }
-                            status.set(HomeStatus::Loaded {
+                            HomeStatus::Loaded {
                                 source,
                                 bytes: opened.bytes,
                                 elapsed_ms: opened.elapsed_ms,
-                            });
+                            }
                         }
-                        Err(err) => status.set(HomeStatus::Error(err)),
+                        Err(err) => HomeStatus::Error(err),
+                    };
+                    // The user may have navigated away while the guest was mounting.
+                    if let Ok(mut current) = status.try_write() {
+                        *current = next;
                     }
-                    loading.set(false);
                     let _ = bridge.schedule_render();
                 });
             }
@@ -326,7 +332,7 @@ pub fn Home() -> Element {
                             display: "flex",
                             flex_direction: "column",
                             Button {
-                                label: if loading() { "Opening…".to_owned() } else { "Open".to_owned() },
+                                label: if loading { "Opening…".to_owned() } else { "Open".to_owned() },
                                 kind: ButtonKind::Primary,
                                 onclick: move |_| launch_open(url_input()),
                             }
@@ -359,10 +365,8 @@ pub fn Home() -> Element {
                             span {
                                 font_size: "11px",
                                 color: "{p.muted}",
-                                height: "16px",
-                                overflow: "hidden",
-                                text_overflow: "ellipsis",
-                                white_space: "nowrap",
+                                    line_height: "16px",
+                                    white_space: "normal",
                                 "{status_detail}"
                             }
                         }

@@ -1154,6 +1154,7 @@ version = "0.1.7"
 dependencies = [
  "lynx-dioxus",
  "lynx-host",
+ "lynx-renderer",
  "lynx-wasm",
  "ureq",
 ]
