@@ -47,12 +47,28 @@ at runtime.
 | Platform | Capabilities |
 | --- | --- |
 | macOS | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
-| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
+| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` when EGL is available (`softbuffer` Wayland surfaces ignore alpha). Native `OVERLAY` / `NON_ACTIVATING` (`zwlr_layer_shell_v1`) is not yet implemented. |
 | Windows | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
 | Android | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
 
 `HostApp::from_backend` accepts a custom `HostBackend` for embedding, tests, or additional
 platforms.
+
+## Overlay & window controls
+
+- `WindowConfig` supports `.with_decorations(bool)` (default `true`), `.with_transparent(bool)`
+  (default `false`), `.with_focusable(bool)` (default `true`), and
+  `.with_overlay_anchor(OverlayAnchor)` (cross-platform 9-point `ScreenAnchor` + `(offset_x, offset_y)`
+  inward logical-pixel offset; defaults to `None`). See [`docs/overlay-window-design.md`](../../docs/overlay-window-design.md).
+- On Linux, `transparent: true` forwards `with_transparent(true)` to `winit` (clearing the
+  Wayland opaque region) and defaults `background_color` to `0x0000_0000` when unset; full ARGB
+  values are forwarded to LynxEngine. When `overlay_anchor` is set without a native `OVERLAY`
+  backend, Linux falls back to an `AlwaysOnTop` window positioned via
+  `OverlayAnchor::resolve_top_left` (Wayland compositors ignore `xdg_toplevel` client positioning).
+- `WindowHandle::set_visible(bool)` and `WindowHandle::resize(width, height)` control existing
+  windows without destroying their `LynxView` (defaulting to `Status::Unsupported` for backends
+  that do not override them). On Wayland, `winit` cannot hide an `xdg_toplevel` surface via
+  `Window::set_visible`.
 
 ## Page lifecycle
 

@@ -47,6 +47,8 @@ pub mod android;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_egl;
+#[cfg(target_os = "linux")]
+mod linux_layer_shell;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -69,6 +71,9 @@ impl HostCapabilities {
     pub const SNAPSHOT: Self = Self(1 << 3);
     pub const HEADLESS: Self = Self(1 << 4);
     pub const MULTI_WINDOW: Self = Self(1 << 5);
+    pub const TRANSPARENT: Self = Self(1 << 6);
+    pub const OVERLAY: Self = Self(1 << 7);
+    pub const NON_ACTIVATING: Self = Self(1 << 8);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -236,6 +241,22 @@ pub trait HostBackend: Send + Sync {
     /// Closes window/activity `id`.
     fn close(&self, id: u64);
 
+    /// Shows or hides window/activity `id` without tearing down its mounted page.
+    fn set_visible(&self, _id: u64, _visible: bool) -> Result<(), Error> {
+        Err(Error::new(
+            Status::Unsupported,
+            "set_visible is not supported by this host backend",
+        ))
+    }
+
+    /// Requests resizing window/activity `id` to `(width, height)` in logical pixels.
+    fn resize(&self, _id: u64, _width: f64, _height: f64) -> Result<(), Error> {
+        Err(Error::new(
+            Status::Unsupported,
+            "resize is not supported by this host backend",
+        ))
+    }
+
     /// Asynchronously captures window `id` as a Base64 PNG.
     fn take_snapshot_png(
         &self,
@@ -259,6 +280,18 @@ pub(crate) trait PlatformApp: Send + Sync {
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error>;
     fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error>;
     fn close(&self, id: u64);
+    fn set_visible(&self, _id: u64, _visible: bool) -> Result<(), Error> {
+        Err(Error::new(
+            Status::Unsupported,
+            "set_visible is not supported on this platform",
+        ))
+    }
+    fn resize(&self, _id: u64, _width: f64, _height: f64) -> Result<(), Error> {
+        Err(Error::new(
+            Status::Unsupported,
+            "resize is not supported on this platform",
+        ))
+    }
     fn take_snapshot_png(
         &self,
         _id: u64,
@@ -293,6 +326,14 @@ impl PlatformApp for HostBackendAdapter {
         self.0.close(id);
     }
 
+    fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
+        self.0.set_visible(id, visible)
+    }
+
+    fn resize(&self, id: u64, width: f64, height: f64) -> Result<(), Error> {
+        self.0.resize(id, width, height)
+    }
+
     fn take_snapshot_png(
         &self,
         id: u64,
@@ -317,6 +358,99 @@ pub enum WindowPresentation {
     Sheet,
 }
 
+/// 9-point screen anchor position for floating overlays.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum ScreenAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    #[default]
+    Bottom,
+    BottomRight,
+}
+
+/// Cross-platform 9-point screen anchor and logical-pixel inward offset for floating overlays.
+///
+/// Contains no platform-specific protocol fields (such as Wayland `exclusive_zone` or four-side
+/// stretch margins). Backends translate `point` and `(offset_x, offset_y)` into their native
+/// placement mechanism (`zwlr_layer_shell_v1` anchor/margin on Wayland, `visibleFrame` on macOS,
+/// `rcWork` on Windows, `Gravity` on Android).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayAnchor {
+    pub point: ScreenAnchor,
+    /// Horizontal inward offset from the anchored edge (or rightward shift when centered),
+    /// in logical pixels.
+    pub offset_x: f64,
+    /// Vertical inward offset from the anchored edge (or downward shift when centered),
+    /// in logical pixels.
+    pub offset_y: f64,
+}
+
+impl Default for OverlayAnchor {
+    fn default() -> Self {
+        Self {
+            point: ScreenAnchor::Bottom,
+            offset_x: 0.0,
+            offset_y: 48.0,
+        }
+    }
+}
+
+impl OverlayAnchor {
+    /// Creates an overlay anchor at `point` with logical-pixel inward offsets.
+    pub const fn new(point: ScreenAnchor, offset_x: f64, offset_y: f64) -> Self {
+        Self {
+            point,
+            offset_x,
+            offset_y,
+        }
+    }
+
+    /// Computes the window's top-left corner `(x, y)` inside a top-left-origin work area
+    /// `(work_x, work_y, work_w, work_h)` for a window of size `(win_w, win_h)`.
+    ///
+    /// Used directly by X11/Windows backends and as a positioning helper on top-left coordinate
+    /// systems; Wayland layer-shell backends map `point` and offsets straight to compositor
+    /// anchors/margins instead.
+    pub fn resolve_top_left(
+        &self,
+        work_x: f64,
+        work_y: f64,
+        work_w: f64,
+        work_h: f64,
+        win_w: f64,
+        win_h: f64,
+    ) -> (f64, f64) {
+        let x = match self.point {
+            ScreenAnchor::TopLeft | ScreenAnchor::Left | ScreenAnchor::BottomLeft => {
+                work_x + self.offset_x
+            }
+            ScreenAnchor::Top | ScreenAnchor::Center | ScreenAnchor::Bottom => {
+                work_x + (work_w - win_w) * 0.5 + self.offset_x
+            }
+            ScreenAnchor::TopRight | ScreenAnchor::Right | ScreenAnchor::BottomRight => {
+                work_x + work_w - win_w - self.offset_x
+            }
+        };
+        let y = match self.point {
+            ScreenAnchor::TopLeft | ScreenAnchor::Top | ScreenAnchor::TopRight => {
+                work_y + self.offset_y
+            }
+            ScreenAnchor::Left | ScreenAnchor::Center | ScreenAnchor::Right => {
+                work_y + (work_h - win_h) * 0.5 + self.offset_y
+            }
+            ScreenAnchor::BottomLeft | ScreenAnchor::Bottom | ScreenAnchor::BottomRight => {
+                work_y + work_h - win_h - self.offset_y
+            }
+        };
+        (x, y)
+    }
+}
+
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
@@ -329,6 +463,14 @@ pub struct WindowConfig {
     pub max_size: Option<(f64, f64)>,
     /// Whether top-level windows can be resized by the user (desktop only; defaults to `true`).
     pub resizable: bool,
+    /// Whether to draw native window decorations (desktop only; defaults to `true`).
+    pub decorations: bool,
+    /// Whether the window backing surface preserves per-pixel alpha (defaults to `false`).
+    pub transparent: bool,
+    /// Whether the window should accept/request keyboard focus on show (defaults to `true`).
+    pub focusable: bool,
+    /// Optional overlay anchor hint for floating/layer-shell overlays (defaults to `None`).
+    pub overlay_anchor: Option<OverlayAnchor>,
     /// Presentation style (`Window`, `Dialog`, or `Sheet`).
     pub presentation: WindowPresentation,
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
@@ -352,6 +494,10 @@ impl std::fmt::Debug for WindowConfig {
             .field("min_size", &self.min_size)
             .field("max_size", &self.max_size)
             .field("resizable", &self.resizable)
+            .field("decorations", &self.decorations)
+            .field("transparent", &self.transparent)
+            .field("focusable", &self.focusable)
+            .field("overlay_anchor", &self.overlay_anchor)
             .field("presentation", &self.presentation)
             .field("background_color", &self.background_color)
             .field("lynx_dylib_path", &self.lynx_dylib_path)
@@ -370,6 +516,10 @@ impl Default for WindowConfig {
             min_size: None,
             max_size: None,
             resizable: true,
+            decorations: true,
+            transparent: false,
+            focusable: true,
+            overlay_anchor: None,
             presentation: WindowPresentation::Window,
             background_color: None,
             lynx_dylib_path: None,
@@ -403,6 +553,26 @@ impl WindowConfig {
 
     pub fn with_resizable(mut self, resizable: bool) -> Self {
         self.resizable = resizable;
+        self
+    }
+
+    pub fn with_decorations(mut self, decorations: bool) -> Self {
+        self.decorations = decorations;
+        self
+    }
+
+    pub fn with_transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+
+    pub fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    pub fn with_overlay_anchor(mut self, anchor: OverlayAnchor) -> Self {
+        self.overlay_anchor = Some(anchor);
         self
     }
 
@@ -608,6 +778,24 @@ impl WindowHandle {
     /// Closes this window (PC) or finishes this activity (Android).
     pub fn close(&self) {
         self.backend.close(self.id);
+    }
+
+    /// Shows or hides this window without destroying its `LynxView` or mounted page.
+    ///
+    /// On Wayland, `winit` cannot hide an `xdg_toplevel` surface via `Window::set_visible`.
+    pub fn set_visible(&self, visible: bool) -> Result<(), Error> {
+        self.backend.set_visible(self.id, visible)
+    }
+
+    /// Requests resizing this window's inner content area to `(width, height)` in logical pixels.
+    pub fn resize(&self, width: f64, height: f64) -> Result<(), Error> {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "window size must be finite and positive",
+            ));
+        }
+        self.backend.resize(self.id, width, height)
     }
 
     /// Asynchronously captures the window's rendered `LynxView` as a Base64-encoded PNG.
@@ -906,5 +1094,162 @@ mod tests {
             .err()
             .expect("sheet must be rejected up front");
         assert_eq!(err.status, Status::Unsupported);
+    }
+
+    #[test]
+    fn overlay_config_defaults_and_capabilities_are_backward_compatible() {
+        let caps = HostCapabilities::WINDOW
+            .union(HostCapabilities::TRANSPARENT)
+            .union(HostCapabilities::OVERLAY)
+            .union(HostCapabilities::NON_ACTIVATING);
+        assert!(caps.contains(HostCapabilities::WINDOW));
+        assert!(caps.contains(HostCapabilities::TRANSPARENT));
+        assert!(caps.contains(HostCapabilities::OVERLAY));
+        assert!(caps.contains(HostCapabilities::NON_ACTIVATING));
+        assert!(!caps.contains(HostCapabilities::HEADLESS));
+
+        let default_anchor = OverlayAnchor::default();
+        assert_eq!(default_anchor.point, ScreenAnchor::Bottom);
+        assert_eq!(default_anchor.offset_x, 0.0);
+        assert_eq!(default_anchor.offset_y, 48.0);
+
+        let default_cfg = WindowConfig::default();
+        assert!(default_cfg.decorations);
+        assert!(!default_cfg.transparent);
+        assert!(default_cfg.focusable);
+        assert_eq!(default_cfg.overlay_anchor, None);
+
+        let custom_anchor = OverlayAnchor::new(ScreenAnchor::TopRight, 24.0, 16.0);
+        let overlay_cfg = WindowConfig::default()
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_focusable(false)
+            .with_overlay_anchor(custom_anchor);
+        assert!(!overlay_cfg.decorations);
+        assert!(overlay_cfg.transparent);
+        assert!(!overlay_cfg.focusable);
+        assert_eq!(overlay_cfg.overlay_anchor, Some(custom_anchor));
+    }
+
+    #[test]
+    fn overlay_anchor_resolves_all_nine_grid_points() {
+        // Work area: (100, 50) size 1000x800; window size: 200x100; offset: (20, 30)
+        let cases = [
+            (ScreenAnchor::TopLeft, (120.0, 80.0)),
+            (ScreenAnchor::Top, (520.0, 80.0)),
+            (ScreenAnchor::TopRight, (880.0, 80.0)),
+            (ScreenAnchor::Left, (120.0, 430.0)),
+            (ScreenAnchor::Center, (520.0, 430.0)),
+            (ScreenAnchor::Right, (880.0, 430.0)),
+            (ScreenAnchor::BottomLeft, (120.0, 720.0)),
+            (ScreenAnchor::Bottom, (520.0, 720.0)),
+            (ScreenAnchor::BottomRight, (880.0, 720.0)),
+        ];
+        for (point, expected) in cases {
+            let anchor = OverlayAnchor::new(point, 20.0, 30.0);
+            assert_eq!(
+                anchor.resolve_top_left(100.0, 50.0, 1000.0, 800.0, 200.0, 100.0),
+                expected,
+                "anchor {point:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_handle_set_visible_and_resize_defaults_and_validation() {
+        let app = HostApp::from_backend(Arc::new(FakeBackend {
+            capabilities: HostCapabilities::WINDOW,
+        }));
+        let handle = app
+            .open(
+                WindowConfig::default(),
+                TestPage {
+                    tag: "ok",
+                    fail: false,
+                },
+            )
+            .expect("open window");
+
+        assert_eq!(
+            handle.set_visible(false).expect_err("default unsupported").status,
+            Status::Unsupported
+        );
+        assert_eq!(
+            handle.resize(420.0, 104.0).expect_err("default unsupported").status,
+            Status::Unsupported
+        );
+        for (w, h) in [(0.0, 100.0), (100.0, -5.0), (f64::NAN, 100.0), (100.0, f64::INFINITY)] {
+            assert_eq!(
+                handle.resize(w, h).expect_err("invalid size rejected").status,
+                Status::InvalidArgument
+            );
+        }
+    }
+
+    struct RecordingBackend {
+        events: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl HostBackend for RecordingBackend {
+        fn capabilities(&self) -> HostCapabilities {
+            HostCapabilities::WINDOW
+        }
+
+        fn open(&self, _id: u64, _config: WindowConfig, _page: Page) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn replace(&self, _id: u64, _page: Page) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn close(&self, _id: u64) {}
+
+        fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
+            self.events
+                .lock()
+                .expect("lock events")
+                .push((id, format!("visible:{visible}")));
+            Ok(())
+        }
+
+        fn resize(&self, id: u64, width: f64, height: f64) -> Result<(), Error> {
+            self.events
+                .lock()
+                .expect("lock events")
+                .push((id, format!("resize:{width}x{height}")));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn window_handle_forwards_set_visible_and_resize_to_backend() {
+        let backend = Arc::new(RecordingBackend {
+            events: Mutex::new(Vec::new()),
+        });
+        let app = HostApp::from_backend(backend.clone());
+        let handle = app
+            .open(
+                WindowConfig::default(),
+                TestPage {
+                    tag: "ok",
+                    fail: false,
+                },
+            )
+            .expect("open window");
+
+        handle.set_visible(false).expect("hide");
+        handle.resize(420.0, 152.0).expect("resize");
+        handle.set_visible(true).expect("show");
+
+        let events = backend.events.lock().expect("lock events");
+        assert_eq!(
+            *events,
+            vec![
+                (handle.id(), "visible:false".to_owned()),
+                (handle.id(), "resize:420x152".to_owned()),
+                (handle.id(), "visible:true".to_owned()),
+            ]
+        );
     }
 }

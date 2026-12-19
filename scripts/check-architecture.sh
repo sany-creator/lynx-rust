@@ -30,7 +30,15 @@ UI_FRAMEWORKS = {
     "dioxus-signals",
     "yew",
 }
-OS_WINDOWING = {"winit", "objc2", "objc2-app-kit", "softbuffer", "arboard"}
+OS_WINDOWING = {
+    "winit",
+    "objc2",
+    "objc2-app-kit",
+    "softbuffer",
+    "arboard",
+    "wayland-client",
+    "wayland-protocols-wlr",
+}
 
 require("lynx-renderer-sys" in pkgs, "missing lynx-renderer-sys package")
 require("lynx-renderer" in pkgs, "missing lynx-renderer package")

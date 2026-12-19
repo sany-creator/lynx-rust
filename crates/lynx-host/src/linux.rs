@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use lynx_renderer::sys::LynxRendererGetApiFn;
 use lynx_renderer::{Error, HostId, RendererApi, Status};
+use wayland_client::Proxy;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use winit::event::{
@@ -736,12 +737,13 @@ impl Ord for ScheduledTask {
 type TaskQueue = Arc<Mutex<BinaryHeap<Reverse<ScheduledTask>>>>;
 
 #[derive(Debug)]
-enum LinuxEvent {
+pub(crate) enum LinuxEvent {
     Wake,
     Redraw(u64),
     SetCursor(u64, CursorIcon),
     SetImeAllowed(u64, bool),
     SetImeCursorArea(u64, f32, f32, f32, f32),
+    LayerShellDispatch,
 }
 
 enum HostCommand {
@@ -756,6 +758,15 @@ enum HostCommand {
     },
     Close {
         id: u64,
+    },
+    SetVisible {
+        id: u64,
+        visible: bool,
+    },
+    Resize {
+        id: u64,
+        width: f64,
+        height: f64,
     },
 }
 
@@ -1218,6 +1229,498 @@ fn map_cursor_icon(cursor_type: c_int) -> CursorIcon {
     }
 }
 
+struct MountedLynxView {
+    shared: Arc<WindowShared>,
+    windowless_renderer: *mut LynxWindowlessRendererOpaque,
+    lynx_view: *mut LynxViewOpaque,
+    host_token: u64,
+    host: Option<Host>,
+    effective_bg: Option<u32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_windowless_host(
+    dylib: &LynxDylib,
+    tasks: &TaskQueue,
+    proxy: &EventLoopProxy<LinuxEvent>,
+    id: u64,
+    config: &WindowConfig,
+    egl: Option<Arc<crate::linux_egl::EglWindow>>,
+    logical_w: f64,
+    logical_h: f64,
+    scale: f64,
+    page: BoxedMountable,
+) -> Result<MountedLynxView, Error> {
+    let gl = egl.is_some();
+    let shared = Arc::new(WindowShared {
+        host_id: id,
+        closed: AtomicBool::new(false),
+        tasks: Arc::clone(tasks),
+        proxy: proxy.clone(),
+        frame: Mutex::new(FrameBuffer::default()),
+        clipboard_buf: Mutex::new(CString::default()),
+        clipboard: Mutex::new(None),
+        egl,
+        first_gl_frame_presented: AtomicBool::new(false),
+    });
+
+    let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
+    let windowless_renderer = unsafe {
+        (dylib.windowless_renderer_create_with_finalizer)(
+            if gl {
+                K_RENDERER_TYPE_GL_DIRECT
+            } else {
+                K_RENDERER_TYPE_SOFTWARE
+            },
+            user_data,
+            Some(renderer_finalizer),
+        )
+    };
+    if windowless_renderer.is_null() {
+        let _ = unsafe { Arc::from_raw(user_data.cast::<WindowShared>()) };
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_windowless_renderer_create_with_finalizer failed",
+        ));
+    }
+
+    unsafe {
+        if gl {
+            // SAFETY (logical): `gl` is only true when `egl` was created, which requires all
+            // five `bind_on_gl_*` symbols to be present, so these `expect`s never fire.
+            (dylib
+                .windowless_renderer_bind_on_gl_make_current
+                .expect("bind_on_gl_make_current present"))(
+                windowless_renderer,
+                on_gl_make_current,
+            );
+            (dylib
+                .windowless_renderer_bind_on_gl_clear_current
+                .expect("bind_on_gl_clear_current present"))(
+                windowless_renderer,
+                on_gl_clear_current,
+            );
+            (dylib
+                .windowless_renderer_bind_on_gl_present
+                .expect("bind_on_gl_present present"))(windowless_renderer, on_gl_present);
+            (dylib
+                .windowless_renderer_bind_on_gl_create_fbo
+                .expect("bind_on_gl_create_fbo present"))(
+                windowless_renderer, on_gl_create_fbo
+            );
+            (dylib
+                .windowless_renderer_bind_on_gl_proc_resolver
+                .expect("bind_on_gl_proc_resolver present"))(
+                windowless_renderer,
+                on_gl_proc_resolver,
+            );
+        } else if let Some(bind_v2) = dylib.windowless_renderer_bind_on_software_present_v2 {
+            bind_v2(windowless_renderer, on_software_present_v2);
+        } else {
+            (dylib.windowless_renderer_bind_on_software_present)(
+                windowless_renderer,
+                on_software_present,
+            );
+        }
+        (dylib.windowless_renderer_bind_on_post_task)(windowless_renderer, on_renderer_post_task);
+        if let Some(bind_cursor) = dylib.windowless_renderer_bind_activate_system_cursor {
+            bind_cursor(windowless_renderer, on_activate_system_cursor);
+        }
+        if let Some(bind_get_clipboard) = dylib.windowless_renderer_bind_get_clipboard_data {
+            bind_get_clipboard(windowless_renderer, on_get_clipboard_data);
+        }
+        if let Some(bind_set_clipboard) = dylib.windowless_renderer_bind_set_clipboard_data {
+            bind_set_clipboard(windowless_renderer, on_set_clipboard_data);
+        }
+        if let Some(bind_show_text_input) = dylib.windowless_renderer_bind_show_text_input {
+            bind_show_text_input(windowless_renderer, on_show_text_input);
+        }
+        if let Some(bind_update_caret) = dylib.windowless_renderer_bind_update_caret_position {
+            bind_update_caret(windowless_renderer, on_update_caret_position);
+        }
+        if let Some(bind_marked_text_rect) = dylib.windowless_renderer_bind_set_marked_text_rect {
+            bind_marked_text_rect(windowless_renderer, on_set_marked_text_rect);
+        }
+        if let Some(bind_cursor_pos) = dylib.windowless_renderer_bind_set_cursor_position {
+            bind_cursor_pos(windowless_renderer, on_set_cursor_position);
+        }
+        if let Some(bind_editable_transform) = dylib.windowless_renderer_bind_set_editable_transform
+        {
+            bind_editable_transform(windowless_renderer, on_set_editable_transform);
+        }
+    }
+
+    let builder = unsafe { (dylib.view_builder_create)() };
+    if builder.is_null() {
+        unsafe { (dylib.windowless_renderer_release)(windowless_renderer) };
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_view_builder_create failed",
+        ));
+    }
+
+    if let Some(set_icu) = dylib.view_builder_set_icu_data_path
+        && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
+        && let Some(icu_str) = icu_path.to_str()
+        && let Ok(c_icu) = CString::new(icu_str)
+    {
+        unsafe { set_icu(builder, c_icu.as_ptr()) };
+    }
+
+    let effective_bg = resolved_background_color(config.background_color, config.transparent);
+    if let Some(bg) = effective_bg
+        && let Some(set_bg) = dylib.view_builder_set_default_background_color
+    {
+        unsafe { set_bg(builder, bg) };
+    }
+
+    let x: f32 = 0.0;
+    let y: f32 = 0.0;
+    let w = logical_w as f32;
+    let h = logical_h as f32;
+    let s = scale as f32;
+    unsafe {
+        (dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
+        (dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
+        (dylib.view_builder_set_windowless_renderer)(builder, windowless_renderer);
+        (dylib.view_builder_set_enable_js_runtime)(builder, false);
+    }
+
+    let lynx_view = {
+        // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
+        // of `lynx_view_create`; the guard releases the host's initial refcount right after.
+        let _attached_fetcher = dylib
+            .resource_fetcher
+            .and_then(|rf| rf.attach_to_builder(builder.cast()));
+        unsafe { (dylib.view_create)(builder, std::ptr::null_mut()) }
+    };
+    unsafe { (dylib.view_builder_release)(builder) };
+    if lynx_view.is_null() {
+        unsafe { (dylib.windowless_renderer_release)(windowless_renderer) };
+        return Err(Error::new(Status::HostError, "lynx_view_create failed"));
+    }
+
+    let host_token = unsafe { (dylib.view_register_native_renderer_host)(lynx_view) };
+    let Some(host_id_token) = HostId::new(host_token) else {
+        unsafe {
+            (dylib.view_release)(lynx_view);
+            (dylib.windowless_renderer_release)(windowless_renderer);
+        }
+        return Err(Error::new(
+            Status::HostError,
+            "lynx_view_register_native_renderer_host failed",
+        ));
+    };
+
+    let api = unsafe { RendererApi::from_get_api(dylib.renderer_get_api) }?;
+    let mut host = Host::from_api(api, host_id_token);
+    if let Err(err) = host.mount_erased(page) {
+        drop(host);
+        unsafe {
+            let _ = (dylib.view_unregister_native_renderer_host)(lynx_view, host_token);
+            (dylib.view_release)(lynx_view);
+            (dylib.windowless_renderer_release)(windowless_renderer);
+        }
+        return Err(err);
+    }
+
+    Ok(MountedLynxView {
+        shared,
+        windowless_renderer,
+        lynx_view,
+        host_token,
+        host: Some(host),
+        effective_bg,
+    })
+}
+
+fn teardown_lynx_view(
+    dylib: &LynxDylib,
+    shared: &WindowShared,
+    host: &mut Option<Host>,
+    lynx_view: &mut *mut LynxViewOpaque,
+    host_token: &mut u64,
+    windowless_renderer: &mut *mut LynxWindowlessRendererOpaque,
+) {
+    shared.closed.store(true, Ordering::Release);
+    // Unmount the Rust/Dioxus host BEFORE tearing down LynxView so `ClearRootState`
+    // still sees a live Clay `ShadowNodeOwner`.
+    drop(host.take());
+    if !lynx_view.is_null() && *host_token != 0 {
+        unsafe {
+            let _ = (dylib.view_unregister_native_renderer_host)(*lynx_view, *host_token);
+        }
+        *host_token = 0;
+    }
+    if !lynx_view.is_null() {
+        unsafe { (dylib.view_release)(*lynx_view) };
+        *lynx_view = std::ptr::null_mut();
+    }
+    if !windowless_renderer.is_null() {
+        unsafe { (dylib.windowless_renderer_release)(*windowless_renderer) };
+        *windowless_renderer = std::ptr::null_mut();
+    }
+    if let Some(egl) = shared.egl.as_deref() {
+        egl.destroy();
+    }
+}
+
+struct LayerShellWindow {
+    surface: crate::linux_layer_shell::LayerSurfaceHandle,
+    shared: Arc<WindowShared>,
+    windowless_renderer: *mut LynxWindowlessRendererOpaque,
+    lynx_view: *mut LynxViewOpaque,
+    host_token: u64,
+    host: Option<Host>,
+    on_close: Option<Arc<dyn Fn() + Send + Sync>>,
+    scale: f64,
+    pointer_added: bool,
+    cursor_pos: (f64, f64),
+    pressed_buttons: i64,
+    revealed: bool,
+    desired_visible: bool,
+    mapped: bool,
+}
+
+impl LayerShellWindow {
+    fn make_pointer_event(&self, phase: c_int) -> LynxPointerEvent {
+        LynxPointerEvent {
+            struct_size: std::mem::size_of::<LynxPointerEvent>(),
+            phase,
+            timestamp: monotonic_now_micros(),
+            x: self.cursor_pos.0,
+            y: self.cursor_pos.1,
+            device: 0,
+            signal_kind: K_POINTER_SIGNAL_KIND_NONE,
+            scroll_delta_x: 0.0,
+            scroll_delta_y: 0.0,
+            device_kind: K_POINTER_DEVICE_KIND_MOUSE,
+            buttons: self.pressed_buttons,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            scale: 1.0,
+            rotation: 0.0,
+            is_precise_scroll: 0,
+        }
+    }
+
+    fn ensure_pointer_added(&mut self, dylib: &LynxDylib) {
+        if self.pointer_added || self.windowless_renderer.is_null() {
+            return;
+        }
+        self.pointer_added = true;
+        let mut ev = self.make_pointer_event(K_POINTER_PHASE_ADD);
+        ev.buttons = 0;
+        unsafe {
+            (dylib.windowless_renderer_send_pointer_event)(self.windowless_renderer, &mut ev)
+        };
+    }
+
+    fn send_pointer(&self, dylib: &LynxDylib, mut ev: LynxPointerEvent) {
+        if self.windowless_renderer.is_null() {
+            return;
+        }
+        unsafe {
+            (dylib.windowless_renderer_send_pointer_event)(self.windowless_renderer, &mut ev)
+        };
+    }
+
+    fn update_metrics(&self, dylib: &LynxDylib, logical_w: f64, logical_h: f64, scale: f64) {
+        if self.lynx_view.is_null() || logical_w <= 0.0 || logical_h <= 0.0 {
+            return;
+        }
+        let s = if scale > 0.0 { scale } else { 1.0 };
+        let phys_w = (logical_w * s).round().max(1.0) as u32;
+        let phys_h = (logical_h * s).round().max(1.0) as u32;
+        if let Some(egl) = self.shared.egl.as_deref() {
+            egl.set_pending_size(phys_w, phys_h);
+        }
+        let x: f32 = 0.0;
+        let y: f32 = 0.0;
+        let lw = logical_w as f32;
+        let lh = logical_h as f32;
+        let sf = s as f32;
+        unsafe {
+            (dylib.view_update_screen_metrics_v2)(self.lynx_view, lw, lh, sf);
+            (dylib.view_set_frame)(self.lynx_view, &x, &y, &lw, &lh);
+        }
+    }
+
+    fn reveal_first_frame(&mut self) {
+        if self.revealed || !self.shared.first_gl_frame_presented.load(Ordering::Acquire) {
+            return;
+        }
+        self.revealed = true;
+        if self.desired_visible {
+            // In GL mode the first `eglSwapBuffers` already committed the initial frame.
+            self.mapped = true;
+        } else {
+            self.surface.unmap();
+            self.mapped = false;
+        }
+    }
+
+    fn set_visible(&mut self, dylib: &LynxDylib, visible: bool) {
+        self.desired_visible = visible;
+        if visible {
+            if !self.revealed {
+                self.reveal_first_frame();
+            } else if !self.mapped {
+                self.surface.apply_properties_and_commit();
+                // Trigger a fresh frame on Clay's raster thread so a new buffer is committed to
+                // remap the surface cleanly after detaching a null buffer.
+                self.update_metrics(
+                    dylib,
+                    self.surface.logical_width,
+                    self.surface.logical_height,
+                    self.scale,
+                );
+                self.mapped = true;
+            }
+        } else if self.mapped {
+            self.surface.unmap();
+            self.mapped = false;
+        }
+    }
+
+    fn request_resize(&mut self, dylib: &LynxDylib, width: f64, height: f64) {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        self.surface.set_size_and_commit(width, height);
+        self.update_metrics(dylib, width, height, self.scale);
+    }
+
+    fn apply_configure(&mut self, dylib: &LynxDylib, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let lw = width as f64;
+        let lh = height as f64;
+        if (lw - self.surface.logical_width).abs() < f64::EPSILON
+            && (lh - self.surface.logical_height).abs() < f64::EPSILON
+        {
+            return;
+        }
+        self.surface.logical_width = lw;
+        self.surface.logical_height = lh;
+        self.update_metrics(dylib, lw, lh, self.scale);
+    }
+
+    fn apply_scale(&mut self, dylib: &LynxDylib, factor: i32) {
+        let next = factor.max(1);
+        if next == self.surface.scale {
+            return;
+        }
+        self.surface.set_buffer_scale(next);
+        self.scale = next as f64;
+        self.update_metrics(
+            dylib,
+            self.surface.logical_width,
+            self.surface.logical_height,
+            self.scale,
+        );
+    }
+
+    fn handle_input(
+        &mut self,
+        dylib: &LynxDylib,
+        input: crate::linux_layer_shell::LayerShellInput,
+    ) {
+        use crate::linux_layer_shell::LayerShellInput;
+        match input {
+            LayerShellInput::Enter { x, y, .. } => {
+                self.cursor_pos = (x * self.scale, y * self.scale);
+                self.ensure_pointer_added(dylib);
+            }
+            LayerShellInput::Leave { .. } => {
+                if self.pointer_added && self.pressed_buttons == 0 {
+                    self.pointer_added = false;
+                    let mut ev = self.make_pointer_event(K_POINTER_PHASE_REMOVE);
+                    ev.buttons = 0;
+                    self.send_pointer(dylib, ev);
+                }
+            }
+            LayerShellInput::Motion { x, y, .. } => {
+                self.cursor_pos = (x * self.scale, y * self.scale);
+                self.ensure_pointer_added(dylib);
+                let phase = if self.pressed_buttons != 0 {
+                    K_POINTER_PHASE_MOVE
+                } else {
+                    K_POINTER_PHASE_HOVER
+                };
+                let ev = self.make_pointer_event(phase);
+                self.send_pointer(dylib, ev);
+            }
+            LayerShellInput::Button {
+                button_mask,
+                pressed,
+                ..
+            } => {
+                self.ensure_pointer_added(dylib);
+                let phase = if pressed {
+                    let was_empty = self.pressed_buttons == 0;
+                    self.pressed_buttons |= button_mask;
+                    if was_empty {
+                        K_POINTER_PHASE_DOWN
+                    } else {
+                        K_POINTER_PHASE_MOVE
+                    }
+                } else {
+                    self.pressed_buttons &= !button_mask;
+                    if self.pressed_buttons == 0 {
+                        K_POINTER_PHASE_UP
+                    } else {
+                        K_POINTER_PHASE_MOVE
+                    }
+                };
+                let ev = self.make_pointer_event(phase);
+                self.send_pointer(dylib, ev);
+            }
+            LayerShellInput::Scroll { dx, dy, .. } => {
+                self.ensure_pointer_added(dylib);
+                let phase = if self.pressed_buttons != 0 {
+                    K_POINTER_PHASE_MOVE
+                } else {
+                    K_POINTER_PHASE_HOVER
+                };
+                let mut ev = self.make_pointer_event(phase);
+                ev.signal_kind = K_POINTER_SIGNAL_KIND_SCROLL;
+                ev.scroll_delta_x = -dx * self.scale;
+                ev.scroll_delta_y = -dy * self.scale;
+                ev.is_precise_scroll = 1;
+                self.send_pointer(dylib, ev);
+            }
+        }
+    }
+
+    fn teardown(
+        mut self,
+        dylib: &LynxDylib,
+        session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
+        host_id: u64,
+    ) {
+        teardown_lynx_view(
+            dylib,
+            &self.shared,
+            &mut self.host,
+            &mut self.lynx_view,
+            &mut self.host_token,
+            &mut self.windowless_renderer,
+        );
+        if let Some(session) = session {
+            session.remove_surface_state(host_id, &self.surface.wl_surface.id());
+            self.surface.destroy();
+            session.flush();
+        } else {
+            self.surface.destroy();
+        }
+        if let Some(on_close) = self.on_close.take() {
+            on_close();
+        }
+    }
+}
+
 struct LinuxWindow {
     window: Arc<Window>,
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
@@ -1233,6 +1736,39 @@ struct LinuxWindow {
     cursor_pos: (f64, f64),
     pressed_buttons: i64,
     revealed: bool,
+    desired_visible: bool,
+}
+
+fn gl_symbols_present(dylib: &LynxDylib) -> bool {
+    dylib.windowless_renderer_bind_on_gl_make_current.is_some()
+        && dylib.windowless_renderer_bind_on_gl_clear_current.is_some()
+        && dylib.windowless_renderer_bind_on_gl_present.is_some()
+        && dylib.windowless_renderer_bind_on_gl_create_fbo.is_some()
+        && dylib.windowless_renderer_bind_on_gl_proc_resolver.is_some()
+}
+
+fn linux_capabilities(transparent_supported: bool, overlay_supported: bool) -> HostCapabilities {
+    let mut caps = HostCapabilities::WINDOW
+        .union(HostCapabilities::DIALOG)
+        .union(HostCapabilities::SHEET)
+        .union(HostCapabilities::MULTI_WINDOW);
+    if transparent_supported {
+        caps = caps.union(HostCapabilities::TRANSPARENT);
+    }
+    if transparent_supported && overlay_supported {
+        caps = caps
+            .union(HostCapabilities::OVERLAY)
+            .union(HostCapabilities::NON_ACTIVATING);
+    }
+    caps
+}
+
+fn resolved_background_color(background_color: Option<u32>, transparent: bool) -> Option<u32> {
+    background_color.or(transparent.then_some(0x0000_0000))
+}
+
+fn should_reveal_first_frame(revealed: bool, desired_visible: bool, frame_ready: bool) -> bool {
+    !revealed && desired_visible && frame_ready
 }
 
 impl LinuxWindow {
@@ -1305,13 +1841,15 @@ impl LinuxWindow {
     }
 
     fn reveal_first_frame(&mut self) {
-        if self.revealed {
+        let frame_ready = if self.surface.is_some() {
+            self.has_software_frame()
+        } else {
+            self.shared.first_gl_frame_presented.load(Ordering::Acquire)
+        };
+        if !should_reveal_first_frame(self.revealed, self.desired_visible, frame_ready) {
             return;
         }
         if self.surface.is_some() {
-            if !self.has_software_frame() {
-                return;
-            }
             // Present into the still-hidden window first so its backing surface already holds
             // the rendered frame when it is mapped, then map and present once more for
             // compositors that ignore presents to hidden surfaces.
@@ -1325,6 +1863,31 @@ impl LinuxWindow {
             self.window.set_visible(true);
             self.revealed = true;
         }
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.desired_visible = visible;
+        if visible {
+            if self.revealed {
+                if self.surface.is_some() {
+                    self.present_frame();
+                }
+                self.window.set_visible(true);
+                self.window.request_redraw();
+            } else {
+                // If the first frame is already ready, reveal immediately without flashing blank.
+                self.reveal_first_frame();
+            }
+        } else {
+            self.window.set_visible(false);
+        }
+    }
+
+    fn request_resize(&self, width: f64, height: f64) {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let _ = self.window.request_inner_size(LogicalSize::new(width, height));
     }
 
     fn present_frame(&mut self) {
@@ -1374,28 +1937,14 @@ impl LinuxWindow {
     }
 
     fn teardown(mut self, dylib: &LynxDylib) {
-        self.shared.closed.store(true, Ordering::Release);
-        // Unmount the Rust/Dioxus host BEFORE tearing down LynxView so `ClearRootState`
-        // still sees a live Clay `ShadowNodeOwner`.
-        drop(self.host.take());
-        if !self.lynx_view.is_null() && self.host_token != 0 {
-            unsafe {
-                let _ =
-                    (dylib.view_unregister_native_renderer_host)(self.lynx_view, self.host_token);
-            }
-            self.host_token = 0;
-        }
-        if !self.lynx_view.is_null() {
-            unsafe { (dylib.view_release)(self.lynx_view) };
-            self.lynx_view = std::ptr::null_mut();
-        }
-        if !self.windowless_renderer.is_null() {
-            unsafe { (dylib.windowless_renderer_release)(self.windowless_renderer) };
-            self.windowless_renderer = std::ptr::null_mut();
-        }
-        if let Some(egl) = self.shared.egl.as_deref() {
-            egl.destroy();
-        }
+        teardown_lynx_view(
+            dylib,
+            &self.shared,
+            &mut self.host,
+            &mut self.lynx_view,
+            &mut self.host_token,
+            &mut self.windowless_renderer,
+        );
         drop(self.surface);
         drop(self.window);
         if let Some(on_close) = self.on_close.take() {
@@ -1407,14 +1956,13 @@ impl LinuxWindow {
 struct LinuxPlatformApp {
     proxy: EventLoopProxy<LinuxEvent>,
     commands: Arc<Mutex<VecDeque<HostCommand>>>,
+    transparent_supported: bool,
+    overlay_supported: bool,
 }
 
 impl PlatformApp for LinuxPlatformApp {
     fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities::WINDOW
-            .union(HostCapabilities::DIALOG)
-            .union(HostCapabilities::SHEET)
-            .union(HostCapabilities::MULTI_WINDOW)
+        linux_capabilities(self.transparent_supported, self.overlay_supported)
     }
 
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
@@ -1439,6 +1987,22 @@ impl PlatformApp for LinuxPlatformApp {
         }
         let _ = self.proxy.send_event(LinuxEvent::Wake);
     }
+
+    fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
+        if let Ok(mut queue) = self.commands.lock() {
+            queue.push_back(HostCommand::SetVisible { id, visible });
+        }
+        let _ = self.proxy.send_event(LinuxEvent::Wake);
+        Ok(())
+    }
+
+    fn resize(&self, id: u64, width: f64, height: f64) -> Result<(), Error> {
+        if let Ok(mut queue) = self.commands.lock() {
+            queue.push_back(HostCommand::Resize { id, width, height });
+        }
+        let _ = self.proxy.send_event(LinuxEvent::Wake);
+        Ok(())
+    }
 }
 
 type StartupFn = Box<dyn FnOnce(&HostApp)>;
@@ -1453,6 +2017,9 @@ struct LinuxDesktopApp {
     tasks: TaskQueue,
     softbuffer_ctx: Option<softbuffer::Context<OwnedDisplayHandle>>,
     windows: HashMap<u64, LinuxWindow>,
+    layer_windows: HashMap<u64, LayerShellWindow>,
+    layer_shell: Option<crate::linux_layer_shell::LayerShellSession>,
+    overlay_supported: bool,
     winit_to_host: HashMap<WindowId, u64>,
     last_focused_host_id: Option<u64>,
     new_windows: Vec<Arc<Window>>,
@@ -1460,6 +2027,116 @@ struct LinuxDesktopApp {
 }
 
 impl LinuxDesktopApp {
+    fn all_windows_empty(&self) -> bool {
+        self.windows.is_empty() && self.layer_windows.is_empty()
+    }
+
+    fn ensure_layer_shell_surface(
+        &mut self,
+        id: u64,
+        config: &WindowConfig,
+        anchor: crate::OverlayAnchor,
+    ) -> Result<
+        (
+            crate::linux_layer_shell::LayerSurfaceHandle,
+            Arc<crate::linux_egl::EglWindow>,
+        ),
+        Error,
+    > {
+        if self.layer_shell.is_none() {
+            let session = crate::linux_layer_shell::LayerShellSession::connect(self.proxy.clone())
+                .map_err(|err| Error::new(Status::HostError, err))?;
+            self.layer_shell = Some(session);
+        }
+        let session = self.layer_shell.as_mut().expect("layer shell initialized");
+        let surface = session
+            .create_surface(
+                id,
+                wayland_app_id(),
+                config.width,
+                config.height,
+                anchor,
+                config.focusable,
+            )
+            .map_err(|err| Error::new(Status::HostError, err))?;
+
+        let scale = surface.scale.max(1) as f64;
+        let phys_w = (surface.logical_width * scale).round().max(1.0) as u32;
+        let phys_h = (surface.logical_height * scale).round().max(1.0) as u32;
+
+        match crate::linux_egl::EglWindow::from_wayland_handles(
+            surface.wl_display_ptr,
+            surface.wl_surface_ptr,
+            phys_w,
+            phys_h,
+        ) {
+            Ok(egl) => Ok((surface, Arc::new(egl))),
+            Err(err) => {
+                session.remove_surface_state(id, &surface.wl_surface.id());
+                surface.destroy();
+                session.flush();
+                Err(Error::new(
+                    Status::HostError,
+                    format!("layer-shell EGL init failed: {err}"),
+                ))
+            }
+        }
+    }
+
+    fn open_layer_shell_window(
+        &mut self,
+        id: u64,
+        config: &WindowConfig,
+        surface: crate::linux_layer_shell::LayerSurfaceHandle,
+        egl: Arc<crate::linux_egl::EglWindow>,
+        page: BoxedMountable,
+    ) -> Result<(), Error> {
+        let scale = surface.scale.max(1) as f64;
+        let mounted = match create_windowless_host(
+            &self.dylib,
+            &self.tasks,
+            &self.proxy,
+            id,
+            config,
+            Some(egl),
+            surface.logical_width,
+            surface.logical_height,
+            scale,
+            page,
+        ) {
+            Ok(mounted) => mounted,
+            Err(err) => {
+                if let Some(session) = self.layer_shell.as_mut() {
+                    session.remove_surface_state(id, &surface.wl_surface.id());
+                    surface.destroy();
+                    session.flush();
+                }
+                return Err(err);
+            }
+        };
+
+        self.layer_windows.insert(
+            id,
+            LayerShellWindow {
+                surface,
+                shared: mounted.shared,
+                windowless_renderer: mounted.windowless_renderer,
+                lynx_view: mounted.lynx_view,
+                host_token: mounted.host_token,
+                host: mounted.host,
+                on_close: config.on_close.clone(),
+                scale,
+                pointer_added: false,
+                cursor_pos: (0.0, 0.0),
+                pressed_buttons: 0,
+                revealed: false,
+                desired_visible: true,
+                mapped: false,
+            },
+        );
+        Ok(())
+    }
+
     fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1467,15 +2144,54 @@ impl LinuxDesktopApp {
         config: WindowConfig,
         page: BoxedMountable,
     ) -> Result<(), Error> {
+        if config.presentation == WindowPresentation::Window
+            && let Some(anchor) = config.overlay_anchor
+            && self.overlay_supported
+        {
+            match self.ensure_layer_shell_surface(id, &config, anchor) {
+                Ok((surface, egl)) => {
+                    return self.open_layer_shell_window(id, &config, surface, egl, page);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[lynx-host] layer-shell overlay unavailable, falling back to winit: {err}"
+                    );
+                }
+            }
+        }
+
         let mut attrs = WindowAttributes::default()
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_visible(false)
+            .with_decorations(config.decorations)
+            .with_transparent(config.transparent)
+            .with_active(config.focusable)
             .with_name(wayland_app_id(), "");
 
         match config.presentation {
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
+                if let Some(anchor) = config.overlay_anchor {
+                    attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                    if let Some(monitor) = event_loop
+                        .primary_monitor()
+                        .or_else(|| event_loop.available_monitors().next())
+                    {
+                        let scale = monitor.scale_factor();
+                        let pos = monitor.position().to_logical::<f64>(scale);
+                        let size = monitor.size().to_logical::<f64>(scale);
+                        let (x, y) = anchor.resolve_top_left(
+                            pos.x,
+                            pos.y,
+                            size.width,
+                            size.height,
+                            config.width,
+                            config.height,
+                        );
+                        attrs = attrs.with_position(LogicalPosition::new(x, y));
+                    }
+                }
             }
             WindowPresentation::Dialog => {
                 attrs = attrs
@@ -1524,24 +2240,9 @@ impl LinuxDesktopApp {
 
         // Decide between GPU (EGL / OpenGL ES) and CPU (softbuffer) rendering for this window.
         let mode = crate::linux_egl::configured_renderer_mode();
-        let gl_symbols_present = self
-            .dylib
-            .windowless_renderer_bind_on_gl_make_current
-            .is_some()
-            && self
-                .dylib
-                .windowless_renderer_bind_on_gl_clear_current
-                .is_some()
-            && self.dylib.windowless_renderer_bind_on_gl_present.is_some()
-            && self
-                .dylib
-                .windowless_renderer_bind_on_gl_create_fbo
-                .is_some()
-            && self
-                .dylib
-                .windowless_renderer_bind_on_gl_proc_resolver
-                .is_some();
-        let egl = if mode != crate::linux_egl::RendererMode::ForceSoftware && gl_symbols_present {
+        let egl = if mode != crate::linux_egl::RendererMode::ForceSoftware
+            && gl_symbols_present(&self.dylib)
+        {
             match crate::linux_egl::EglWindow::new(
                 &window,
                 inner_size.width.max(1),
@@ -1585,212 +2286,32 @@ impl LinuxDesktopApp {
             )
         };
 
-        let gl = egl.is_some();
-        let shared = Arc::new(WindowShared {
-            host_id: id,
-            closed: AtomicBool::new(false),
-            tasks: Arc::clone(&self.tasks),
-            proxy: self.proxy.clone(),
-            frame: Mutex::new(FrameBuffer::default()),
-            clipboard_buf: Mutex::new(CString::default()),
-            clipboard: Mutex::new(None),
+        let mounted = create_windowless_host(
+            &self.dylib,
+            &self.tasks,
+            &self.proxy,
+            id,
+            &config,
             egl,
-            first_gl_frame_presented: AtomicBool::new(false),
-        });
-
-        let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
-        let windowless_renderer = unsafe {
-            (self.dylib.windowless_renderer_create_with_finalizer)(
-                if gl {
-                    K_RENDERER_TYPE_GL_DIRECT
-                } else {
-                    K_RENDERER_TYPE_SOFTWARE
-                },
-                user_data,
-                Some(renderer_finalizer),
-            )
-        };
-        if windowless_renderer.is_null() {
-            let _ = unsafe { Arc::from_raw(user_data.cast::<WindowShared>()) };
-            return Err(Error::new(
-                Status::HostError,
-                "lynx_windowless_renderer_create_with_finalizer failed",
-            ));
-        }
-
-        unsafe {
-            if gl {
-                // SAFETY (logical): `gl` is only true when `egl` was created, which requires all
-                // five `bind_on_gl_*` symbols to be present, so these `expect`s never fire.
-                (self
-                    .dylib
-                    .windowless_renderer_bind_on_gl_make_current
-                    .expect("bind_on_gl_make_current present"))(
-                    windowless_renderer,
-                    on_gl_make_current,
-                );
-                (self
-                    .dylib
-                    .windowless_renderer_bind_on_gl_clear_current
-                    .expect("bind_on_gl_clear_current present"))(
-                    windowless_renderer,
-                    on_gl_clear_current,
-                );
-                (self
-                    .dylib
-                    .windowless_renderer_bind_on_gl_present
-                    .expect("bind_on_gl_present present"))(
-                    windowless_renderer, on_gl_present
-                );
-                (self
-                    .dylib
-                    .windowless_renderer_bind_on_gl_create_fbo
-                    .expect("bind_on_gl_create_fbo present"))(
-                    windowless_renderer,
-                    on_gl_create_fbo,
-                );
-                (self
-                    .dylib
-                    .windowless_renderer_bind_on_gl_proc_resolver
-                    .expect("bind_on_gl_proc_resolver present"))(
-                    windowless_renderer,
-                    on_gl_proc_resolver,
-                );
-            } else if let Some(bind_v2) = self.dylib.windowless_renderer_bind_on_software_present_v2
-            {
-                bind_v2(windowless_renderer, on_software_present_v2);
-            } else {
-                (self.dylib.windowless_renderer_bind_on_software_present)(
-                    windowless_renderer,
-                    on_software_present,
-                );
-            }
-            (self.dylib.windowless_renderer_bind_on_post_task)(
-                windowless_renderer,
-                on_renderer_post_task,
-            );
-            if let Some(bind_cursor) = self.dylib.windowless_renderer_bind_activate_system_cursor {
-                bind_cursor(windowless_renderer, on_activate_system_cursor);
-            }
-            if let Some(bind_get_clipboard) = self.dylib.windowless_renderer_bind_get_clipboard_data
-            {
-                bind_get_clipboard(windowless_renderer, on_get_clipboard_data);
-            }
-            if let Some(bind_set_clipboard) = self.dylib.windowless_renderer_bind_set_clipboard_data
-            {
-                bind_set_clipboard(windowless_renderer, on_set_clipboard_data);
-            }
-            if let Some(bind_show_text_input) = self.dylib.windowless_renderer_bind_show_text_input
-            {
-                bind_show_text_input(windowless_renderer, on_show_text_input);
-            }
-            if let Some(bind_update_caret) =
-                self.dylib.windowless_renderer_bind_update_caret_position
-            {
-                bind_update_caret(windowless_renderer, on_update_caret_position);
-            }
-            if let Some(bind_marked_text_rect) =
-                self.dylib.windowless_renderer_bind_set_marked_text_rect
-            {
-                bind_marked_text_rect(windowless_renderer, on_set_marked_text_rect);
-            }
-            if let Some(bind_cursor_pos) = self.dylib.windowless_renderer_bind_set_cursor_position {
-                bind_cursor_pos(windowless_renderer, on_set_cursor_position);
-            }
-            if let Some(bind_editable_transform) =
-                self.dylib.windowless_renderer_bind_set_editable_transform
-            {
-                bind_editable_transform(windowless_renderer, on_set_editable_transform);
-            }
-        }
-
-        let builder = unsafe { (self.dylib.view_builder_create)() };
-        if builder.is_null() {
-            unsafe { (self.dylib.windowless_renderer_release)(windowless_renderer) };
-            return Err(Error::new(
-                Status::HostError,
-                "lynx_view_builder_create failed",
-            ));
-        }
-
-        if let Some(set_icu) = self.dylib.view_builder_set_icu_data_path
-            && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
-            && let Some(icu_str) = icu_path.to_str()
-            && let Ok(c_icu) = CString::new(icu_str)
-        {
-            unsafe { set_icu(builder, c_icu.as_ptr()) };
-        }
-
-        if let Some(bg) = config.background_color
-            && let Some(set_bg) = self.dylib.view_builder_set_default_background_color
-        {
-            unsafe { set_bg(builder, bg) };
-        }
-
-        let x: f32 = 0.0;
-        let y: f32 = 0.0;
-        let w = logical_w as f32;
-        let h = logical_h as f32;
-        let s = scale as f32;
-        unsafe {
-            (self.dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
-            (self.dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
-            (self.dylib.view_builder_set_windowless_renderer)(builder, windowless_renderer);
-            (self.dylib.view_builder_set_enable_js_runtime)(builder, false);
-        }
-
-        let lynx_view = {
-            // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
-            // of `lynx_view_create`; the guard releases the host's initial refcount right after.
-            let _attached_fetcher = self
-                .dylib
-                .resource_fetcher
-                .and_then(|rf| rf.attach_to_builder(builder.cast()));
-            unsafe { (self.dylib.view_create)(builder, std::ptr::null_mut()) }
-        };
-        unsafe { (self.dylib.view_builder_release)(builder) };
-        if lynx_view.is_null() {
-            unsafe { (self.dylib.windowless_renderer_release)(windowless_renderer) };
-            return Err(Error::new(Status::HostError, "lynx_view_create failed"));
-        }
-
-        let host_token = unsafe { (self.dylib.view_register_native_renderer_host)(lynx_view) };
-        let Some(host_id_token) = HostId::new(host_token) else {
-            unsafe {
-                (self.dylib.view_release)(lynx_view);
-                (self.dylib.windowless_renderer_release)(windowless_renderer);
-            }
-            return Err(Error::new(
-                Status::HostError,
-                "lynx_view_register_native_renderer_host failed",
-            ));
-        };
-
-        let api = unsafe { RendererApi::from_get_api(self.dylib.renderer_get_api) }?;
-        let mut host = Host::from_api(api, host_id_token);
-        if let Err(err) = host.mount_erased(page) {
-            drop(host);
-            unsafe {
-                let _ = (self.dylib.view_unregister_native_renderer_host)(lynx_view, host_token);
-                (self.dylib.view_release)(lynx_view);
-                (self.dylib.windowless_renderer_release)(windowless_renderer);
-            }
-            return Err(err);
-        }
+            logical_w,
+            logical_h,
+            scale,
+            page,
+        )?;
 
         let winit_id = window.id();
-        let background_rgb = config.background_color.unwrap_or(0xFFFF_FFFF) & 0x00FF_FFFF;
+        let background_rgb = mounted.effective_bg.unwrap_or(0xFFFF_FFFF) & 0x00FF_FFFF;
 
         self.windows.insert(
             id,
             LinuxWindow {
                 window,
                 surface,
-                shared,
-                windowless_renderer,
-                lynx_view,
-                host_token,
-                host: Some(host),
+                shared: mounted.shared,
+                windowless_renderer: mounted.windowless_renderer,
+                lynx_view: mounted.lynx_view,
+                host_token: mounted.host_token,
+                host: mounted.host,
                 on_close: config.on_close,
                 background_rgb,
                 scale,
@@ -1798,10 +2319,13 @@ impl LinuxDesktopApp {
                 cursor_pos: (0.0, 0.0),
                 pressed_buttons: 0,
                 revealed: false,
+                desired_visible: true,
             },
         );
         self.winit_to_host.insert(winit_id, id);
-        self.last_focused_host_id = Some(id);
+        if config.focusable {
+            self.last_focused_host_id = Some(id);
+        }
         Ok(())
     }
 
@@ -1821,6 +2345,13 @@ impl LinuxDesktopApp {
     }
 
     fn close_window(&mut self, event_loop: &ActiveEventLoop, id: u64) {
+        if let Some(layer_win) = self.layer_windows.remove(&id) {
+            layer_win.teardown(&self.dylib, self.layer_shell.as_mut(), id);
+            if self.startup_completed && self.all_windows_empty() {
+                event_loop.exit();
+            }
+            return;
+        }
         let Some(win) = self.windows.remove(&id) else {
             return;
         };
@@ -1830,12 +2361,19 @@ impl LinuxDesktopApp {
             self.last_focused_host_id = self.windows.keys().copied().max();
         }
         win.teardown(&self.dylib);
-        if self.startup_completed && self.windows.is_empty() {
+        if self.startup_completed && self.all_windows_empty() {
             event_loop.exit();
         }
     }
 
     fn teardown_all_windows(&mut self) {
+        let mut layer_ids: Vec<u64> = self.layer_windows.keys().copied().collect();
+        layer_ids.sort_by_key(|&id| Reverse(id));
+        for id in layer_ids {
+            if let Some(win) = self.layer_windows.remove(&id) {
+                win.teardown(&self.dylib, self.layer_shell.as_mut(), id);
+            }
+        }
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_by_key(|&id| Reverse(id));
         for id in ids {
@@ -1843,6 +2381,39 @@ impl LinuxDesktopApp {
                 self.winit_to_host.remove(&win.window.id());
                 win.teardown(&self.dylib);
             }
+        }
+        self.layer_shell.take();
+    }
+
+    fn dispatch_layer_shell(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(outcome) = self.layer_shell.as_mut().map(|s| s.dispatch()) else {
+            return;
+        };
+        let dylib = self.dylib;
+        for (host_id, factor) in outcome.scale_changes {
+            if let Some(win) = self.layer_windows.get_mut(&host_id) {
+                win.apply_scale(&dylib, factor);
+            }
+        }
+        for cfg in outcome.configures {
+            if let Some(win) = self.layer_windows.get_mut(&cfg.host_id) {
+                win.apply_configure(&dylib, cfg.width, cfg.height);
+            }
+        }
+        for input in outcome.inputs {
+            let host_id = match input {
+                crate::linux_layer_shell::LayerShellInput::Enter { host_id, .. }
+                | crate::linux_layer_shell::LayerShellInput::Leave { host_id }
+                | crate::linux_layer_shell::LayerShellInput::Motion { host_id, .. }
+                | crate::linux_layer_shell::LayerShellInput::Button { host_id, .. }
+                | crate::linux_layer_shell::LayerShellInput::Scroll { host_id, .. } => host_id,
+            };
+            if let Some(win) = self.layer_windows.get_mut(&host_id) {
+                win.handle_input(&dylib, input);
+            }
+        }
+        for host_id in outcome.closed {
+            self.close_window(event_loop, host_id);
         }
     }
 
@@ -1861,22 +2432,50 @@ impl LinuxDesktopApp {
                 HostCommand::Open { id, config, page } => {
                     if let Err(err) = self.open_window(event_loop, id, config, page) {
                         eprintln!("[lynx-host] failed to open Linux window {id}: {err}");
-                        if self.startup_completed && self.windows.is_empty() {
+                        if self.startup_completed && self.all_windows_empty() {
                             self.exit_code = 1;
                             event_loop.exit();
                         }
                     }
                 }
                 HostCommand::Replace { id, page } => {
-                    if let Some(win) = self.windows.get_mut(&id)
+                    if let Some(win) = self.windows.get_mut(&id) {
+                        if let Some(host) = win.host.as_mut()
+                            && let Err(err) = host.mount_erased(page)
+                        {
+                            eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
+                        }
+                    } else if let Some(win) = self.layer_windows.get_mut(&id)
                         && let Some(host) = win.host.as_mut()
                         && let Err(err) = host.mount_erased(page)
                     {
-                        eprintln!("[lynx-host] failed to replace page in window {id}: {err}");
+                        eprintln!(
+                            "[lynx-host] failed to replace page in overlay window {id}: {err}"
+                        );
                     }
                 }
                 HostCommand::Close { id } => {
                     self.close_window(event_loop, id);
+                }
+                HostCommand::SetVisible { id, visible } => {
+                    if let Some(win) = self.windows.get_mut(&id) {
+                        win.set_visible(visible);
+                    } else if let Some(win) = self.layer_windows.get_mut(&id) {
+                        win.set_visible(&self.dylib, visible);
+                        if let Some(session) = self.layer_shell.as_ref() {
+                            session.flush();
+                        }
+                    }
+                }
+                HostCommand::Resize { id, width, height } => {
+                    if let Some(win) = self.windows.get(&id) {
+                        win.request_resize(width, height);
+                    } else if let Some(win) = self.layer_windows.get_mut(&id) {
+                        win.request_resize(&self.dylib, width, height);
+                        if let Some(session) = self.layer_shell.as_ref() {
+                            session.flush();
+                        }
+                    }
                 }
             }
         }
@@ -1910,6 +2509,11 @@ impl LinuxDesktopApp {
                         .windows
                         .get(&host_id)
                         .map(|w| w.windowless_renderer)
+                        .or_else(|| {
+                            self.layer_windows
+                                .get(&host_id)
+                                .map(|w| w.windowless_renderer)
+                        })
                         .unwrap_or(std::ptr::null_mut());
                     if !renderer.is_null() {
                         unsafe { (self.dylib.windowless_renderer_run_task)(renderer, task) };
@@ -1941,7 +2545,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             self.startup_completed = true;
             self.drain_commands(event_loop);
             self.pump_due_tasks(event_loop);
-            if self.windows.is_empty() {
+            if self.all_windows_empty() {
                 event_loop.exit();
                 return;
             }
@@ -1958,11 +2562,23 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             LinuxEvent::Redraw(host_id) => {
                 if let Some(win) = self.windows.get_mut(&host_id) {
                     if win.revealed {
-                        win.window.request_redraw();
+                        if win.desired_visible {
+                            win.window.request_redraw();
+                        }
                     } else {
                         win.reveal_first_frame();
                     }
+                } else if let Some(win) = self.layer_windows.get_mut(&host_id) {
+                    if !win.revealed {
+                        win.reveal_first_frame();
+                    }
+                    self.dispatch_layer_shell(event_loop);
                 }
+            }
+            LinuxEvent::LayerShellDispatch => {
+                self.dispatch_layer_shell(event_loop);
+                self.drain_commands(event_loop);
+                self.pump_due_tasks(event_loop);
             }
             LinuxEvent::SetCursor(host_id, icon) => {
                 if let Some(win) = self.windows.get(&host_id) {
@@ -2472,9 +3088,14 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         }
     }
 
+    let transparent_supported = gl_symbols_present(&dylib) && crate::linux_egl::is_available();
+    let overlay_supported =
+        transparent_supported && crate::linux_layer_shell::probe_available();
     let host_app = HostApp::new(Arc::new(LinuxPlatformApp {
         proxy: proxy.clone(),
         commands: Arc::clone(&commands),
+        transparent_supported,
+        overlay_supported,
     }));
 
     let mut app = LinuxDesktopApp {
@@ -2487,6 +3108,9 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         tasks,
         softbuffer_ctx: None,
         windows: HashMap::new(),
+        layer_windows: HashMap::new(),
+        layer_shell: None,
+        overlay_supported,
         winit_to_host: HashMap::new(),
         last_focused_host_id: None,
         new_windows: Vec::new(),
@@ -2646,5 +3270,57 @@ mod tests {
         );
         assert_eq!(app_id_from_exe_path(Some(Path::new("."))), "lynx-host");
         assert_eq!(app_id_from_exe_path(None), "lynx-host");
+    }
+
+    #[test]
+    fn linux_capabilities_reflect_egl_and_layer_shell() {
+        let with_overlay = linux_capabilities(true, true);
+        assert!(with_overlay.contains(HostCapabilities::WINDOW));
+        assert!(with_overlay.contains(HostCapabilities::TRANSPARENT));
+        assert!(with_overlay.contains(HostCapabilities::OVERLAY));
+        assert!(with_overlay.contains(HostCapabilities::NON_ACTIVATING));
+
+        let with_egl_only = linux_capabilities(true, false);
+        assert!(with_egl_only.contains(HostCapabilities::WINDOW));
+        assert!(with_egl_only.contains(HostCapabilities::TRANSPARENT));
+        assert!(!with_egl_only.contains(HostCapabilities::OVERLAY));
+        assert!(!with_egl_only.contains(HostCapabilities::NON_ACTIVATING));
+
+        let software_only = linux_capabilities(false, false);
+        assert!(software_only.contains(HostCapabilities::WINDOW));
+        assert!(!software_only.contains(HostCapabilities::TRANSPARENT));
+        assert!(!software_only.contains(HostCapabilities::OVERLAY));
+        assert!(!software_only.contains(HostCapabilities::NON_ACTIVATING));
+
+        let no_egl_with_layer_shell = linux_capabilities(false, true);
+        assert!(!no_egl_with_layer_shell.contains(HostCapabilities::OVERLAY));
+        assert!(!no_egl_with_layer_shell.contains(HostCapabilities::NON_ACTIVATING));
+        assert!(!no_egl_with_layer_shell.contains(HostCapabilities::TRANSPARENT));
+    }
+
+    #[test]
+    fn resolved_background_color_preserves_alpha_and_transparent_default() {
+        assert_eq!(resolved_background_color(None, false), None);
+        assert_eq!(resolved_background_color(None, true), Some(0x0000_0000));
+        assert_eq!(
+            resolved_background_color(Some(0x0000_0000), true),
+            Some(0x0000_0000)
+        );
+        assert_eq!(
+            resolved_background_color(Some(0x8011_2233), true),
+            Some(0x8011_2233)
+        );
+        assert_eq!(
+            resolved_background_color(Some(0xFF1C_191C), false),
+            Some(0xFF1C_191C)
+        );
+    }
+
+    #[test]
+    fn first_frame_reveal_respects_desired_visibility_and_readiness() {
+        assert!(!should_reveal_first_frame(false, true, false));
+        assert!(!should_reveal_first_frame(false, false, true));
+        assert!(should_reveal_first_frame(false, true, true));
+        assert!(!should_reveal_first_frame(true, true, true));
     }
 }

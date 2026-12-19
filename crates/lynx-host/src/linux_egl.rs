@@ -238,6 +238,11 @@ pub(crate) fn configured_renderer_mode() -> RendererMode {
     renderer_mode_from_str(std::env::var("LYNX_LINUX_RENDERER").ok().as_deref())
 }
 
+/// Returns whether EGL can be loaded and is not disabled via `LYNX_LINUX_RENDERER=software`.
+pub(crate) fn is_available() -> bool {
+    configured_renderer_mode() != RendererMode::ForceSoftware && egl_dylib().is_ok()
+}
+
 /// Builds the EGL config attribute list for the given stencil size.
 fn config_attribs(stencil: c_int) -> [c_int; 17] {
     [
@@ -346,8 +351,20 @@ unsafe impl Send for EglWindow {}
 unsafe impl Sync for EglWindow {}
 
 impl EglWindow {
-    pub(crate) fn new(window: &Window, width: u32, height: u32) -> Result<Self, String> {
+    pub(crate) fn from_wayland_handles(
+        wl_display: *mut c_void,
+        wl_surface: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        if wl_display.is_null() || wl_surface.is_null() {
+            return Err("Wayland display or surface pointer is null".to_owned());
+        }
         let dylib = egl_dylib()?;
+        Self::new_wayland(dylib, wl_display, wl_surface, width.max(1), height.max(1))
+    }
+
+    pub(crate) fn new(window: &Window, width: u32, height: u32) -> Result<Self, String> {
         let w = width.max(1);
         let h = height.max(1);
 
@@ -360,8 +377,7 @@ impl EglWindow {
 
         match (display_handle.as_raw(), window_handle.as_raw()) {
             (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {
-                Self::new_wayland(
-                    dylib,
+                Self::from_wayland_handles(
                     display.display.as_ptr(),
                     window.surface.as_ptr(),
                     w,
@@ -369,6 +385,7 @@ impl EglWindow {
                 )
             }
             (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(window)) => {
+                let dylib = egl_dylib()?;
                 let native = display
                     .display
                     .map(|d| d.as_ptr())
