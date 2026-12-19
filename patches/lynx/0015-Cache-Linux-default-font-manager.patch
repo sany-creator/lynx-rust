@@ -1,0 +1,40 @@
+From 87644ba4b8fccff931c3e951858e74dba61d3e9d Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Sat, 19 Dec 2026 12:07:55 +0800
+Subject: [PATCH] Cache Linux default font manager
+
+On Linux, txt::GetDefaultFontManager() constructed a new SkFontMgr on every
+call instead of returning a process-wide singleton like SkFontMgr::RefDefault()
+on other platforms. Because clay::FontCollection::IfSystemFontFamily() calls
+txt::GetDefaultFontManager(0) directly from BaseTextShadowNode::SetFontFamily(),
+every text node specifying font-family triggered a full recursive scan of
+/usr/share/fonts/ when FLUTTER_USE_FONTCONFIG is disabled (or re-initialized
+Fontconfig when enabled).
+
+Cache the created SkFontMgr in a function-local static pointer (avoiding an
+exit-time destructor and static destruction order issues while keeping
+initialization thread-safe) and return a ref-counted handle via sk_ref_sp().
+---
+ clay/third_party/txt/src/txt/platform_linux.cc | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/clay/third_party/txt/src/txt/platform_linux.cc b/clay/third_party/txt/src/txt/platform_linux.cc
+index 2477aab..d0f1527 100644
+--- a/clay/third_party/txt/src/txt/platform_linux.cc
++++ b/clay/third_party/txt/src/txt/platform_linux.cc
+@@ -27,10 +27,13 @@ std::shared_ptr<skity::FontManager> GetDefaultFontManager(
+ #else
+ sk_sp<SkFontMgr> GetDefaultFontManager(uint32_t font_initialization_data) {
+ #ifdef FLUTTER_USE_FONTCONFIG
+-  return SkFontMgr_New_FontConfig(nullptr);
++  static SkFontMgr* const font_mgr =
++      SkFontMgr_New_FontConfig(nullptr).release();
+ #else
+-  return SkFontMgr_New_Custom_Directory("/usr/share/fonts/");
++  static SkFontMgr* const font_mgr =
++      SkFontMgr_New_Custom_Directory("/usr/share/fonts/").release();
+ #endif
++  return sk_ref_sp(font_mgr);
+ }
+ #endif  // ENABLE_SKITY
+ 

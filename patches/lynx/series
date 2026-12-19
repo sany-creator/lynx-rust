@@ -12,3 +12,4 @@
 0012-Port-lynx-cssc-binary-writer-to-Windows.patch
 0013-Enable-host-tool-sources-on-Windows.patch
 0014-Use-Google-Maven-mirror-for-Jacoco.patch
+0015-Cache-Linux-default-font-manager.patch
