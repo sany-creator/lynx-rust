@@ -1171,16 +1171,30 @@ mod tests {
             .expect("open window");
 
         assert_eq!(
-            handle.set_visible(false).expect_err("default unsupported").status,
+            handle
+                .set_visible(false)
+                .expect_err("default unsupported")
+                .status,
             Status::Unsupported
         );
         assert_eq!(
-            handle.resize(420.0, 104.0).expect_err("default unsupported").status,
+            handle
+                .resize(420.0, 104.0)
+                .expect_err("default unsupported")
+                .status,
             Status::Unsupported
         );
-        for (w, h) in [(0.0, 100.0), (100.0, -5.0), (f64::NAN, 100.0), (100.0, f64::INFINITY)] {
+        for (w, h) in [
+            (0.0, 100.0),
+            (100.0, -5.0),
+            (f64::NAN, 100.0),
+            (100.0, f64::INFINITY),
+        ] {
             assert_eq!(
-                handle.resize(w, h).expect_err("invalid size rejected").status,
+                handle
+                    .resize(w, h)
+                    .expect_err("invalid size rejected")
+                    .status,
                 Status::InvalidArgument
             );
         }

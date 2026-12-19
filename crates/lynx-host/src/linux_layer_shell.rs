@@ -57,7 +57,9 @@ fn signed_margins(v: i32) -> (i32, i32) {
 
 /// Maps a cross-platform [`OverlayAnchor`] to `zwlr_layer_surface_v1` anchor flags and
 /// `(top, right, bottom, left)` margin tuple in surface-local logical pixels.
-pub(crate) fn layer_shell_anchor_and_margin(anchor: OverlayAnchor) -> (Anchor, (i32, i32, i32, i32)) {
+pub(crate) fn layer_shell_anchor_and_margin(
+    anchor: OverlayAnchor,
+) -> (Anchor, (i32, i32, i32, i32)) {
     let x = round_offset(anchor.offset_x);
     let y = round_offset(anchor.offset_y);
     let (left_off, right_off) = signed_margins(x);
@@ -144,11 +146,29 @@ impl Dispatch<WlRegistry, ()> for ProbeState {
 
 #[derive(Debug)]
 pub(crate) enum LayerShellInput {
-    Enter { host_id: u64, x: f64, y: f64 },
-    Leave { host_id: u64 },
-    Motion { host_id: u64, x: f64, y: f64 },
-    Button { host_id: u64, button_mask: i64, pressed: bool },
-    Scroll { host_id: u64, dx: f64, dy: f64 },
+    Enter {
+        host_id: u64,
+        x: f64,
+        y: f64,
+    },
+    Leave {
+        host_id: u64,
+    },
+    Motion {
+        host_id: u64,
+        x: f64,
+        y: f64,
+    },
+    Button {
+        host_id: u64,
+        button_mask: i64,
+        pressed: bool,
+    },
+    Scroll {
+        host_id: u64,
+        dx: f64,
+        dy: f64,
+    },
 }
 
 #[derive(Debug)]
@@ -335,7 +355,10 @@ impl Dispatch<WlSeat, ()> for LayerShellState {
                 }
             } else if let Some(ptr) = state.pointer.take() {
                 if let Some(host_id) = state.pointer_host.take() {
-                    state.outcome.inputs.push(LayerShellInput::Leave { host_id });
+                    state
+                        .outcome
+                        .inputs
+                        .push(LayerShellInput::Leave { host_id });
                 }
                 ptr.release();
             }
@@ -373,7 +396,10 @@ impl Dispatch<WlPointer, ()> for LayerShellState {
                     && state.pointer_host == Some(host_id)
                 {
                     state.pointer_host = None;
-                    state.outcome.inputs.push(LayerShellInput::Leave { host_id });
+                    state
+                        .outcome
+                        .inputs
+                        .push(LayerShellInput::Leave { host_id });
                 }
             }
             wl_pointer::Event::Motion {
@@ -825,16 +851,19 @@ impl LayerShellSession {
 
         // Initial commit with NO buffer attached — compositor responds with `configure`.
         handle.apply_properties_and_commit();
-        self.event_queue
-            .roundtrip(&mut self.state)
-            .map_err(|err| {
-                self.remove_surface_state(host_id, &handle.wl_surface.id());
-                handle.destroy();
-                format!("layer-shell initial configure roundtrip failed: {err}")
-            })?;
+        self.event_queue.roundtrip(&mut self.state).map_err(|err| {
+            self.remove_surface_state(host_id, &handle.wl_surface.id());
+            handle.destroy();
+            format!("layer-shell initial configure roundtrip failed: {err}")
+        })?;
 
         // Some compositors deliver `configure` right after the first roundtrip reply.
-        if !self.state.surfaces.get(&host_id).is_some_and(|r| r.configured || r.closed) {
+        if !self
+            .state
+            .surfaces
+            .get(&host_id)
+            .is_some_and(|r| r.configured || r.closed)
+        {
             let _ = self.event_queue.roundtrip(&mut self.state);
         }
 
@@ -969,7 +998,11 @@ mod tests {
             (Anchor::Bottom, (0, 20, 48, 0))
         );
         assert_eq!(
-            layer_shell_anchor_and_margin(OverlayAnchor::new(ScreenAnchor::BottomRight, 14.0, 28.0)),
+            layer_shell_anchor_and_margin(OverlayAnchor::new(
+                ScreenAnchor::BottomRight,
+                14.0,
+                28.0
+            )),
             (Anchor::Bottom | Anchor::Right, (0, 14, 28, 0))
         );
     }

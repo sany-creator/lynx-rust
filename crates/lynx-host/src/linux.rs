@@ -1302,7 +1302,9 @@ fn create_windowless_host(
             );
             (dylib
                 .windowless_renderer_bind_on_gl_present
-                .expect("bind_on_gl_present present"))(windowless_renderer, on_gl_present);
+                .expect("bind_on_gl_present present"))(
+                windowless_renderer, on_gl_present
+            );
             (dylib
                 .windowless_renderer_bind_on_gl_create_fbo
                 .expect("bind_on_gl_create_fbo present"))(
@@ -1887,7 +1889,9 @@ impl LinuxWindow {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return;
         }
-        let _ = self.window.request_inner_size(LogicalSize::new(width, height));
+        let _ = self
+            .window
+            .request_inner_size(LogicalSize::new(width, height));
     }
 
     fn present_frame(&mut self) {
@@ -3089,8 +3093,7 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
     }
 
     let transparent_supported = gl_symbols_present(&dylib) && crate::linux_egl::is_available();
-    let overlay_supported =
-        transparent_supported && crate::linux_layer_shell::probe_available();
+    let overlay_supported = transparent_supported && crate::linux_layer_shell::probe_available();
     let host_app = HostApp::new(Arc::new(LinuxPlatformApp {
         proxy: proxy.clone(),
         commands: Arc::clone(&commands),

@@ -377,12 +377,7 @@ impl EglWindow {
 
         match (display_handle.as_raw(), window_handle.as_raw()) {
             (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) => {
-                Self::from_wayland_handles(
-                    display.display.as_ptr(),
-                    window.surface.as_ptr(),
-                    w,
-                    h,
-                )
+                Self::from_wayland_handles(display.display.as_ptr(), window.surface.as_ptr(), w, h)
             }
             (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(window)) => {
                 let dylib = egl_dylib()?;
