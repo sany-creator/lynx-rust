@@ -786,7 +786,7 @@ enum WindowsEvent {
 enum HostCommand {
     Open {
         id: u64,
-        config: WindowConfig,
+        config: Box<WindowConfig>,
         page: BoxedMountable,
     },
     Replace {
@@ -1383,7 +1383,11 @@ impl PlatformApp for WindowsPlatformApp {
 
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
         if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(HostCommand::Open { id, config, page });
+            queue.push_back(HostCommand::Open {
+                id,
+                config: Box::new(config),
+                page,
+            });
         }
         let _ = self.proxy.send_event(WindowsEvent::Wake);
         Ok(())
@@ -1733,7 +1737,7 @@ impl WindowsDesktopApp {
             };
             match cmd {
                 HostCommand::Open { id, config, page } => {
-                    if let Err(err) = self.open_window(event_loop, id, config, page) {
+                    if let Err(err) = self.open_window(event_loop, id, *config, page) {
                         eprintln!("[lynx-host] failed to open Windows window {id}: {err}");
                         if self.startup_completed && self.windows.is_empty() {
                             self.exit_code = 1;
