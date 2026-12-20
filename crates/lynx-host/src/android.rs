@@ -217,6 +217,17 @@ impl PlatformApp for AndroidRuntimeBridge {
     }
 
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
+        let presentation_code: i32 = match config.presentation {
+            WindowPresentation::Window => 0,
+            WindowPresentation::Dialog => 1,
+            WindowPresentation::Sheet => 2,
+            WindowPresentation::Overlay => {
+                return Err(Error::new(
+                    Status::Unsupported,
+                    "Android does not support overlays",
+                ));
+            }
+        };
         {
             let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(
@@ -248,11 +259,6 @@ impl PlatformApp for AndroidRuntimeBridge {
 
         let c_title = CString::new(config.title).unwrap_or_else(|_| CString::new("Lynx").unwrap());
         let j_title = unsafe { new_str(env, c_title.as_ptr()) };
-        let presentation_code: i32 = match config.presentation {
-            WindowPresentation::Window => 0,
-            WindowPresentation::Dialog => 1,
-            WindowPresentation::Sheet => 2,
-        };
         let (has_bg, bg_argb) = match config.background_color {
             Some(c) => (1u8, c as i32),
             None => (0u8, 0i32),

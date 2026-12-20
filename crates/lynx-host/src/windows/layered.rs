@@ -184,10 +184,26 @@ mod tests {
         let result = std::thread::spawn(move || {
             assert_ne!(unsafe { SetThreadDesktop(handle as HDESK) }, 0);
             let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+            // An ordinary anchored window stays eligible for the taskbar and normal Z order.
+            let ordinary =
+                Plan::resolve(&WindowConfig::default().with_overlay_anchor(Default::default()))
+                    .unwrap();
+            #[allow(deprecated)]
+            let normal = event_loop
+                .create_window(WindowAttributes::default().with_visible(false))
+                .unwrap();
+            ordinary.prepare(&normal).unwrap();
+            super::super::presentation::place(&normal, ordinary.anchor.unwrap(), true).unwrap();
+            ordinary.set_visible(&normal, true).unwrap();
+            let style = unsafe { GetWindowLongW(window_hwnd(&normal), GWL_EXSTYLE) } as u32;
+            assert_eq!(style & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST), 0);
+            ordinary.set_visible(&normal, false).unwrap();
+
             let cfg = WindowConfig::default()
                 .with_focusable(false)
                 .with_decorations(false)
                 .with_transparent(true)
+                .with_presentation(crate::WindowPresentation::Overlay)
                 .with_overlay_anchor(Default::default());
             let plan = Plan::resolve(&cfg).unwrap();
             #[allow(deprecated)]
@@ -219,10 +235,10 @@ mod tests {
                 plan.set_visible(&win, true).unwrap();
                 assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
                 assert_ne!(unsafe { GetForegroundWindow() }, hwnd);
-                assert_eq!(
-                    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 } & WS_EX_TRANSPARENT,
-                    0
-                );
+                let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+                assert_ne!(style & WS_EX_TOOLWINDOW, 0);
+                assert_ne!(style & WS_EX_TOPMOST, 0);
+                assert_eq!(style & WS_EX_TRANSPARENT, 0);
                 assert!(surface.present(hwnd, &frame, 120, 60).unwrap());
                 assert_eq!(surface.0.as_ref().unwrap().bitmap, dib);
                 plan.set_visible(&win, false).unwrap();

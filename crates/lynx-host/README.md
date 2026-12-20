@@ -12,7 +12,7 @@ On desktop, the built-in backends guarantee that a newly opened window's first v
 frame is real page content rather than an empty or background flash. The host keeps the
 window hidden until its first rendered frame has been produced and presented:
 
-- **macOS** — `Window` and `Dialog` windows stay at `alphaValue = 0` until the first
+- **macOS** — `Window`, `Overlay` and `Dialog` windows stay at `alphaValue = 0` until the first
   `OnFrameRasterized` frame-timing callback, which fires after the frame has been
   committed to the view's layer. There is no fixed startup timeout, so a slow cold start
   still waits for the complete first frame instead of revealing early. When the loaded
@@ -46,9 +46,9 @@ at runtime.
 
 | Platform | Capabilities |
 | --- | --- |
-| macOS | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
-| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` when EGL is available (`softbuffer` Wayland surfaces ignore alpha). Native `OVERLAY` / `NON_ACTIVATING` (`zwlr_layer_shell_v1`) is not yet implemented. |
-| Windows | `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
+| macOS | `OVERLAY`, `NON_ACTIVATING`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
+| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` when EGL is available (`softbuffer` Wayland surfaces ignore alpha). Native `OVERLAY` and `NON_ACTIVATING` require both EGL and `zwlr_layer_shell_v1`. |
+| Windows | `OVERLAY`, `NON_ACTIVATING`, `TRANSPARENT`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
 | Android | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
 
 `HostApp::from_backend` accepts a custom `HostBackend` for embedding, tests, or additional
@@ -56,15 +56,25 @@ platforms.
 
 ## Overlay & window controls
 
-- `WindowConfig` supports `.with_decorations(bool)` (default `true`), `.with_transparent(bool)`
-  (default `false`), `.with_focusable(bool)` (default `true`), and
-  `.with_overlay_anchor(OverlayAnchor)` (cross-platform 9-point `ScreenAnchor` + `(offset_x, offset_y)`
-  inward logical-pixel offset; defaults to `None`). See [`docs/overlay-window-design.md`](../../docs/overlay-window-design.md).
-- On Linux, `transparent: true` forwards `with_transparent(true)` to `winit` (clearing the
-  Wayland opaque region) and defaults `background_color` to `0x0000_0000` when unset; full ARGB
-  values are forwarded to LynxEngine. When `overlay_anchor` is set without a native `OVERLAY`
-  backend, Linux falls back to an `AlwaysOnTop` window positioned via
-  `OverlayAnchor::resolve_top_left` (Wayland compositors ignore `xdg_toplevel` client positioning).
+Use `WindowPresentation::Overlay` to request a native floating surface. Check
+`app.capabilities().supports_presentation(WindowPresentation::Overlay)` before choosing
+an alternative presentation. A host without this capability returns `Status::Unsupported`.
+
+```rust
+use lynx_host::{OverlayAnchor, ScreenAnchor, WindowConfig, WindowPresentation};
+
+let anchored = WindowConfig::default()
+    .with_overlay_anchor(OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0));
+let overlay = anchored.clone().with_presentation(WindowPresentation::Overlay);
+```
+
+- **Migration**. Callers that previously relied on the anchor to float a window must add
+  `.with_presentation(WindowPresentation::Overlay)`. Include the new variant in exhaustive matches.
+- `anchored` remains a regular window. Placement is best effort on desktops that control
+  window positions, including Wayland. Dialogs and sheets reject screen anchors.
+- An overlay without an explicit anchor uses `OverlayAnchor::default()` (bottom center,
+  48 logical pixels inward). Decorations, transparency and focus remain independent.
+  See [desktop behavior and constraints](../../docs/overlay-window-design.md).
 - `WindowHandle::set_visible(bool)` and `WindowHandle::resize(width, height)` control existing
   windows without destroying their `LynxView` (defaulting to `Status::Unsupported` for backends
   that do not override them). On Wayland, `winit` cannot hide an `xdg_toplevel` surface via

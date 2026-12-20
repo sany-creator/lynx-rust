@@ -2118,7 +2118,6 @@ struct LinuxDesktopApp {
     softbuffer_ctx: Option<softbuffer::Context<OwnedDisplayHandle>>,
     windows: HashMap<u64, LinuxWindow>,
     layer_shell: Option<crate::linux_layer_shell::LayerShellSession>,
-    overlay_supported: bool,
     winit_to_host: HashMap<WindowId, u64>,
     last_focused_host_id: Option<u64>,
     new_windows: Vec<Arc<Window>>,
@@ -2183,10 +2182,10 @@ impl LinuxDesktopApp {
         &mut self,
         id: u64,
         config: &WindowConfig,
-        surface: crate::linux_layer_shell::LayerSurfaceHandle,
-        egl: Arc<crate::linux_egl::EglWindow>,
         page: BoxedMountable,
     ) -> Result<(), Error> {
+        let anchor = config.overlay_anchor.unwrap_or_default();
+        let (surface, egl) = self.ensure_layer_shell_surface(id, config, anchor)?;
         let scale = surface.scale.max(1) as f64;
         let mounted = match create_windowless_host(
             &self.dylib,
@@ -2217,11 +2216,7 @@ impl LinuxDesktopApp {
             mapped: false,
             needs_reconfigure: false,
             namespace: wayland_app_id(),
-            anchor: config.overlay_anchor.unwrap_or(crate::OverlayAnchor::new(
-                crate::ScreenAnchor::Bottom,
-                0.0,
-                0.0,
-            )),
+            anchor,
             focusable: config.focusable,
             surface_detached: false,
             retired_surfaces: Vec::new(),
@@ -2243,22 +2238,6 @@ impl LinuxDesktopApp {
         config: WindowConfig,
         page: BoxedMountable,
     ) -> Result<(), Error> {
-        if config.presentation == WindowPresentation::Window
-            && let Some(anchor) = config.overlay_anchor
-            && self.overlay_supported
-        {
-            match self.ensure_layer_shell_surface(id, &config, anchor) {
-                Ok((surface, egl)) => {
-                    return self.open_layer_shell_window(id, &config, surface, egl, page);
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[lynx-host] layer-shell overlay unavailable, falling back to winit: {err}"
-                    );
-                }
-            }
-        }
-
         let mut attrs = WindowAttributes::default()
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
@@ -2269,27 +2248,28 @@ impl LinuxDesktopApp {
             .with_name(wayland_app_id(), "");
 
         match config.presentation {
+            WindowPresentation::Overlay => {
+                return self.open_layer_shell_window(id, &config, page);
+            }
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
-                if let Some(anchor) = config.overlay_anchor {
-                    attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
-                    if let Some(monitor) = event_loop
+                if let Some(anchor) = config.overlay_anchor
+                    && let Some(monitor) = event_loop
                         .primary_monitor()
                         .or_else(|| event_loop.available_monitors().next())
-                    {
-                        let scale = monitor.scale_factor();
-                        let pos = monitor.position().to_logical::<f64>(scale);
-                        let size = monitor.size().to_logical::<f64>(scale);
-                        let (x, y) = anchor.resolve_top_left(
-                            pos.x,
-                            pos.y,
-                            size.width,
-                            size.height,
-                            config.width,
-                            config.height,
-                        );
-                        attrs = attrs.with_position(LogicalPosition::new(x, y));
-                    }
+                {
+                    let scale = monitor.scale_factor();
+                    let pos = monitor.position().to_logical::<f64>(scale);
+                    let size = monitor.size().to_logical::<f64>(scale);
+                    let (x, y) = anchor.resolve_top_left(
+                        pos.x,
+                        pos.y,
+                        size.width,
+                        size.height,
+                        config.width,
+                        config.height,
+                    );
+                    attrs = attrs.with_position(LogicalPosition::new(x, y));
                 }
             }
             WindowPresentation::Dialog => {
@@ -3218,7 +3198,6 @@ fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
         softbuffer_ctx: None,
         windows: HashMap::new(),
         layer_shell: None,
-        overlay_supported,
         winit_to_host: HashMap::new(),
         last_focused_host_id: None,
         new_windows: Vec::new(),

@@ -1,15 +1,15 @@
 # Overlay Window & Declarative Scene Design Notes
 
-Status: **Converged initial contract (9-point `OverlayAnchor` in `WindowConfig`)**, with future directions recorded for reference.
+The public API separates window presentation, screen placement, keyboard focus and transparency.
 
 ## 1. Core Principle: Semantic API, Platform-Specific Backends
 
-Follow the same pattern as `WindowPresentation::{Window, Dialog, Sheet}`:
+Desktop backends share `WindowPresentation::{Window, Dialog, Sheet, Overlay}`.
 
 - Public `lynx-host` APIs describe **what** the window behaves like, never OS protocol names (`zwlr_layer_shell_v1`, `NSPanel`, `WS_EX_NOACTIVATE`).
 - Backends advertise what they genuinely guarantee via `HostCapabilities` instead of silently faking unsupported guarantees:
   - `HostCapabilities::TRANSPARENT` — per-pixel alpha transparency is preserved.
-  - `HostCapabilities::OVERLAY` — native system overlay layer (stays above normal windows, avoids tiling/taskbar/Alt+Tab).
+  - `HostCapabilities::OVERLAY` — native floating surface above ordinary windows. Desktop application switchers remain platform-specific.
   - `HostCapabilities::NON_ACTIVATING` — guaranteed not to steal keyboard focus when shown or updated.
 - Wayland-only options such as `exclusive_zone` (for status bars/docks), `namespace`, and four-side stretch anchors stay **out** of the cross-platform `WindowConfig`. If desktop bars/docks are needed later, expose them via a dedicated Linux extension trait or companion crate (matching `gtk4-layer-shell`, `layer-shell-qt`, and `iced_layershell`).
 
@@ -25,35 +25,42 @@ Follow the same pattern as `WindowPresentation::{Window, Dialog, Sheet}`:
 
 **Decision for `lynx-rust`:** Follow the **core-minimal + platform-extension** model (Tauri / GTK4 / Qt 6 / iced) rather than adding a Wayland-specific variant to the cross-platform core enum, since `lynx-rust` targets macOS, Linux, Windows, and Android equally.
 
-## 3. Initial Converged Contract (`WindowConfig::overlay_anchor`)
+## 3. Presentation and placement
 
 ```rust
-pub enum ScreenAnchor {
-    TopLeft,    Top,    TopRight,
-    Left,       Center, Right,
-    BottomLeft, Bottom, BottomRight,
-}
-
-pub struct OverlayAnchor {
-    pub point: ScreenAnchor,
-    pub offset_x: f64, // logical pixels, inward from edge (or rightward when centered)
-    pub offset_y: f64, // logical pixels, inward from edge (or downward when centered)
-}
+let window = WindowConfig::default()
+    .with_overlay_anchor(OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0));
+let panel = window.clone()
+    .with_presentation(WindowPresentation::Overlay)
+    .with_focusable(false);
 ```
 
-Platform mapping:
+The two configurations request the same position. Only `panel` requests an overlay.
+Applications migrating from implicit overlays must opt in and update exhaustive matches.
+`HostApp::open` checks the presentation capability before queueing a request. Hosts that
+lack `OVERLAY` return `Unsupported`. Applications can choose a normal window explicitly.
+Native surface creation can still fail after queueing.
 
-| Platform | Placement Mapping | Focus / Layering |
+| Presentation | No anchor | Explicit anchor |
 | --- | --- | --- |
-| **Linux (Wayland with `zwlr_layer_shell_v1`)** *(planned backend)* | `point` → layer-shell edge anchor bits; `(offset_x, offset_y)` → margin; `exclusive_zone = 0` | `Layer::Overlay` + `KeyboardInteractivity::None` |
-| **Linux (Mutter / X11 fallback, current)** | `resolve_top_left()` against primary monitor (applied on X11; Wayland ignores `xdg_toplevel` self-positioning) | `WindowLevel::AlwaysOnTop`, `OVERLAY`/`NON_ACTIVATING` kept `false` |
-| **macOS** *(planned)* | `resolve_top_left()` against `NSScreen.visibleFrame` (bottom-left origin conversion) | `NSPanel` (`NonactivatingPanel`, `CanJoinAllSpaces`) |
-| **Windows** | Resolve against the foreground monitor work area on show, using its DPI | Anchors select a topmost tool window. Keyboard activation and per-pixel alpha are independent. |
-| **Android** *(planned)* | `Gravity` + `(offset_x, offset_y)` | `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE` |
+| `Window` | Desktop placement | Best-effort screen placement with ordinary stacking and taskbar behavior |
+| `Overlay` | `OverlayAnchor::default()` (bottom center, 48 logical pixels inward) | Native floating surface at the requested position |
+| `Dialog`, `Sheet` | Platform placement | `Unsupported` |
+
+Offsets use logical pixels inward from the selected edges. Centered axes shift right or down.
+The host resolves the default overlay anchor before handing a request to a backend.
+Focus, alpha and decorations retain the values supplied by the caller.
+
+| Platform | Placement | Overlay |
+| --- | --- | --- |
+| Linux | Ordinary windows use a monitor position hint where supported. Wayland controls ordinary toplevel positions. | EGL and `zwlr_layer_shell_v1` are required. Use `Layer::Overlay` with anchor bits and margins. Reuse the placement on remap. |
+| macOS | Resolve against `NSScreen.visibleFrame` and convert the top-left coordinates to AppKit points. | Floating `NSPanel` across spaces. Non-focusable panels use `NonactivatingPanel` and show without activating the app. |
+| Windows | Resolve against the foreground monitor work area on show, using its DPI. | Topmost tool window excluded from the taskbar. |
+| Android | Activity and dialog placement remains system-managed. | Unsupported. |
 
 ### Windows configuration
 
-- A screen anchor applies to ordinary windows only. Windows rejects anchored dialogs and sheets before queueing a window request so their placement remains unambiguous.
+- Anchored regular windows keep their ordinary Z order and remain eligible to parent a sheet. Overlays are excluded from sheet parent selection.
 - Per-pixel transparency requires a borderless window (`with_decorations(false)`). The native layered surface supplies the whole window. With decorations enabled, requesting transparency returns `Unsupported`. An explicit background color still takes precedence over the clear default.
 - `with_focusable(false)` prevents activation on show and update. Visible content remains interactive. Fully transparent pixels use native layered-window hit testing.
 - Showing an anchored window selects the foreground monitor again. Resizing or changing DPI reflows it on its own monitor. Ordinary redraws never change which screen it occupies.
@@ -77,9 +84,3 @@ No cross-texture projection is needed because `lynx-rust` renders via retained-m
 - **Plan A (lightweight, recommended first):** Add a non-`wasm32` declarative wrapper component in `lynx-dioxus` (e.g. `<OverlayWindow>`) that accepts a child component/`Mountable`, opens/shows/hides via `HostApp` inside `use_effect`, and closes on `Drop`, sharing state via `GlobalSignal` or channels. Zero changes to `lynx-renderer`, `lynx-dom`, or the C/Wasm ABI.
 - **Plan B (SwiftUI-like, heavier):** Route one `VirtualDom` across multiple `HostId`s so sibling windows share local `use_signal` directly. Requires tracking `HostId` ownership through `WriteMutations`.
 - **Wasm guests:** Still governed by the open question in [`future.md`](future.md#wasm-application-boundary) (whether guests can request windows/overlays, permission checks, and graceful fallback to in-view `<Modal>`).
-
-## 6. Follow-Up Milestones
-
-1. Implement a dedicated Linux `zwlr_layer_shell_v1` backend path (via `wayland-client` + `wayland-protocols-wlr`) so `OVERLAY`, `NON_ACTIVATING`, and real hide/show (`set_visible`) activate on niri / Sway / Hyprland / KDE.
-2. Add macOS `NSPanel` and Windows `WS_EX_NOACTIVATE` backends mapping the same `OverlayAnchor`.
-3. Optionally prototype Plan A declarative `<OverlayWindow>` in `lynx-dioxus` using `LynxVoice` as the first consumer.

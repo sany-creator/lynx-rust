@@ -14,15 +14,16 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSMenu, NSMenuItem, NSModalResponse, NSScreen,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSMenu, NSMenuItem, NSModalResponse,
+    NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
 use crate::{
-    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, PlatformApp, SnapshotCallback,
-    WindowConfig, WindowPresentation,
+    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, OverlayAnchor, PlatformApp,
+    SnapshotCallback, WindowConfig, WindowPresentation,
 };
 
 const RTLD_NOW: c_int = 0x2;
@@ -568,11 +569,40 @@ extern "C" fn reveal_window_on_main(ctx: *mut c_void) {
     }
 }
 
+// AppKit uses a bottom-left screen origin in logical points. Resolve the
+// top-left offset within the visible frame before translating to AppKit.
+fn place_window(window: &NSWindow, anchor: OverlayAnchor, screen: &NSScreen) {
+    let work = screen.visibleFrame();
+    let size = window.frame().size;
+    let (x, y) = anchor.resolve_top_left(
+        0.0,
+        0.0,
+        work.size.width,
+        work.size.height,
+        size.width,
+        size.height,
+    );
+    window.setFrameTopLeftPoint(CGPoint::new(
+        work.origin.x + x,
+        work.origin.y + work.size.height - y,
+    ));
+}
+
+fn show_window(window: &NSWindow, focusable: bool) {
+    if focusable {
+        window.makeKeyAndOrderFront(None);
+    } else {
+        window.orderFrontRegardless();
+    }
+}
+
 struct WindowInner {
     window_id: u64,
     dylib: LynxDylib,
     window: Option<Retained<NSWindow>>,
     sheet_parent: Option<Retained<NSWindow>>,
+    anchor: Option<OverlayAnchor>,
+    focusable: bool,
     lynx_view: *mut LynxViewOpaque,
     lynx_client: *mut LynxViewClientOpaque,
     first_frame_gate: Option<Arc<FirstFrameGate>>,
@@ -622,6 +652,8 @@ impl LynxWindowController {
                 dylib,
                 window: None,
                 sheet_parent: None,
+                anchor: config.overlay_anchor,
+                focusable: config.focusable,
                 lynx_view: std::ptr::null_mut(),
                 lynx_client: std::ptr::null_mut(),
                 first_frame_gate: None,
@@ -648,11 +680,16 @@ impl LynxWindowController {
             CGPoint::new(0.0, 0.0),
             CGSize::new(config.width, config.height),
         );
-        let style_mask = match config.presentation {
-            WindowPresentation::Window => {
-                let mut mask = NSWindowStyleMask::Titled
-                    | NSWindowStyleMask::Closable
-                    | NSWindowStyleMask::Miniaturizable;
+        let mut style_mask = match config.presentation {
+            WindowPresentation::Window | WindowPresentation::Overlay => {
+                let mut mask = if config.decorations {
+                    NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
+                } else {
+                    NSWindowStyleMask::Borderless
+                };
+                if config.decorations && config.presentation == WindowPresentation::Window {
+                    mask |= NSWindowStyleMask::Miniaturizable;
+                }
                 if config.resizable {
                     mask |= NSWindowStyleMask::Resizable;
                 }
@@ -663,14 +700,37 @@ impl LynxWindowController {
             }
         };
 
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
+        let window = if config.presentation == WindowPresentation::Overlay {
+            if !config.focusable {
+                style_mask |= NSWindowStyleMask::NonactivatingPanel;
+            }
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
                 frame,
                 style_mask,
                 NSBackingStoreType::Buffered,
                 false,
-            )
+            );
+            panel.setFloatingPanel(true);
+            panel.setBecomesKeyOnlyIfNeeded(!config.focusable);
+            panel.setHidesOnDeactivate(false);
+            panel.setExcludedFromWindowsMenu(true);
+            panel.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            panel.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            panel.into_super()
+        } else {
+            unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    mtm.alloc(),
+                    frame,
+                    style_mask,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            }
         };
         // Required whenever `NSWindow` is owned by `Retained<NSWindow>`; otherwise AppKit
         // over-releases on close and crashes during `_NSWindowTransformAnimation dealloc`.
@@ -683,7 +743,15 @@ impl LynxWindowController {
         }
         window.setTitle(&NSString::from_str(&config.title));
         window.setDelegate(Some(ProtocolObject::from_ref(self)));
-        window.center();
+        if config.transparent {
+            window.setOpaque(false);
+            window.setBackgroundColor(Some(&NSColor::clearColor()));
+        }
+        if let (Some(anchor), Some(screen)) = (config.overlay_anchor, NSScreen::mainScreen(mtm)) {
+            place_window(&window, anchor, &screen);
+        } else {
+            window.center();
+        }
 
         let content_view = NSView::initWithFrame(mtm.alloc(), frame);
         window.setContentView(Some(&content_view));
@@ -761,13 +829,18 @@ impl LynxWindowController {
         inner.host = Some(host);
 
         let sheet_parent = if config.presentation == WindowPresentation::Sheet {
-            app.keyWindow().or_else(|| app.mainWindow()).or_else(|| {
-                MAC_WINDOWS.with(|map| {
-                    map.borrow()
-                        .values()
-                        .find_map(|ctrl| ctrl.ivars().inner.try_borrow().ok()?.window.clone())
+            // Floating panels may be key but must not own an attached sheet.
+            app.keyWindow()
+                .filter(|w| w.canBecomeMainWindow())
+                .or_else(|| app.mainWindow())
+                .or_else(|| {
+                    MAC_WINDOWS.with(|map| {
+                        map.borrow().values().find_map(|ctrl| {
+                            let window = ctrl.ivars().inner.try_borrow().ok()?.window.clone()?;
+                            window.canBecomeMainWindow().then_some(window)
+                        })
+                    })
                 })
-            })
         } else {
             None
         };
@@ -831,9 +904,11 @@ impl LynxWindowController {
             inner.window = Some(window.clone());
             drop(inner);
 
-            window.makeKeyAndOrderFront(None);
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
+            show_window(&window, config.focusable);
+            if config.focusable {
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+            }
         }
         Ok(())
     }
@@ -891,6 +966,9 @@ impl LynxWindowController {
         let Some(content_view) = window.contentView() else {
             return;
         };
+        if let (Some(anchor), Some(screen)) = (inner.anchor, window.screen()) {
+            place_window(window, anchor, &screen);
+        }
         let size = content_view.bounds().size;
         let backing = window.backingScaleFactor();
         if backing > 0.0 {
@@ -1006,6 +1084,8 @@ impl PlatformApp for MacPlatformApp {
             .union(HostCapabilities::DIALOG)
             .union(HostCapabilities::SHEET)
             .union(HostCapabilities::HEADLESS)
+            .union(HostCapabilities::OVERLAY)
+            .union(HostCapabilities::NON_ACTIVATING)
             .union(HostCapabilities::MULTI_WINDOW);
         if self.dylib.view_take_snapshot.is_some() {
             caps = caps.union(HostCapabilities::SNAPSHOT);
@@ -1064,6 +1144,29 @@ impl PlatformApp for MacPlatformApp {
                 controller.close_window();
             }
         }));
+    }
+
+    fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
+        dispatch_on_main(Box::new(move |mtm| {
+            let controller = MAC_WINDOWS.with(|map| map.borrow().get(&id).cloned());
+            let Some(controller) = controller else { return };
+            let inner = controller.ivars().inner.borrow();
+            let Some(window) = inner.window.clone() else {
+                return;
+            };
+            let anchor = inner.anchor;
+            let focusable = inner.focusable;
+            drop(inner);
+            if visible {
+                if let (Some(anchor), Some(screen)) = (anchor, NSScreen::mainScreen(mtm)) {
+                    place_window(&window, anchor, &screen);
+                }
+                show_window(&window, focusable);
+            } else {
+                window.orderOut(None);
+            }
+        }));
+        Ok(())
     }
 
     fn take_snapshot_png(

@@ -1521,11 +1521,12 @@ impl WindowsDesktopApp {
         match config.presentation {
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
-                if plan.anchor.is_some() {
-                    attrs = attrs
-                        .with_window_level(WindowLevel::AlwaysOnTop)
-                        .with_skip_taskbar(true);
-                }
+            }
+            WindowPresentation::Overlay => {
+                attrs = attrs
+                    .with_resizable(config.resizable)
+                    .with_window_level(WindowLevel::AlwaysOnTop)
+                    .with_skip_taskbar(true);
             }
             WindowPresentation::Dialog => {
                 attrs = attrs
@@ -1780,7 +1781,7 @@ impl WindowsDesktopApp {
             },
         );
         self.winit_to_host.insert(winit_id, id);
-        if plan.focusable && plan.anchor.is_none() {
+        if plan.can_parent_sheet() {
             self.last_focused_host_id = Some(id);
         }
         Ok(())
@@ -1790,11 +1791,11 @@ impl WindowsDesktopApp {
         let parent = self
             .last_focused_host_id
             .and_then(|id| self.windows.get(&id))
-            .filter(|win| win.plan.anchor.is_none() && win.plan.focusable)
+            .filter(|win| win.plan.can_parent_sheet())
             .or_else(|| {
                 self.windows
                     .values()
-                    .find(|win| win.plan.anchor.is_none() && win.plan.focusable)
+                    .find(|win| win.plan.can_parent_sheet())
             })?;
         let pos = parent.window.outer_position().ok()?;
         let size = parent.window.inner_size();
@@ -1816,7 +1817,7 @@ impl WindowsDesktopApp {
             self.last_focused_host_id = self
                 .windows
                 .iter()
-                .filter(|(_, w)| w.plan.focusable && w.plan.anchor.is_none())
+                .filter(|(_, w)| w.plan.can_parent_sheet())
                 .map(|(id, _)| *id)
                 .max();
         }
@@ -2008,7 +2009,7 @@ impl ApplicationHandler<WindowsEvent> for WindowsDesktopApp {
                 if self
                     .windows
                     .get(&host_id)
-                    .is_some_and(|w| w.plan.anchor.is_none() && w.plan.focusable)
+                    .is_some_and(|w| w.plan.can_parent_sheet())
                 {
                     self.last_focused_host_id = Some(host_id);
                 }

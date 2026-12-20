@@ -17,7 +17,7 @@
 //! page content rather than an empty/background flash. This guarantee lives in the host layer and
 //! applies to every [`Mountable`] page runtime (static `DioxusApp`, dynamic `WasmApp`, or raw
 //! handlers):
-//! - **macOS** (`Window` / `Dialog`): the window stays at `alphaValue = 0` until the first
+//! - **macOS** (`Window` / `Dialog` / `Overlay`): the window stays at `alphaValue = 0` until the first
 //!   `OnFrameRasterized` frame-timing callback, which runs after the frame is committed to the
 //!   view's layer. There is no fixed startup timeout. If the loaded `libLynx.dylib` does not
 //!   export the frame-timing client bindings, the window is shown immediately. Native `Sheet`
@@ -93,6 +93,7 @@ impl HostCapabilities {
             WindowPresentation::Window => Self::WINDOW,
             WindowPresentation::Dialog => Self::DIALOG,
             WindowPresentation::Sheet => Self::SHEET,
+            WindowPresentation::Overlay => Self::OVERLAY,
         };
         self.contains(required)
     }
@@ -356,9 +357,12 @@ pub enum WindowPresentation {
     Dialog,
     /// System sheet (macOS attached sheet, Android bottom-anchored system `Dialog`).
     Sheet,
+    /// Floating desktop surface above ordinary windows. Requires [`HostCapabilities::OVERLAY`].
+    /// Focus, transparency and screen placement are configured independently.
+    Overlay,
 }
 
-/// 9-point screen anchor position for floating overlays.
+/// 9-point screen anchor position for windows and overlays.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum ScreenAnchor {
     TopLeft,
@@ -373,7 +377,7 @@ pub enum ScreenAnchor {
     BottomRight,
 }
 
-/// Cross-platform 9-point screen anchor and logical-pixel inward offset for floating overlays.
+/// Cross-platform 9-point screen anchor and logical-pixel inward offset for windows and overlays.
 ///
 /// Contains no platform-specific protocol fields (such as Wayland `exclusive_zone` or four-side
 /// stretch margins). Backends translate `point` and `(offset_x, offset_y)` into their native
@@ -473,9 +477,11 @@ pub struct WindowConfig {
     pub transparent: bool,
     /// Whether the window should accept/request keyboard focus on show (defaults to `true`).
     pub focusable: bool,
-    /// Optional overlay anchor hint for floating/layer-shell overlays (defaults to `None`).
+    /// Screen placement hint for a window or overlay. Setting this never changes presentation.
+    /// A missing anchor uses OS placement for windows and [`OverlayAnchor::default`] for overlays.
+    /// Dialogs and sheets use platform-controlled placement and reject screen anchors.
     pub overlay_anchor: Option<OverlayAnchor>,
-    /// Presentation style (`Window`, `Dialog`, or `Sheet`).
+    /// Presentation style. Defaults to [`WindowPresentation::Window`].
     pub presentation: WindowPresentation,
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
     /// desktop windows where supported.
@@ -580,6 +586,7 @@ impl WindowConfig {
         self
     }
 
+    /// Sets only screen placement. Request [`WindowPresentation::Overlay`] explicitly to float.
     pub fn with_overlay_anchor(mut self, anchor: OverlayAnchor) -> Self {
         self.overlay_anchor = Some(anchor);
         self
@@ -738,7 +745,7 @@ impl HostApp {
 
     pub(crate) fn open_erased(
         &self,
-        config: WindowConfig,
+        mut config: WindowConfig,
         page: BoxedMountable,
     ) -> Result<WindowHandle, Error> {
         let capabilities = self.backend.capabilities();
@@ -750,6 +757,22 @@ impl HostApp {
                     config.presentation
                 ),
             ));
+        }
+        match config.presentation {
+            WindowPresentation::Overlay => {
+                config
+                    .overlay_anchor
+                    .get_or_insert_with(OverlayAnchor::default);
+            }
+            WindowPresentation::Dialog | WindowPresentation::Sheet
+                if config.overlay_anchor.is_some() =>
+            {
+                return Err(Error::new(
+                    Status::Unsupported,
+                    "screen anchors require Window or Overlay presentation",
+                ));
+            }
+            _ => {}
         }
         let id = self.next_window_id.fetch_add(1, Ordering::Relaxed);
         self.backend.open(id, config, page)?;
@@ -1053,8 +1076,10 @@ mod tests {
         host.unmount().expect("unmount");
     }
 
+    #[derive(Default)]
     struct FakeBackend {
         capabilities: HostCapabilities,
+        opened: Mutex<Vec<WindowConfig>>,
     }
 
     impl HostBackend for FakeBackend {
@@ -1062,7 +1087,8 @@ mod tests {
             self.capabilities
         }
 
-        fn open(&self, _id: u64, _config: WindowConfig, _page: Page) -> Result<(), Error> {
+        fn open(&self, _id: u64, config: WindowConfig, _page: Page) -> Result<(), Error> {
+            self.opened.lock().unwrap().push(config);
             Ok(())
         }
 
@@ -1077,6 +1103,7 @@ mod tests {
     fn host_app_rejects_unsupported_presentation_via_capabilities() {
         let app = HostApp::from_backend(Arc::new(FakeBackend {
             capabilities: HostCapabilities::WINDOW,
+            ..Default::default()
         }));
         assert!(app.capabilities().contains(HostCapabilities::WINDOW));
         assert!(!app.capabilities().contains(HostCapabilities::SHEET));
@@ -1106,7 +1133,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_config_defaults_and_capabilities_are_backward_compatible() {
+    fn overlay_config_defaults_and_capabilities() {
         let caps = HostCapabilities::WINDOW
             .union(HostCapabilities::TRANSPARENT)
             .union(HostCapabilities::OVERLAY)
@@ -1130,6 +1157,7 @@ mod tests {
 
         let custom_anchor = OverlayAnchor::new(ScreenAnchor::TopRight, 24.0, 16.0);
         let overlay_cfg = WindowConfig::default()
+            .with_presentation(WindowPresentation::Overlay)
             .with_decorations(false)
             .with_transparent(true)
             .with_focusable(false)
@@ -1138,6 +1166,67 @@ mod tests {
         assert!(overlay_cfg.transparent);
         assert!(!overlay_cfg.focusable);
         assert_eq!(overlay_cfg.overlay_anchor, Some(custom_anchor));
+    }
+
+    #[test]
+    fn presentation_controls_capabilities_and_anchor_defaults() {
+        let backend = Arc::new(FakeBackend {
+            capabilities: HostCapabilities::WINDOW
+                .union(HostCapabilities::OVERLAY)
+                .union(HostCapabilities::DIALOG)
+                .union(HostCapabilities::SHEET),
+            ..Default::default()
+        });
+        let app = HostApp::from_backend(backend.clone());
+        let page = || TestPage {
+            tag: "test",
+            fail: false,
+        };
+        let anchored = WindowConfig::default().with_overlay_anchor(OverlayAnchor::new(
+            ScreenAnchor::Top,
+            1.0,
+            2.0,
+        ));
+        let overlay = WindowConfig::default().with_presentation(WindowPresentation::Overlay);
+        app.open(anchored.clone(), page()).unwrap();
+        app.open(overlay.clone(), page()).unwrap();
+        app.open(
+            anchored
+                .clone()
+                .with_presentation(WindowPresentation::Overlay),
+            page(),
+        )
+        .unwrap();
+        for kind in [WindowPresentation::Dialog, WindowPresentation::Sheet] {
+            let err = app
+                .open(anchored.clone().with_presentation(kind), page())
+                .err()
+                .unwrap();
+            assert_eq!(err.status, Status::Unsupported);
+        }
+        let opened = backend.opened.lock().unwrap();
+        assert_eq!(opened.len(), 3);
+        assert_eq!(opened[0].presentation, WindowPresentation::Window);
+        assert_eq!(opened[0].overlay_anchor, anchored.overlay_anchor);
+        assert_eq!(opened[1].presentation, WindowPresentation::Overlay);
+        assert_eq!(opened[1].overlay_anchor, Some(OverlayAnchor::default()));
+        assert_eq!(opened[2].presentation, WindowPresentation::Overlay);
+        assert_eq!(opened[2].overlay_anchor, anchored.overlay_anchor);
+        assert!(
+            opened
+                .iter()
+                .all(|c| c.focusable && c.decorations && !c.transparent)
+        );
+
+        let ordinary = HostApp::from_backend(Arc::new(FakeBackend {
+            capabilities: HostCapabilities::WINDOW,
+            ..Default::default()
+        }));
+        ordinary.open(anchored, page()).unwrap();
+        assert_eq!(
+            ordinary.open(overlay, page()).err().unwrap().status,
+            Status::Unsupported
+        );
     }
 
     #[test]
@@ -1168,6 +1257,7 @@ mod tests {
     fn window_handle_set_visible_and_resize_defaults_and_validation() {
         let app = HostApp::from_backend(Arc::new(FakeBackend {
             capabilities: HostCapabilities::WINDOW,
+            ..Default::default()
         }));
         let handle = app
             .open(

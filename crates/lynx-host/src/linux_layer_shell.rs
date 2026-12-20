@@ -1,6 +1,6 @@
 //! Native Wayland `zwlr_layer_shell_v1` backend for floating overlay windows.
 //!
-//! When an app opens a window with `WindowConfig::overlay_anchor` set on a Wayland compositor
+//! When an app opens a window with `WindowPresentation::Overlay` on a Wayland compositor
 //! that advertises `zwlr_layer_shell_v1` (such as `niri`, Sway, Hyprland, or KWin) and EGL is
 //! available, this module creates a `zwlr_layer_surface_v1` on `Layer::Overlay` instead of a
 //! `winit` `xdg_toplevel`. Rendering reuses `linux_egl::EglWindow` directly on the same
