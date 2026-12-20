@@ -4,7 +4,7 @@ The public API separates window presentation, screen placement, keyboard focus a
 
 ## 1. Core Principle: Semantic API, Platform-Specific Backends
 
-Desktop backends share `WindowPresentation::{Window, Dialog, Sheet, Overlay}`.
+Desktop backends share `WindowPresentation`. Only the `Overlay` variant carries an `OverlayConfig`.
 
 - Public `lynx-host` APIs describe **what** the window behaves like, never OS protocol names (`zwlr_layer_shell_v1`, `NSPanel`, `WS_EX_NOACTIVATE`).
 - Backends advertise what they genuinely guarantee via `HostCapabilities` instead of silently faking unsupported guarantees:
@@ -28,42 +28,37 @@ Desktop backends share `WindowPresentation::{Window, Dialog, Sheet, Overlay}`.
 ## 3. Presentation and placement
 
 ```rust
-let window = WindowConfig::default()
-    .with_overlay_anchor(OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0));
-let panel = window.clone()
-    .with_presentation(WindowPresentation::Overlay)
+let panel = WindowConfig::default()
+    .with_presentation(WindowPresentation::Overlay(OverlayConfig {
+        anchor: OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0),
+    }))
     .with_focusable(false);
 ```
 
-The two configurations request the same position. Only `panel` requests an overlay.
-Applications migrating from implicit overlays must opt in and update exhaustive matches.
+`OverlayConfig` always contains an anchor. Its default is bottom center, 48 logical pixels
+inward. `Window`, `Dialog` and `Sheet` are unit variants. Changing the presentation to one
+of these discards the overlay configuration and leaves placement to the desktop or parent.
+
 `HostApp::open` checks the presentation capability before queueing a request. Hosts that
 lack `OVERLAY` return `Unsupported`. Applications can choose a normal window explicitly.
 Native surface creation can still fail after queueing.
 
-| Presentation | No anchor | Explicit anchor |
-| --- | --- | --- |
-| `Window` | Desktop placement | Best-effort screen placement with ordinary stacking and taskbar behavior |
-| `Overlay` | `OverlayAnchor::default()` (bottom center, 48 logical pixels inward) | Native floating surface at the requested position |
-| `Dialog`, `Sheet` | Platform placement | `Unsupported` |
-
 Offsets use logical pixels inward from the selected edges. Centered axes shift right or down.
-The host resolves the default overlay anchor before handing a request to a backend.
 Focus, alpha and decorations retain the values supplied by the caller.
 
 | Platform | Placement | Overlay |
 | --- | --- | --- |
-| Linux | Ordinary windows use a monitor position hint where supported. Wayland controls ordinary toplevel positions. | EGL and `zwlr_layer_shell_v1` are required. Use `Layer::Overlay` with anchor bits and margins. Reuse the placement on remap. |
+| Linux | Wayland controls ordinary toplevel positions. | EGL and `zwlr_layer_shell_v1` are required. Use `Layer::Overlay` with anchor bits and margins. Reuse the placement on remap. |
 | macOS | Resolve against `NSScreen.visibleFrame` and convert the top-left coordinates to AppKit points. | Floating `NSPanel` across spaces. Non-focusable panels use `NonactivatingPanel` and show without activating the app. |
 | Windows | Resolve against the foreground monitor work area on show, using its DPI. | Topmost tool window excluded from the taskbar. |
 | Android | Activity and dialog placement remains system-managed. | Unsupported. |
 
 ### Windows configuration
 
-- Anchored regular windows keep their ordinary Z order and remain eligible to parent a sheet. Overlays are excluded from sheet parent selection.
+- Regular windows keep their ordinary Z order and remain eligible to parent a sheet. Overlays are excluded from sheet parent selection.
 - Per-pixel transparency requires a borderless window (`with_decorations(false)`). The native layered surface supplies the whole window. With decorations enabled, requesting transparency returns `Unsupported`. An explicit background color still takes precedence over the clear default.
 - `with_focusable(false)` prevents activation on show and update. Visible content remains interactive. Fully transparent pixels use native layered-window hit testing.
-- Showing an anchored window selects the foreground monitor again. Resizing or changing DPI reflows it on its own monitor. Ordinary redraws never change which screen it occupies.
+- Showing an overlay selects the foreground monitor again. Resizing or changing DPI reflows it on its own monitor. Ordinary redraws never change which screen it occupies.
 - Run `cargo test -p lynx-host --lib isolated_layered_window_lifecycle -- --ignored` on Windows with permission to create a separate desktop. It verifies repeated hide/show, frame size checks and bitmap reuse.
 
 ## 4. Why Not a Full-Screen Transparent "Desktop Root" Canvas?

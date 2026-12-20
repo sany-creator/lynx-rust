@@ -93,7 +93,7 @@ impl HostCapabilities {
             WindowPresentation::Window => Self::WINDOW,
             WindowPresentation::Dialog => Self::DIALOG,
             WindowPresentation::Sheet => Self::SHEET,
-            WindowPresentation::Overlay => Self::OVERLAY,
+            WindowPresentation::Overlay(_) => Self::OVERLAY,
         };
         self.contains(required)
     }
@@ -348,7 +348,26 @@ impl PlatformApp for HostBackendAdapter {
 }
 
 /// Cross-platform presentation style for [`WindowConfig`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// Only overlays carry screen placement. Changing presentation replaces all
+/// settings specific to the previous presentation.
+///
+/// ```
+/// use lynx_host::{OverlayAnchor, OverlayConfig, ScreenAnchor, WindowConfig, WindowPresentation};
+/// let panel = WindowConfig::default().with_presentation(WindowPresentation::Overlay(
+///     OverlayConfig { anchor: OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0) },
+/// ));
+/// ```
+///
+/// ```compile_fail,E0560
+/// use lynx_host::{OverlayAnchor, WindowConfig, WindowPresentation};
+/// let dialog = WindowConfig {
+///     presentation: WindowPresentation::Dialog,
+///     overlay_anchor: Some(OverlayAnchor::default()),
+///     ..WindowConfig::default()
+/// };
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WindowPresentation {
     /// Standard top-level OS window (PC) or full-screen `Activity` (Android).
     #[default]
@@ -358,11 +377,18 @@ pub enum WindowPresentation {
     /// System sheet (macOS attached sheet, Android bottom-anchored system `Dialog`).
     Sheet,
     /// Floating desktop surface above ordinary windows. Requires [`HostCapabilities::OVERLAY`].
-    /// Focus, transparency and screen placement are configured independently.
-    Overlay,
+    /// Focus and transparency remain independent [`WindowConfig`] properties.
+    Overlay(OverlayConfig),
 }
 
-/// 9-point screen anchor position for windows and overlays.
+/// Settings specific to [`WindowPresentation::Overlay`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OverlayConfig {
+    /// Defaults to bottom center, 48 logical pixels inward.
+    pub anchor: OverlayAnchor,
+}
+
+/// 9-point screen anchor position for overlays.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum ScreenAnchor {
     TopLeft,
@@ -377,12 +403,12 @@ pub enum ScreenAnchor {
     BottomRight,
 }
 
-/// Cross-platform 9-point screen anchor and logical-pixel inward offset for windows and overlays.
+/// Cross-platform 9-point screen anchor and logical-pixel inward offset for overlays.
 ///
 /// Contains no platform-specific protocol fields (such as Wayland `exclusive_zone` or four-side
 /// stretch margins). Backends translate `point` and `(offset_x, offset_y)` into their native
 /// placement mechanism (`zwlr_layer_shell_v1` anchor/margin on Wayland, `visibleFrame` on macOS,
-/// `rcWork` on Windows, `Gravity` on Android).
+/// `rcWork` on Windows).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverlayAnchor {
     pub point: ScreenAnchor,
@@ -477,10 +503,6 @@ pub struct WindowConfig {
     pub transparent: bool,
     /// Whether the window should accept/request keyboard focus on show (defaults to `true`).
     pub focusable: bool,
-    /// Screen placement hint for a window or overlay. Setting this never changes presentation.
-    /// A missing anchor uses OS placement for windows and [`OverlayAnchor::default`] for overlays.
-    /// Dialogs and sheets use platform-controlled placement and reject screen anchors.
-    pub overlay_anchor: Option<OverlayAnchor>,
     /// Presentation style. Defaults to [`WindowPresentation::Window`].
     pub presentation: WindowPresentation,
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
@@ -510,7 +532,6 @@ impl std::fmt::Debug for WindowConfig {
             .field("decorations", &self.decorations)
             .field("transparent", &self.transparent)
             .field("focusable", &self.focusable)
-            .field("overlay_anchor", &self.overlay_anchor)
             .field("presentation", &self.presentation)
             .field("background_color", &self.background_color)
             .field("lynx_dylib_path", &self.lynx_dylib_path)
@@ -534,7 +555,6 @@ impl Default for WindowConfig {
             decorations: true,
             transparent: false,
             focusable: true,
-            overlay_anchor: None,
             presentation: WindowPresentation::Window,
             background_color: None,
             lynx_dylib_path: None,
@@ -583,12 +603,6 @@ impl WindowConfig {
 
     pub fn with_focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
-        self
-    }
-
-    /// Sets only screen placement. Request [`WindowPresentation::Overlay`] explicitly to float.
-    pub fn with_overlay_anchor(mut self, anchor: OverlayAnchor) -> Self {
-        self.overlay_anchor = Some(anchor);
         self
     }
 
@@ -745,7 +759,7 @@ impl HostApp {
 
     pub(crate) fn open_erased(
         &self,
-        mut config: WindowConfig,
+        config: WindowConfig,
         page: BoxedMountable,
     ) -> Result<WindowHandle, Error> {
         let capabilities = self.backend.capabilities();
@@ -757,22 +771,6 @@ impl HostApp {
                     config.presentation
                 ),
             ));
-        }
-        match config.presentation {
-            WindowPresentation::Overlay => {
-                config
-                    .overlay_anchor
-                    .get_or_insert_with(OverlayAnchor::default);
-            }
-            WindowPresentation::Dialog | WindowPresentation::Sheet
-                if config.overlay_anchor.is_some() =>
-            {
-                return Err(Error::new(
-                    Status::Unsupported,
-                    "screen anchors require Window or Overlay presentation",
-                ));
-            }
-            _ => {}
         }
         let id = self.next_window_id.fetch_add(1, Ordering::Relaxed);
         self.backend.open(id, config, page)?;
@@ -1153,23 +1151,13 @@ mod tests {
         assert!(default_cfg.decorations);
         assert!(!default_cfg.transparent);
         assert!(default_cfg.focusable);
-        assert_eq!(default_cfg.overlay_anchor, None);
-
-        let custom_anchor = OverlayAnchor::new(ScreenAnchor::TopRight, 24.0, 16.0);
-        let overlay_cfg = WindowConfig::default()
-            .with_presentation(WindowPresentation::Overlay)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_focusable(false)
-            .with_overlay_anchor(custom_anchor);
-        assert!(!overlay_cfg.decorations);
-        assert!(overlay_cfg.transparent);
-        assert!(!overlay_cfg.focusable);
-        assert_eq!(overlay_cfg.overlay_anchor, Some(custom_anchor));
+        assert_eq!(default_cfg.presentation, WindowPresentation::Window);
+        assert_eq!(OverlayConfig::default().anchor, default_anchor);
+        assert!(caps.supports_presentation(WindowPresentation::Overlay(Default::default())));
     }
 
     #[test]
-    fn presentation_controls_capabilities_and_anchor_defaults() {
+    fn overlay_settings_follow_the_presentation() {
         let backend = Arc::new(FakeBackend {
             capabilities: HostCapabilities::WINDOW
                 .union(HostCapabilities::OVERLAY)
@@ -1182,49 +1170,34 @@ mod tests {
             tag: "test",
             fail: false,
         };
-        let anchored = WindowConfig::default().with_overlay_anchor(OverlayAnchor::new(
-            ScreenAnchor::Top,
-            1.0,
-            2.0,
-        ));
-        let overlay = WindowConfig::default().with_presentation(WindowPresentation::Overlay);
-        app.open(anchored.clone(), page()).unwrap();
-        app.open(overlay.clone(), page()).unwrap();
-        app.open(
-            anchored
-                .clone()
-                .with_presentation(WindowPresentation::Overlay),
-            page(),
-        )
-        .unwrap();
-        for kind in [WindowPresentation::Dialog, WindowPresentation::Sheet] {
-            let err = app
-                .open(anchored.clone().with_presentation(kind), page())
-                .err()
+        let overlay = WindowPresentation::Overlay(OverlayConfig {
+            anchor: OverlayAnchor::new(ScreenAnchor::TopRight, 24.0, 16.0),
+        });
+        let cfg = WindowConfig::default()
+            .with_presentation(overlay)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_focusable(false);
+        for kind in [
+            overlay,
+            WindowPresentation::Window,
+            WindowPresentation::Dialog,
+            WindowPresentation::Sheet,
+        ] {
+            app.open(cfg.clone().with_presentation(kind), page())
                 .unwrap();
-            assert_eq!(err.status, Status::Unsupported);
+            let opened = backend.opened.lock().unwrap();
+            let actual = opened.last().unwrap();
+            assert_eq!(actual.presentation, kind);
+            assert!(!actual.decorations && actual.transparent && !actual.focusable);
         }
-        let opened = backend.opened.lock().unwrap();
-        assert_eq!(opened.len(), 3);
-        assert_eq!(opened[0].presentation, WindowPresentation::Window);
-        assert_eq!(opened[0].overlay_anchor, anchored.overlay_anchor);
-        assert_eq!(opened[1].presentation, WindowPresentation::Overlay);
-        assert_eq!(opened[1].overlay_anchor, Some(OverlayAnchor::default()));
-        assert_eq!(opened[2].presentation, WindowPresentation::Overlay);
-        assert_eq!(opened[2].overlay_anchor, anchored.overlay_anchor);
-        assert!(
-            opened
-                .iter()
-                .all(|c| c.focusable && c.decorations && !c.transparent)
-        );
 
         let ordinary = HostApp::from_backend(Arc::new(FakeBackend {
             capabilities: HostCapabilities::WINDOW,
             ..Default::default()
         }));
-        ordinary.open(anchored, page()).unwrap();
         assert_eq!(
-            ordinary.open(overlay, page()).err().unwrap().status,
+            ordinary.open(cfg, page()).err().unwrap().status,
             Status::Unsupported
         );
     }

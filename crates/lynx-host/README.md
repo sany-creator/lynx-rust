@@ -56,24 +56,25 @@ platforms.
 
 ## Overlay & window controls
 
-Use `WindowPresentation::Overlay` to request a native floating surface. Check
-`app.capabilities().supports_presentation(WindowPresentation::Overlay)` before choosing
-an alternative presentation. A host without this capability returns `Status::Unsupported`.
+Use `WindowPresentation::Overlay(OverlayConfig)` to request a native floating surface.
+Check `app.capabilities().contains(HostCapabilities::OVERLAY)` before choosing a presentation.
+A host without this capability returns `Status::Unsupported` for overlays.
 
 ```rust
-use lynx_host::{OverlayAnchor, ScreenAnchor, WindowConfig, WindowPresentation};
+use lynx_host::{OverlayAnchor, OverlayConfig, ScreenAnchor, WindowConfig, WindowPresentation};
 
-let anchored = WindowConfig::default()
-    .with_overlay_anchor(OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0));
-let overlay = anchored.clone().with_presentation(WindowPresentation::Overlay);
+let overlay = WindowConfig::default().with_presentation(
+    WindowPresentation::Overlay(OverlayConfig {
+        anchor: OverlayAnchor::new(ScreenAnchor::TopRight, 16.0, 16.0),
+    }),
+);
 ```
 
-- **Migration**. Callers that previously relied on the anchor to float a window must add
-  `.with_presentation(WindowPresentation::Overlay)`. Include the new variant in exhaustive matches.
-- `anchored` remains a regular window. Placement is best effort on desktops that control
-  window positions, including Wayland. Dialogs and sheets reject screen anchors.
-- An overlay without an explicit anchor uses `OverlayAnchor::default()` (bottom center,
-  48 logical pixels inward). Decorations, transparency and focus remain independent.
+- `WindowPresentation::Overlay(Default::default())` uses bottom center, 48 logical pixels
+  inward. Decorations, transparency and focus remain independent.
+- When migrating, move the former `WindowConfig::overlay_anchor` into `OverlayConfig::anchor`
+  and match `WindowPresentation::Overlay(config)`. The other variants have no anchor.
+  The floating-point offsets mean `WindowPresentation` supports `PartialEq` only for equality.
   See [desktop behavior and constraints](../../docs/overlay-window-design.md).
 - `WindowHandle::set_visible(bool)` and `WindowHandle::resize(width, height)` control existing
   windows without destroying their `LynxView` (defaulting to `Status::Unsupported` for backends

@@ -27,7 +27,10 @@ pub use runtime::{DioxusApp, mount, mount_with_options};
 pub use runtime::{DioxusHandler, LynxBridge, MountOptions, use_lynx_bridge};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "host"))]
-pub use lynx_host::{Host, HostApp, WindowConfig, WindowHandle, WindowPresentation};
+pub use lynx_host::{
+    Host, HostApp, OverlayAnchor, OverlayConfig, ScreenAnchor, WindowConfig, WindowHandle,
+    WindowPresentation,
+};
 
 /// Launches a desktop window running `root` with the default [`WindowConfig`].
 #[cfg(all(not(target_arch = "wasm32"), feature = "host"))]

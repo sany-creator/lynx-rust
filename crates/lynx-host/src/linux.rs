@@ -2182,9 +2182,9 @@ impl LinuxDesktopApp {
         &mut self,
         id: u64,
         config: &WindowConfig,
+        anchor: crate::OverlayAnchor,
         page: BoxedMountable,
     ) -> Result<(), Error> {
-        let anchor = config.overlay_anchor.unwrap_or_default();
         let (surface, egl) = self.ensure_layer_shell_surface(id, config, anchor)?;
         let scale = surface.scale.max(1) as f64;
         let mounted = match create_windowless_host(
@@ -2248,29 +2248,11 @@ impl LinuxDesktopApp {
             .with_name(wayland_app_id(), "");
 
         match config.presentation {
-            WindowPresentation::Overlay => {
-                return self.open_layer_shell_window(id, &config, page);
+            WindowPresentation::Overlay(overlay) => {
+                return self.open_layer_shell_window(id, &config, overlay.anchor, page);
             }
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
-                if let Some(anchor) = config.overlay_anchor
-                    && let Some(monitor) = event_loop
-                        .primary_monitor()
-                        .or_else(|| event_loop.available_monitors().next())
-                {
-                    let scale = monitor.scale_factor();
-                    let pos = monitor.position().to_logical::<f64>(scale);
-                    let size = monitor.size().to_logical::<f64>(scale);
-                    let (x, y) = anchor.resolve_top_left(
-                        pos.x,
-                        pos.y,
-                        size.width,
-                        size.height,
-                        config.width,
-                        config.height,
-                    );
-                    attrs = attrs.with_position(LogicalPosition::new(x, y));
-                }
             }
             WindowPresentation::Dialog => {
                 attrs = attrs

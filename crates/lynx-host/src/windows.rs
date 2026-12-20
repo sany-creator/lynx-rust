@@ -1302,8 +1302,8 @@ impl WindowsWindow {
     }
 
     fn place(&self, showing: bool) -> std::io::Result<()> {
-        if let Some(anchor) = self.plan.anchor {
-            presentation::place(&self.window, anchor, showing)?;
+        if let Some(overlay) = self.plan.overlay {
+            presentation::place(&self.window, overlay.anchor, showing)?;
         }
         Ok(())
     }
@@ -1522,7 +1522,7 @@ impl WindowsDesktopApp {
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
             }
-            WindowPresentation::Overlay => {
+            WindowPresentation::Overlay(_) => {
                 attrs = attrs
                     .with_resizable(config.resizable)
                     .with_window_level(WindowLevel::AlwaysOnTop)
@@ -1559,8 +1559,8 @@ impl WindowsDesktopApp {
 
         plan.prepare(&window)
             .map_err(|err| Error::new(Status::HostError, format!("window style: {err}")))?;
-        if let Some(anchor) = plan.anchor {
-            presentation::place(&window, anchor, true)
+        if let Some(overlay) = plan.overlay {
+            presentation::place(&window, overlay.anchor, true)
                 .map_err(|err| Error::new(Status::HostError, format!("window placement: {err}")))?;
         }
         let scale = window.scale_factor().max(1.0);

@@ -221,7 +221,7 @@ impl PlatformApp for AndroidRuntimeBridge {
             WindowPresentation::Window => 0,
             WindowPresentation::Dialog => 1,
             WindowPresentation::Sheet => 2,
-            WindowPresentation::Overlay => {
+            WindowPresentation::Overlay(_) => {
                 return Err(Error::new(
                     Status::Unsupported,
                     "Android does not support overlays",

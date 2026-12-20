@@ -601,7 +601,7 @@ struct WindowInner {
     dylib: LynxDylib,
     window: Option<Retained<NSWindow>>,
     sheet_parent: Option<Retained<NSWindow>>,
-    anchor: Option<OverlayAnchor>,
+    presentation: WindowPresentation,
     focusable: bool,
     lynx_view: *mut LynxViewOpaque,
     lynx_client: *mut LynxViewClientOpaque,
@@ -652,7 +652,7 @@ impl LynxWindowController {
                 dylib,
                 window: None,
                 sheet_parent: None,
-                anchor: config.overlay_anchor,
+                presentation: config.presentation,
                 focusable: config.focusable,
                 lynx_view: std::ptr::null_mut(),
                 lynx_client: std::ptr::null_mut(),
@@ -681,7 +681,7 @@ impl LynxWindowController {
             CGSize::new(config.width, config.height),
         );
         let mut style_mask = match config.presentation {
-            WindowPresentation::Window | WindowPresentation::Overlay => {
+            WindowPresentation::Window | WindowPresentation::Overlay(_) => {
                 let mut mask = if config.decorations {
                     NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
                 } else {
@@ -700,7 +700,7 @@ impl LynxWindowController {
             }
         };
 
-        let window = if config.presentation == WindowPresentation::Overlay {
+        let window = if let WindowPresentation::Overlay(_) = config.presentation {
             if !config.focusable {
                 style_mask |= NSWindowStyleMask::NonactivatingPanel;
             }
@@ -747,8 +747,10 @@ impl LynxWindowController {
             window.setOpaque(false);
             window.setBackgroundColor(Some(&NSColor::clearColor()));
         }
-        if let (Some(anchor), Some(screen)) = (config.overlay_anchor, NSScreen::mainScreen(mtm)) {
-            place_window(&window, anchor, &screen);
+        if let WindowPresentation::Overlay(overlay) = config.presentation
+            && let Some(screen) = NSScreen::mainScreen(mtm)
+        {
+            place_window(&window, overlay.anchor, &screen);
         } else {
             window.center();
         }
@@ -966,8 +968,10 @@ impl LynxWindowController {
         let Some(content_view) = window.contentView() else {
             return;
         };
-        if let (Some(anchor), Some(screen)) = (inner.anchor, window.screen()) {
-            place_window(window, anchor, &screen);
+        if let WindowPresentation::Overlay(overlay) = inner.presentation
+            && let Some(screen) = window.screen()
+        {
+            place_window(window, overlay.anchor, &screen);
         }
         let size = content_view.bounds().size;
         let backing = window.backingScaleFactor();
@@ -1154,12 +1158,14 @@ impl PlatformApp for MacPlatformApp {
             let Some(window) = inner.window.clone() else {
                 return;
             };
-            let anchor = inner.anchor;
+            let presentation = inner.presentation;
             let focusable = inner.focusable;
             drop(inner);
             if visible {
-                if let (Some(anchor), Some(screen)) = (anchor, NSScreen::mainScreen(mtm)) {
-                    place_window(&window, anchor, &screen);
+                if let WindowPresentation::Overlay(overlay) = presentation
+                    && let Some(screen) = NSScreen::mainScreen(mtm)
+                {
+                    place_window(&window, overlay.anchor, &screen);
                 }
                 show_window(&window, focusable);
             } else {

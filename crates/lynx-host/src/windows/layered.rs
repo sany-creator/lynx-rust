@@ -184,16 +184,12 @@ mod tests {
         let result = std::thread::spawn(move || {
             assert_ne!(unsafe { SetThreadDesktop(handle as HDESK) }, 0);
             let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
-            // An ordinary anchored window stays eligible for the taskbar and normal Z order.
-            let ordinary =
-                Plan::resolve(&WindowConfig::default().with_overlay_anchor(Default::default()))
-                    .unwrap();
+            let ordinary = Plan::resolve(&WindowConfig::default()).unwrap();
             #[allow(deprecated)]
             let normal = event_loop
                 .create_window(WindowAttributes::default().with_visible(false))
                 .unwrap();
             ordinary.prepare(&normal).unwrap();
-            super::super::presentation::place(&normal, ordinary.anchor.unwrap(), true).unwrap();
             ordinary.set_visible(&normal, true).unwrap();
             let style = unsafe { GetWindowLongW(window_hwnd(&normal), GWL_EXSTYLE) } as u32;
             assert_eq!(style & (WS_EX_TOOLWINDOW | WS_EX_TOPMOST), 0);
@@ -203,8 +199,7 @@ mod tests {
                 .with_focusable(false)
                 .with_decorations(false)
                 .with_transparent(true)
-                .with_presentation(crate::WindowPresentation::Overlay)
-                .with_overlay_anchor(Default::default());
+                .with_presentation(crate::WindowPresentation::Overlay(Default::default()));
             let plan = Plan::resolve(&cfg).unwrap();
             #[allow(deprecated)]
             let win = event_loop
@@ -218,7 +213,7 @@ mod tests {
                 )
                 .unwrap();
             plan.prepare(&win).unwrap();
-            super::super::presentation::place(&win, plan.anchor.unwrap(), true).unwrap();
+            super::super::presentation::place(&win, plan.overlay.unwrap().anchor, true).unwrap();
             let hwnd = window_hwnd(&win);
             let frame = Mutex::new(FrameBuffer {
                 alpha: true,

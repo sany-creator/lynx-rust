@@ -3,7 +3,7 @@
 use super::{
     Error, HostCapabilities, Status, Window, WindowConfig, WindowPresentation, window_hwnd,
 };
-use crate::OverlayAnchor;
+use crate::{OverlayAnchor, OverlayConfig};
 use std::{io, mem::size_of, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 use winit::platform::windows::MonitorHandleExtWindows;
@@ -21,10 +21,9 @@ pub(super) fn capabilities() -> HostCapabilities {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Plan {
-    pub overlay: bool,
+    pub overlay: Option<OverlayConfig>,
     pub alpha: bool,
     pub focusable: bool,
-    pub anchor: Option<OverlayAnchor>,
 }
 
 impl Plan {
@@ -37,15 +36,17 @@ impl Plan {
             ));
         }
         Ok(Self {
-            overlay: config.presentation == WindowPresentation::Overlay,
+            overlay: match config.presentation {
+                WindowPresentation::Overlay(overlay) => Some(overlay),
+                _ => None,
+            },
             alpha: config.transparent,
             focusable: config.focusable,
-            anchor: config.overlay_anchor,
         })
     }
 
     pub fn can_parent_sheet(self) -> bool {
-        self.focusable && !self.overlay
+        self.focusable && self.overlay.is_none()
     }
 
     fn style(self, mut style: u32) -> u32 {
@@ -55,7 +56,7 @@ impl Plan {
         if !self.focusable {
             style |= WS_EX_NOACTIVATE;
         }
-        if self.overlay {
+        if self.overlay.is_some() {
             style = (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
         }
         style
@@ -94,7 +95,7 @@ impl Plan {
     }
 
     pub fn set_visible(self, window: &Window, visible: bool) -> io::Result<()> {
-        if !self.alpha && self.focusable && !self.overlay {
+        if !self.alpha && self.focusable && self.overlay.is_none() {
             window.set_visible(visible);
             return Ok(());
         }
@@ -109,7 +110,7 @@ impl Plan {
         if !visible || !self.focusable {
             flags |= SWP_NOACTIVATE;
         }
-        let order = if visible && self.overlay {
+        let order = if visible && self.overlay.is_some() {
             HWND_TOPMOST
         } else {
             flags |= SWP_NOZORDER;
@@ -192,26 +193,24 @@ mod tests {
     fn independent_window_features() {
         for alpha in [true, false] {
             for focusable in [true, false] {
-                for presentation in [WindowPresentation::Window, WindowPresentation::Overlay] {
-                    let overlay = presentation == WindowPresentation::Overlay;
-                    for anchored in [true, false] {
-                        let mut cfg = WindowConfig::default()
-                            .with_presentation(presentation)
-                            .with_decorations(false)
-                            .with_transparent(alpha)
-                            .with_focusable(focusable);
-                        if anchored {
-                            cfg = cfg.with_overlay_anchor(OverlayAnchor::default());
-                        }
-                        let plan = Plan::resolve(&cfg).unwrap();
-                        assert_eq!(plan.can_parent_sheet(), focusable && !overlay);
-                        let style = plan.style(WS_EX_APPWINDOW);
-                        assert_eq!(style & WS_EX_LAYERED != 0, alpha);
-                        assert_eq!(style & WS_EX_NOACTIVATE != 0, !focusable);
-                        assert_eq!(style & WS_EX_TOOLWINDOW != 0, overlay);
-                        assert_eq!(style & WS_EX_APPWINDOW != 0, !overlay);
-                        assert_eq!(style & WS_EX_TRANSPARENT, 0);
-                    }
+                for presentation in [
+                    WindowPresentation::Window,
+                    WindowPresentation::Overlay(Default::default()),
+                ] {
+                    let overlay = matches!(presentation, WindowPresentation::Overlay(_));
+                    let cfg = WindowConfig::default()
+                        .with_presentation(presentation)
+                        .with_decorations(false)
+                        .with_transparent(alpha)
+                        .with_focusable(focusable);
+                    let plan = Plan::resolve(&cfg).unwrap();
+                    assert_eq!(plan.can_parent_sheet(), focusable && !overlay);
+                    let style = plan.style(WS_EX_APPWINDOW);
+                    assert_eq!(style & WS_EX_LAYERED != 0, alpha);
+                    assert_eq!(style & WS_EX_NOACTIVATE != 0, !focusable);
+                    assert_eq!(style & WS_EX_TOOLWINDOW != 0, overlay);
+                    assert_eq!(style & WS_EX_APPWINDOW != 0, !overlay);
+                    assert_eq!(style & WS_EX_TRANSPARENT, 0);
                 }
             }
         }
