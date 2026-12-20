@@ -64,7 +64,13 @@ The workspace is organized into three strict library layers plus examples and bu
 5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS, `LynxHostActivity` / system `Dialog` on Android, and always-on-top frames on Linux / Windows. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
 6. **Versioned Wasm ABI & Verified FFI Layout**: The Wasm guest ABI uses a packed `major.minor` version word (`major << 16 | minor`). Guests export `lynx_wasm_abi_version()` and hosts accept any guest with the same major version (minor versions are backward compatible in both directions) while rejecting cross-major versions before invoking any other guest entry point. Within a major version the host import table and export semantics stay frozen/additive; incompatible changes require bumping `ABI_VERSION_MAJOR`. Host import names/signatures live in a shared contract table, and an integration test compiles a C probe against `include/lynx_renderer.h` to verify every Rust FFI constant, struct size, and field offset.
 
-### Linux frame scheduling
+### Linux windows and frame scheduling
+
+`LinuxDesktopApp` keeps one map of host IDs to `LinuxWindow` instances.
+Each window owns a `MountedLynxView` for page replacement, renderer tasks,
+pointer state and frame scheduling. `WindowBackend` selects winit or
+Wayland layer-shell for native surfaces, visibility and output tracking.
+Recreating a layer surface preserves the mounted page and its frame clock.
 
 For native and Wasm pages in Linux windows, `lynx-host` supplies LynxEngine
 with a per-window VSync monitor. Each request reads the current output's
