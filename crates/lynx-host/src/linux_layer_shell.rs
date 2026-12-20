@@ -183,6 +183,7 @@ pub(crate) struct DispatchOutcome {
     pub configures: Vec<LayerShellConfigure>,
     pub scale_changes: Vec<(u64, i32)>,
     pub closed: Vec<u64>,
+    pub outputs_changed: bool,
     pub inputs: Vec<LayerShellInput>,
 }
 
@@ -202,6 +203,7 @@ struct LayerShellState {
     seat: Option<WlSeat>,
     pointer: Option<WlPointer>,
     output_scales: HashMap<ObjectId, i32>,
+    output_globals: HashMap<u32, ObjectId>,
     surface_to_host: HashMap<ObjectId, u64>,
     surfaces: HashMap<u64, SurfaceRecord>,
     pointer_host: Option<u64>,
@@ -216,6 +218,7 @@ impl LayerShellState {
             seat: None,
             pointer: None,
             output_scales: HashMap::new(),
+            output_globals: HashMap::new(),
             surface_to_host: HashMap::new(),
             surfaces: HashMap::new(),
             pointer_host: None,
@@ -276,11 +279,31 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
                 "wl_output" => {
                     let v = version.min(4);
                     let output = registry.bind::<WlOutput, _, _>(name, v, qh, ());
-                    state.output_scales.insert(output.id(), 1);
+                    let out_id = output.id();
+                    state.output_scales.insert(out_id.clone(), 1);
+                    state.output_globals.insert(name, out_id);
+                    state.outcome.outputs_changed = true;
                 }
                 _ => {}
             },
-            wl_registry::Event::GlobalRemove { .. } => {}
+            wl_registry::Event::GlobalRemove { name } => {
+                if let Some(out_id) = state.output_globals.remove(&name) {
+                    state.output_scales.remove(&out_id);
+                    let affected: Vec<u64> = state
+                        .surfaces
+                        .values_mut()
+                        .filter_map(|rec| {
+                            let before = rec.outputs.len();
+                            rec.outputs.retain(|id| id != &out_id);
+                            (rec.outputs.len() != before).then_some(rec.host_id)
+                        })
+                        .collect();
+                    for host_id in affected {
+                        state.recompute_surface_scale(host_id);
+                    }
+                    state.outcome.outputs_changed = true;
+                }
+            }
             _ => {}
         }
     }
@@ -682,6 +705,12 @@ pub(crate) struct LayerSurfaceHandle {
 impl LayerSurfaceHandle {
     pub(crate) fn apply_properties_and_commit(&self) {
         let (wl_anchor, (top, right, bottom, left)) = layer_shell_anchor_and_margin(self.anchor);
+        if self.layer_shell_version >= 2 {
+            // Re-assert `Layer::Overlay` on every configure/remap because compositors such as
+            // Smithay/niri reset cached layer-surface state (including `layer` back to
+            // `Background`) when unmapped via a null buffer commit.
+            self.layer_surface.set_layer(Layer::Overlay);
+        }
         self.layer_surface.set_anchor(wl_anchor);
         self.layer_surface.set_margin(top, right, bottom, left);
         self.layer_surface.set_exclusive_zone(0);
@@ -897,6 +926,10 @@ impl LayerShellSession {
         let _ = self.event_queue.flush();
         self.pump.rearm();
         Ok(handle)
+    }
+
+    pub(crate) fn has_outputs(&self) -> bool {
+        !self.state.output_scales.is_empty()
     }
 
     pub(crate) fn remove_surface_state(&mut self, host_id: u64, surface_id: &ObjectId) {

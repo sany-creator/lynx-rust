@@ -6,8 +6,9 @@
 //! silently fall back to `softbuffer` otherwise.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
+use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
@@ -329,10 +330,16 @@ pub(crate) struct EglWindow {
     // Shared per-connection `EGLDisplay`. Never `eglTerminate`d here: closing one window must not
     // tear down the display for the other open windows in a multi-window app.
     display: *mut c_void,
-    surface: *mut c_void,
+    config: *mut c_void,
+    surface: AtomicPtr<c_void>,
     context: *mut c_void,
     // Non-null on Wayland, null on X11.
-    wl_egl_window: *mut c_void,
+    wl_egl_window: AtomicPtr<c_void>,
+    // Pending Wayland surface rebind `(gen, wl_surface_ptr, width, height)` applied on the raster
+    // thread inside `make_current()` when a `zwlr_layer_surface_v1` is recreated.
+    pending_rebind: Mutex<Option<(u64, usize, u32, u32)>>,
+    rebind_scheduled_gen: AtomicU64,
+    rebind_completed_gen: AtomicU64,
     pending_width: AtomicU32,
     pending_height: AtomicU32,
     applied_width: AtomicU32,
@@ -415,13 +422,44 @@ impl EglWindow {
         let config = choose_config(dylib, display)?;
         let context = create_context(dylib, display, config)?;
 
-        let Some(create) = dylib.wl_egl_window_create else {
+        let (wl_egl_window, surface) = Self::create_wayland_surface(
+            dylib, display, config, wl_surface, w, h,
+        )
+        .inspect_err(|_| {
             unsafe { (dylib.egl_destroy_context)(display, context) };
+        })?;
+
+        Ok(Self {
+            display,
+            config,
+            surface: AtomicPtr::new(surface),
+            context,
+            wl_egl_window: AtomicPtr::new(wl_egl_window),
+            pending_rebind: Mutex::new(None),
+            rebind_scheduled_gen: AtomicU64::new(0),
+            rebind_completed_gen: AtomicU64::new(0),
+            pending_width: AtomicU32::new(0),
+            pending_height: AtomicU32::new(0),
+            applied_width: AtomicU32::new(w),
+            applied_height: AtomicU32::new(h),
+            swap_interval_set: AtomicBool::new(false),
+            destroyed: AtomicBool::new(false),
+        })
+    }
+
+    fn create_wayland_surface(
+        dylib: &'static EglDylib,
+        display: *mut c_void,
+        config: *mut c_void,
+        wl_surface: *mut c_void,
+        w: u32,
+        h: u32,
+    ) -> Result<(*mut c_void, *mut c_void), String> {
+        let Some(create) = dylib.wl_egl_window_create else {
             return Err("libwayland-egl.so.1 is missing wl_egl_window_create".to_owned());
         };
         let wl_egl_window = unsafe { create(wl_surface, w as c_int, h as c_int) };
         if wl_egl_window.is_null() {
-            unsafe { (dylib.egl_destroy_context)(display, context) };
             return Err("wl_egl_window_create returned null".to_owned());
         }
 
@@ -437,23 +475,10 @@ impl EglWindow {
                 if let Some(destroy) = dylib.wl_egl_window_destroy {
                     destroy(wl_egl_window);
                 }
-                (dylib.egl_destroy_context)(display, context);
             }
             return Err("eglCreateWindowSurface returned EGL_NO_SURFACE".to_owned());
         }
-
-        Ok(Self {
-            display,
-            surface,
-            context,
-            wl_egl_window,
-            pending_width: AtomicU32::new(0),
-            pending_height: AtomicU32::new(0),
-            applied_width: AtomicU32::new(w),
-            applied_height: AtomicU32::new(h),
-            swap_interval_set: AtomicBool::new(false),
-            destroyed: AtomicBool::new(false),
-        })
+        Ok((wl_egl_window, surface))
     }
 
     fn new_x11(
@@ -495,9 +520,13 @@ impl EglWindow {
 
         Ok(Self {
             display,
-            surface,
+            config,
+            surface: AtomicPtr::new(surface),
             context,
-            wl_egl_window: std::ptr::null_mut(),
+            wl_egl_window: AtomicPtr::new(std::ptr::null_mut()),
+            pending_rebind: Mutex::new(None),
+            rebind_scheduled_gen: AtomicU64::new(0),
+            rebind_completed_gen: AtomicU64::new(0),
             pending_width: AtomicU32::new(0),
             pending_height: AtomicU32::new(0),
             applied_width: AtomicU32::new(w),
@@ -505,6 +534,71 @@ impl EglWindow {
             swap_interval_set: AtomicBool::new(false),
             destroyed: AtomicBool::new(false),
         })
+    }
+
+    /// Schedules a Wayland EGL surface swap on the raster thread while keeping the existing
+    /// `EGLContext` and `EGLDisplay` intact. Returns the generation token that callers can pass
+    /// to [`Self::rebind_completed_gen`] to safely destroy retired `wl_surface` proxies.
+    pub(crate) fn schedule_wayland_rebind(
+        &self,
+        wl_surface: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> u64 {
+        if wl_surface.is_null() {
+            return self.rebind_completed_gen.load(Ordering::Acquire);
+        }
+        let rebind_gen = self.rebind_scheduled_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let w = width.max(1);
+        let h = height.max(1);
+        if let Ok(mut pending) = self.pending_rebind.lock() {
+            *pending = Some((rebind_gen, wl_surface as usize, w, h));
+        }
+        self.set_pending_size(w, h);
+        rebind_gen
+    }
+
+    pub(crate) fn rebind_completed_gen(&self) -> u64 {
+        self.rebind_completed_gen.load(Ordering::Acquire)
+    }
+
+    fn apply_pending_rebind_if_needed(&self, dylib: &'static EglDylib) {
+        let next = self.pending_rebind.lock().ok().and_then(|mut g| g.take());
+        let Some((rebind_gen, wl_surface_addr, w, h)) = next else {
+            return;
+        };
+        let wl_surface = wl_surface_addr as *mut c_void;
+        let Ok((new_wl_egl, new_surface)) =
+            Self::create_wayland_surface(dylib, self.display, self.config, wl_surface, w, h)
+        else {
+            eprintln!("[lynx-host] failed to rebind EGL surface onto recreated wl_surface");
+            return;
+        };
+        unsafe {
+            (dylib.egl_make_current)(
+                self.display,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+        let old_surface = self.surface.swap(new_surface, Ordering::AcqRel);
+        let old_wl_egl = self.wl_egl_window.swap(new_wl_egl, Ordering::AcqRel);
+        unsafe {
+            if !old_surface.is_null() {
+                (dylib.egl_destroy_surface)(self.display, old_surface);
+            }
+            if !old_wl_egl.is_null()
+                && let Some(destroy) = dylib.wl_egl_window_destroy
+            {
+                destroy(old_wl_egl);
+            }
+        }
+        self.applied_width.store(w, Ordering::Relaxed);
+        self.applied_height.store(h, Ordering::Relaxed);
+        self.swap_interval_set.store(false, Ordering::Release);
+        self.rebind_completed_gen
+            .store(rebind_gen, Ordering::Release);
     }
 
     /// Records a pending resize from the main thread without touching EGL.
@@ -523,7 +617,8 @@ impl EglWindow {
 
     /// Resizes the underlying `wl_egl_window` on the raster thread when the buffer size changed.
     pub(crate) fn apply_resize_if_needed(&self, width: u32, height: u32) {
-        if self.wl_egl_window.is_null() {
+        let wl_egl_window = self.wl_egl_window.load(Ordering::Acquire);
+        if wl_egl_window.is_null() {
             return;
         }
         let w = width.max(1);
@@ -539,7 +634,7 @@ impl EglWindow {
         let Some(resize) = dylib.wl_egl_window_resize else {
             return;
         };
-        unsafe { resize(self.wl_egl_window, w as c_int, h as c_int, 0, 0) };
+        unsafe { resize(wl_egl_window, w as c_int, h as c_int, 0, 0) };
         self.applied_width.store(w, Ordering::Relaxed);
         self.applied_height.store(h, Ordering::Relaxed);
     }
@@ -552,13 +647,16 @@ impl EglWindow {
         if self.is_destroyed() {
             return false;
         }
-        self.apply_pending_resize_if_needed();
         let Ok(dylib) = egl_dylib() else {
             return false;
         };
-        let ok = unsafe {
-            (dylib.egl_make_current)(self.display, self.surface, self.surface, self.context)
-        };
+        self.apply_pending_rebind_if_needed(dylib);
+        self.apply_pending_resize_if_needed();
+        let surface = self.surface.load(Ordering::Acquire);
+        if surface.is_null() {
+            return false;
+        }
+        let ok = unsafe { (dylib.egl_make_current)(self.display, surface, surface, self.context) };
         // `eglSwapInterval` operates on the current draw surface; set it once, before the first
         // present, to avoid Wayland frame-callback deadlocks during resize/close.
         if ok == EGL_TRUE && !self.swap_interval_set.swap(true, Ordering::AcqRel) {
@@ -592,7 +690,11 @@ impl EglWindow {
         let Ok(dylib) = egl_dylib() else {
             return false;
         };
-        unsafe { (dylib.egl_swap_buffers)(self.display, self.surface) == EGL_TRUE }
+        let surface = self.surface.load(Ordering::Acquire);
+        if surface.is_null() {
+            return true;
+        }
+        unsafe { (dylib.egl_swap_buffers)(self.display, surface) == EGL_TRUE }
     }
 
     /// Returns `0`, the default window backbuffer FBO, after applying any pending resize.
@@ -641,11 +743,17 @@ impl EglWindow {
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             );
-            (dylib.egl_destroy_surface)(self.display, self.surface);
-            if !self.wl_egl_window.is_null()
+            let surface = self.surface.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !surface.is_null() {
+                (dylib.egl_destroy_surface)(self.display, surface);
+            }
+            let wl_egl_window = self
+                .wl_egl_window
+                .swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !wl_egl_window.is_null()
                 && let Some(destroy) = dylib.wl_egl_window_destroy
             {
-                destroy(self.wl_egl_window);
+                destroy(wl_egl_window);
             }
             (dylib.egl_destroy_context)(self.display, self.context);
             // NOTE: never `eglTerminate(display)` — the display is shared per connection across

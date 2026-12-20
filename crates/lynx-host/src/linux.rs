@@ -830,6 +830,9 @@ struct WindowShared {
     clipboard: Mutex<Option<arboard::Clipboard>>,
     egl: Option<Arc<crate::linux_egl::EglWindow>>,
     first_gl_frame_presented: AtomicBool,
+    /// Serializes `eglSwapBuffers` against `wl_surface` unmap/reconfigure on `layer-shell`
+    /// windows so Clay's raster thread cannot commit a buffer onto an unmapped layer surface.
+    gl_present_allowed: Mutex<bool>,
 }
 
 fn shared_from_renderer(
@@ -1012,6 +1015,12 @@ unsafe extern "C" fn on_gl_present(renderer: *mut LynxWindowlessRendererOpaque) 
     let Some(egl) = shared.egl.as_deref() else {
         return false;
     };
+    let Ok(allowed) = shared.gl_present_allowed.lock() else {
+        return true;
+    };
+    if !*allowed {
+        return true;
+    }
     // GL bypasses winit's normal redraw path. Arm wl_surface.frame before the
     // swap commits the surface, then ask winit to forward the callback.
     let window = shared
@@ -1288,6 +1297,7 @@ fn create_windowless_host(
         clipboard: Mutex::new(None),
         egl,
         first_gl_frame_presented: AtomicBool::new(false),
+        gl_present_allowed: Mutex::new(true),
     });
 
     let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
@@ -1511,6 +1521,12 @@ struct LayerShellWindow {
     revealed: bool,
     desired_visible: bool,
     mapped: bool,
+    needs_reconfigure: bool,
+    namespace: String,
+    anchor: crate::OverlayAnchor,
+    focusable: bool,
+    surface_detached: bool,
+    retired_surfaces: Vec<(u64, wayland_client::protocol::wl_surface::WlSurface)>,
 }
 
 impl LayerShellWindow {
@@ -1577,7 +1593,10 @@ impl LayerShellWindow {
         }
     }
 
-    fn reveal_first_frame(&mut self) {
+    fn reveal_first_frame(
+        &mut self,
+        session: Option<&crate::linux_layer_shell::LayerShellSession>,
+    ) {
         if self.revealed || !self.shared.first_gl_frame_presented.load(Ordering::Acquire) {
             return;
         }
@@ -1586,36 +1605,143 @@ impl LayerShellWindow {
             // In GL mode the first `eglSwapBuffers` already committed the initial frame.
             self.mapped = true;
         } else {
-            self.surface.unmap();
-            self.mapped = false;
+            if let Ok(mut allowed) = self.shared.gl_present_allowed.lock() {
+                *allowed = false;
+                self.surface.unmap();
+                self.needs_reconfigure = true;
+                self.mapped = false;
+            }
+            if let Some(session) = session {
+                session.flush();
+            }
         }
     }
 
-    fn set_visible(&mut self, dylib: &LynxDylib, visible: bool) {
-        self.desired_visible = visible;
-        if visible {
-            if !self.revealed {
-                self.reveal_first_frame();
-            } else if !self.mapped {
-                self.surface.apply_properties_and_commit();
-                // Trigger a fresh frame on Clay's raster thread so a new buffer is committed to
-                // remap the surface cleanly after detaching a null buffer.
-                self.update_metrics(
-                    dylib,
-                    self.surface.logical_width,
-                    self.surface.logical_height,
-                    self.scale,
-                );
-                self.mapped = true;
+    fn gc_retired_surfaces(&mut self) {
+        let Some(completed) = self
+            .shared
+            .egl
+            .as_deref()
+            .map(crate::linux_egl::EglWindow::rebind_completed_gen)
+        else {
+            return;
+        };
+        self.retired_surfaces.retain(|(rebind_gen, old)| {
+            if *rebind_gen <= completed {
+                old.destroy();
+                false
+            } else {
+                true
             }
-        } else if self.mapped {
-            self.surface.unmap();
-            self.mapped = false;
+        });
+    }
+
+    fn recreate_surface_and_rebind(
+        &mut self,
+        session: &mut crate::linux_layer_shell::LayerShellSession,
+    ) -> Result<(), String> {
+        if !session.has_outputs() {
+            return Err("no active Wayland output".to_owned());
+        }
+        let host_id = self.shared.host_id;
+        session.remove_surface_state(host_id, &self.surface.wl_surface.id());
+        self.surface.layer_surface.destroy();
+
+        let new_surface = session.create_surface(
+            host_id,
+            self.namespace.clone(),
+            self.surface.logical_width,
+            self.surface.logical_height,
+            self.anchor,
+            self.focusable,
+        )?;
+        let old_surface = std::mem::replace(&mut self.surface, new_surface);
+
+        let scale = self.surface.scale.max(1) as f64;
+        self.scale = scale;
+        let phys_w = (self.surface.logical_width * scale).round().max(1.0) as u32;
+        let phys_h = (self.surface.logical_height * scale).round().max(1.0) as u32;
+        let rebind_gen = if let Some(egl) = self.shared.egl.as_deref() {
+            egl.schedule_wayland_rebind(self.surface.wl_surface_ptr, phys_w, phys_h)
+        } else {
+            0
+        };
+        // Keep the old `wl_surface` alive until the raster thread completes the EGL swap.
+        self.retired_surfaces
+            .push((rebind_gen, old_surface.wl_surface));
+        self.gc_retired_surfaces();
+        self.surface_detached = false;
+        self.needs_reconfigure = false;
+        session.flush();
+        Ok(())
+    }
+
+    fn set_visible(
+        &mut self,
+        dylib: &LynxDylib,
+        session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
+        visible: bool,
+    ) {
+        self.desired_visible = visible;
+        if self.surface_detached {
+            // Output is temporarily absent; keep the window/process alive and honor
+            // `desired_visible` as soon as a compositor output reappears.
+            return;
+        }
+        if visible {
+            if self.mapped {
+                return;
+            }
+            if let Some(session) = session {
+                // Recreate `zwlr_layer_surface_v1` with `output = None` on show so compositors
+                // place the overlay on whichever monitor currently has input focus (instead of
+                // staying pinned to the startup monitor).
+                if let Err(err) = self.recreate_surface_and_rebind(session) {
+                    eprintln!("[lynx-host] failed to recreate overlay surface on show: {err}");
+                    return;
+                }
+            }
+            if let Ok(mut allowed) = self.shared.gl_present_allowed.lock() {
+                *allowed = true;
+            }
+            self.revealed = true;
+            self.mapped = true;
+            // Trigger a fresh frame on Clay's raster thread so a new buffer is committed to
+            // map the configured surface immediately.
+            self.update_metrics(
+                dylib,
+                self.surface.logical_width,
+                self.surface.logical_height,
+                self.scale,
+            );
+        } else {
+            let mut unmapped = false;
+            if let Ok(mut allowed) = self.shared.gl_present_allowed.lock() {
+                *allowed = false;
+                if self.mapped
+                    || (!self.needs_reconfigure
+                        && self.shared.first_gl_frame_presented.load(Ordering::Acquire))
+                {
+                    self.surface.unmap();
+                    self.needs_reconfigure = true;
+                    self.mapped = false;
+                    unmapped = true;
+                }
+            }
+            self.revealed = true;
+            if unmapped && let Some(session) = session {
+                session.flush();
+            }
         }
     }
 
     fn request_resize(&mut self, dylib: &LynxDylib, width: f64, height: f64) {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        if self.surface_detached {
+            self.surface.logical_width = width;
+            self.surface.logical_height = height;
             return;
         }
         self.surface.set_size_and_commit(width, height);
@@ -1742,9 +1868,15 @@ impl LayerShellWindow {
         if let Some(session) = session {
             session.remove_surface_state(host_id, &self.surface.wl_surface.id());
             self.surface.destroy();
+            for (_, old) in self.retired_surfaces.drain(..) {
+                old.destroy();
+            }
             session.flush();
         } else {
             self.surface.destroy();
+            for (_, old) in self.retired_surfaces.drain(..) {
+                old.destroy();
+            }
         }
         if let Some(on_close) = self.on_close.take() {
             on_close();
@@ -2084,10 +2216,11 @@ impl LinuxDesktopApp {
             self.layer_shell = Some(session);
         }
         let session = self.layer_shell.as_mut().expect("layer shell initialized");
+        let namespace = wayland_app_id();
         let surface = session
             .create_surface(
                 id,
-                wayland_app_id(),
+                namespace.clone(),
                 config.width,
                 config.height,
                 anchor,
@@ -2168,6 +2301,16 @@ impl LinuxDesktopApp {
                 revealed: false,
                 desired_visible: true,
                 mapped: false,
+                needs_reconfigure: false,
+                namespace: wayland_app_id(),
+                anchor: config.overlay_anchor.unwrap_or(crate::OverlayAnchor::new(
+                    crate::ScreenAnchor::Bottom,
+                    0.0,
+                    0.0,
+                )),
+                focusable: config.focusable,
+                surface_detached: false,
+                retired_surfaces: Vec::new(),
             },
         );
         Ok(())
@@ -2423,7 +2566,7 @@ impl LinuxDesktopApp {
         self.layer_shell.take();
     }
 
-    fn dispatch_layer_shell(&mut self, event_loop: &ActiveEventLoop) {
+    fn dispatch_layer_shell(&mut self, _event_loop: &ActiveEventLoop) {
         let Some(outcome) = self.layer_shell.as_mut().map(|s| s.dispatch()) else {
             return;
         };
@@ -2451,7 +2594,63 @@ impl LinuxDesktopApp {
             }
         }
         for host_id in outcome.closed {
-            self.close_window(event_loop, host_id);
+            self.handle_layer_surface_closed(host_id);
+        }
+        if outcome.outputs_changed {
+            let detached_ids: Vec<u64> = self
+                .layer_windows
+                .iter()
+                .filter_map(|(&id, w)| w.surface_detached.then_some(id))
+                .collect();
+            for host_id in detached_ids {
+                self.try_reattach_layer_window(host_id);
+            }
+        }
+    }
+
+    fn handle_layer_surface_closed(&mut self, host_id: u64) {
+        if let Some(win) = self.layer_windows.get_mut(&host_id) {
+            // Stop EGL swaps before tearing down the compositor-closed layer role, and keep the
+            // process + view state alive so the overlay reattaches when an output returns.
+            if let Ok(mut allowed) = win.shared.gl_present_allowed.lock() {
+                *allowed = false;
+            }
+            win.surface_detached = true;
+            win.mapped = false;
+            win.needs_reconfigure = false;
+        }
+        self.try_reattach_layer_window(host_id);
+    }
+
+    fn try_reattach_layer_window(&mut self, host_id: u64) {
+        let Some(session) = self.layer_shell.as_mut() else {
+            return;
+        };
+        if !session.has_outputs() {
+            return;
+        }
+        let Some(win) = self.layer_windows.get_mut(&host_id) else {
+            return;
+        };
+        if !win.surface_detached {
+            return;
+        }
+
+        if let Err(err) = win.recreate_surface_and_rebind(session) {
+            eprintln!("[lynx-host] deferred overlay reattach failed: {err}");
+            return;
+        }
+        if win.desired_visible {
+            if let Ok(mut allowed) = win.shared.gl_present_allowed.lock() {
+                *allowed = true;
+            }
+            win.mapped = true;
+            win.update_metrics(
+                &self.dylib,
+                win.surface.logical_width,
+                win.surface.logical_height,
+                win.scale,
+            );
         }
     }
 
@@ -2499,10 +2698,7 @@ impl LinuxDesktopApp {
                     if let Some(win) = self.windows.get_mut(&id) {
                         win.set_visible(visible);
                     } else if let Some(win) = self.layer_windows.get_mut(&id) {
-                        win.set_visible(&self.dylib, visible);
-                        if let Some(session) = self.layer_shell.as_ref() {
-                            session.flush();
-                        }
+                        win.set_visible(&self.dylib, self.layer_shell.as_mut(), visible);
                     }
                 }
                 HostCommand::Resize { id, width, height } => {
@@ -2623,7 +2819,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     }
                 } else if let Some(win) = self.layer_windows.get_mut(&host_id) {
                     if !win.revealed {
-                        win.reveal_first_frame();
+                        win.reveal_first_frame(self.layer_shell.as_ref());
                     }
                     self.dispatch_layer_shell(event_loop);
                 }
