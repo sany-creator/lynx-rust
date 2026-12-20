@@ -29,8 +29,8 @@ edition = "2024"
 # Let chains in lynx-dom/lynx-css-build/lynx-host require Rust 1.88.
 rust-version = "1.88"
 license = "Apache-2.0"
-repository = "https://github.com/ykai55/lynx-rust"
-homepage = "https://github.com/ykai55/lynx-rust"
+repository = "https://github.com/sany-creator/lynx-rust"
+homepage = "https://github.com/sany-creator/lynx-rust"
 publish = false
 
 [workspace.dependencies]

@@ -92,7 +92,7 @@ jobs:
             lynx-wasm \
             lynx-host
           do
-            code="$(curl -sS -A "lynx-rust-ci (https://github.com/ykai55/lynx-rust)" \
+            code="$(curl -sS -A "lynx-rust-ci (https://github.com/sany-creator/lynx-rust)" \
               -o /dev/null -w "%{http_code}" \
               "https://crates.io/api/v1/crates/${crate}/${workspace_version}")"
             if [ "$code" = "200" ]; then

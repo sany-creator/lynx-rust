@@ -8,7 +8,7 @@ use lynx_build_support::{
     workspace_root,
 };
 
-const DEFAULT_SDK_REPO: &str = "ykai55/lynx-rust";
+const DEFAULT_SDK_REPO: &str = "sany-creator/lynx-rust";
 const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-1e73d636";
 const MACOS_ARM64_ASSET: &str = "lynx-sdk-macos-arm64.tar.gz";
 const MACOS_ARM64_SHA256: &str = "90b3126115965411cc2054d41f4b08cf03fb836d0d7346e7ccfc11bc5d97b41b";

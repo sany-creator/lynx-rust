@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly ROOT_DIR
 
-REPO="${LYNX_SDK_REPO:-ykai55/lynx-rust}"
+REPO="${LYNX_SDK_REPO:-sany-creator/lynx-rust}"
 PLATFORM=""
 TAG_OVERRIDE=""
 FORCE=0
@@ -22,7 +22,7 @@ Usage: scripts/fetch-lynx-sdk.sh [options]
 Options:
   --platform <macos|linux|windows|android|all>  Platform to fetch (default: host platform)
   --tag <tag>                           Override computed SDK tag
-  --repo <owner/name>                   GitHub repository (default: ykai55/lynx-rust)
+  --repo <owner/name>                   GitHub repository (default: sany-creator/lynx-rust)
   --force                               Re-download even if already cached locally
   -h, --help                            Show this help
 EOF

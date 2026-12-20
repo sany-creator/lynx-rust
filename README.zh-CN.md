@@ -139,7 +139,7 @@ fn main() {
 克隆仓库（无需初始化 `third_party/lynx`）：
 
 ```bash
-git clone https://github.com/ykai55/lynx-rust.git
+git clone https://github.com/sany-creator/lynx-rust.git
 cd lynx-rust
 git submodule update --init --depth 1 third_party/wasm-micro-runtime
 ```
