@@ -5,6 +5,10 @@
 //! pipeline mirror the Linux backend, while the dynamic library loader, monotonic clock and
 //! window creation use Win32-specific implementations.
 
+mod layered;
+mod presentation;
+
+use presentation::Plan;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -26,6 +30,7 @@ use winit::event_loop::{
     ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy, OwnedDisplayHandle,
 };
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::{
@@ -788,6 +793,7 @@ enum HostCommand {
     Open {
         id: u64,
         config: Box<WindowConfig>,
+        plan: Plan,
         page: BoxedMountable,
     },
     Replace {
@@ -1189,9 +1195,26 @@ fn map_cursor_icon(cursor_type: c_int) -> CursorIcon {
     }
 }
 
+enum Surface {
+    Opaque(softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>),
+    Alpha(layered::LayeredSurface),
+}
+
+#[derive(Default)]
+struct Visibility {
+    requested: bool,
+    shown: bool,
+}
+
+impl Visibility {
+    fn needs_reveal(&self, frame_ready: bool) -> bool {
+        self.requested && !self.shown && frame_ready
+    }
+}
+
 struct WindowsWindow {
     window: Arc<Window>,
-    surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
+    surface: Surface,
     shared: Arc<WindowShared>,
     windowless_renderer: *mut LynxWindowlessRendererOpaque,
     lynx_view: *mut LynxViewOpaque,
@@ -1203,9 +1226,8 @@ struct WindowsWindow {
     pointer_added: bool,
     cursor_pos: (f64, f64),
     pressed_buttons: i64,
-    revealed: bool,
-    overlay: Option<crate::OverlayAnchor>,
-    visible: bool,
+    plan: Plan,
+    visibility: Visibility,
 }
 
 impl WindowsWindow {
@@ -1265,6 +1287,11 @@ impl WindowsWindow {
             (dylib.view_update_screen_metrics_v2)(self.lynx_view, logical_w, logical_h, s);
             (dylib.view_set_frame)(self.lynx_view, &x, &y, &logical_w, &logical_h);
         }
+        if self.visibility.requested
+            && let Err(err) = self.place(false)
+        {
+            eprintln!("[lynx-host] failed to reposition window: {err}");
+        }
         self.window.request_redraw();
     }
 
@@ -1274,65 +1301,85 @@ impl WindowsWindow {
         })
     }
 
-    fn reveal_first_frame(&mut self) {
-        if self.overlay.is_some() || !self.visible {
-            return;
+    fn place(&self, showing: bool) -> std::io::Result<()> {
+        if let Some(anchor) = self.plan.anchor {
+            presentation::place(&self.window, anchor, showing)?;
         }
-        if self.revealed {
-            return;
+        Ok(())
+    }
+
+    fn set_visible(&mut self, visible: bool) -> std::io::Result<()> {
+        if !visible {
+            if self.visibility.shown {
+                self.plan.set_visible(&self.window, false)?;
+            }
+            self.visibility = Visibility::default();
+            return Ok(());
         }
-        if !self.has_software_frame() {
-            return;
+        if self.visibility.shown {
+            return Ok(());
         }
-        self.revealed = true;
+        if !self.visibility.requested {
+            self.place(true)?;
+            self.visibility.requested = true;
+        }
+        self.redraw()
+    }
+
+    fn redraw(&mut self) -> std::io::Result<()> {
+        if !self.visibility.requested || !self.has_software_frame() {
+            return Ok(());
+        }
+        let ready = self.present_frame()?;
+        if !self.visibility.needs_reveal(ready) {
+            return Ok(());
+        }
+        // Opaque windows may need another paint once mapped. A layered window
+        // already has a complete composited image before it is shown.
         let hwnd = window_hwnd(&self.window);
-        // Keep the window cloaked by DWM while it is mapped and painted; otherwise
-        // `ShowWindow` makes the blank client area composited before the first
-        // `WM_PAINT`/softbuffer present arrives. Once the mapped window surface holds
-        // the software frame, uncloaking reveals it directly with no white/black flash.
-        let cloaked = set_dwm_cloak(hwnd, true);
-        self.window.set_visible(true);
-        self.present_frame();
-        self.window.request_redraw();
+        let cloaked = !self.plan.alpha && set_dwm_cloak(hwnd, true);
+        let result = self.plan.set_visible(&self.window, true);
+        if result.is_ok() {
+            self.visibility.shown = true;
+            if !self.plan.alpha {
+                if let Err(err) = self.present_frame() {
+                    eprintln!("[lynx-host] failed to paint mapped window: {err}");
+                }
+                self.window.request_redraw();
+            }
+        }
         if cloaked {
             set_dwm_cloak(hwnd, false);
         }
+        result
     }
 
-    fn present_frame(&mut self) -> bool {
-        if let Some(anchor) = self.overlay {
-            if !self.visible {
-                return false;
-            }
-            if let Ok(fb) = self.shared.frame.lock() {
-                return layered::present(
+    fn present_frame(&mut self) -> std::io::Result<bool> {
+        let surface = match &mut self.surface {
+            Surface::Alpha(surface) => {
+                let size = self.window.inner_size();
+                return surface.present(
                     window_hwnd(&self.window),
-                    &fb.pixels,
-                    fb.width,
-                    fb.height,
-                    anchor,
-                    self.scale,
+                    &self.shared.frame,
+                    size.width,
+                    size.height,
                 );
             }
-            return false;
-        }
-        let Some(surface) = self.surface.as_mut() else {
-            return false;
+            Surface::Opaque(surface) => surface,
         };
         let size = self.window.inner_size();
         let Some(surf_w) = NonZeroU32::new(size.width) else {
-            return false;
+            return Ok(false);
         };
         let Some(surf_h) = NonZeroU32::new(size.height) else {
-            return false;
+            return Ok(false);
         };
-        if let Err(err) = surface.resize(surf_w, surf_h) {
-            eprintln!("[lynx-host] softbuffer resize failed: {err}");
-            return false;
-        }
-        let Ok(mut buffer) = surface.buffer_mut() else {
-            return false;
-        };
+        surface
+            .resize(surf_w, surf_h)
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        let mut buffer = surface
+            .buffer_mut()
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         let dst_w = size.width as usize;
         let dst_h = size.height as usize;
 
@@ -1355,11 +1402,10 @@ impl WindowsWindow {
                 buffer.fill(self.background_rgb);
             }
         }
-        if let Err(err) = buffer.present() {
-            eprintln!("[lynx-host] softbuffer present failed: {err}");
-            return false;
-        }
-        true
+        buffer
+            .present()
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(true)
     }
 
     fn teardown(mut self, dylib: &LynxDylib) {
@@ -1390,170 +1436,52 @@ impl WindowsWindow {
     }
 }
 
-mod layered {
-    use crate::{OverlayAnchor, ScreenAnchor::*};
-    use std::ptr::null_mut;
-    use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
-    pub fn prepare(w: HWND) {
-        unsafe {
-            let flags = GetWindowLongW(w, GWL_EXSTYLE) as u32;
-            SetWindowLongW(
-                w,
-                GWL_EXSTYLE,
-                ((flags & !WS_EX_APPWINDOW)
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT) as i32,
-            );
-        }
-    }
-    pub fn hide(w: HWND) {
-        unsafe {
-            ShowWindow(w, SW_HIDE);
-        }
-    }
-    pub fn present(
-        w: HWND,
-        pixels: &[u32],
-        width: usize,
-        height: usize,
-        a: OverlayAnchor,
-        scale: f64,
-    ) -> bool {
-        if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
-            return false;
-        }
-        // SAFETY: DIB is top-down BGRA, with one u32 per pixel. Restore
-        // the selected object before releasing the bitmap and DC.
-        unsafe {
-            let mut mi: MONITORINFO = std::mem::zeroed();
-            mi.cbSize = std::mem::size_of::<MONITORINFO>() as _;
-            if GetMonitorInfoW(
-                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY),
-                &mut mi,
-            ) == 0
-            {
-                return false;
-            }
-            let r = mi.rcWork;
-            let size = SIZE {
-                cx: width as i32,
-                cy: height as i32,
-            };
-            let dx = (a.offset_x * scale) as i32;
-            let dy = (a.offset_y * scale) as i32;
-            let pos = POINT {
-                x: match a.point {
-                    TopLeft | Left | BottomLeft => r.left + dx,
-                    TopRight | Right | BottomRight => r.right - size.cx - dx,
-                    _ => (r.left + r.right - size.cx) / 2 + dx,
-                },
-                y: match a.point {
-                    TopLeft | Top | TopRight => r.top + dy,
-                    BottomLeft | Bottom | BottomRight => r.bottom - size.cy - dy,
-                    _ => (r.top + r.bottom - size.cy) / 2 + dy,
-                },
-            };
-            let mut info: BITMAPINFO = std::mem::zeroed();
-            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as _;
-            info.bmiHeader.biWidth = size.cx;
-            info.bmiHeader.biHeight = -size.cy;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            let dc = CreateCompatibleDC(null_mut());
-            if dc.is_null() {
-                return false;
-            }
-            let mut bits = null_mut();
-            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bmp.is_null() {
-                DeleteDC(dc);
-                return false;
-            }
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
-            let prev = SelectObject(dc, bmp);
-            let blend = BLENDFUNCTION {
-                BlendOp: 0,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: 1,
-            };
-            let ok = UpdateLayeredWindow(
-                w,
-                null_mut(),
-                &pos,
-                &size,
-                dc,
-                &POINT { x: 0, y: 0 },
-                0,
-                &blend,
-                ULW_ALPHA,
-            ) != 0;
-            SelectObject(dc, prev);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            if ok && IsWindowVisible(w) == 0 {
-                SetWindowPos(
-                    w,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
-                );
-            }
-            ok
-        }
-    }
-}
 struct WindowsPlatformApp {
     proxy: EventLoopProxy<WindowsEvent>,
     commands: Arc<Mutex<VecDeque<HostCommand>>>,
 }
 
+impl WindowsPlatformApp {
+    fn enqueue(&self, command: HostCommand) -> Result<(), Error> {
+        let mut commands = self
+            .commands
+            .lock()
+            .map_err(|_| Error::new(Status::HostError, "Windows command queue unavailable"))?;
+        commands.push_back(command);
+        drop(commands);
+        self.proxy
+            .send_event(WindowsEvent::Wake)
+            .map_err(|_| Error::new(Status::HostError, "Windows event loop closed"))
+    }
+}
+
 impl PlatformApp for WindowsPlatformApp {
     fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
-        if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(HostCommand::Visible(id, visible));
-        }
-        let _ = self.proxy.send_event(WindowsEvent::Wake);
-        Ok(())
+        self.enqueue(HostCommand::Visible(id, visible))
     }
+
     fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities::WINDOW
-            .union(HostCapabilities::DIALOG)
-            .union(HostCapabilities::SHEET)
-            .union(HostCapabilities::HEADLESS)
-            .union(HostCapabilities::MULTI_WINDOW)
+        presentation::capabilities()
     }
 
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
-        if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(HostCommand::Open {
-                id,
-                config: Box::new(config),
-                page,
-            });
-        }
-        let _ = self.proxy.send_event(WindowsEvent::Wake);
-        Ok(())
+        let plan = Plan::resolve(&config)?;
+        self.enqueue(HostCommand::Open {
+            id,
+            config: Box::new(config),
+            plan,
+            page,
+        })
     }
 
     fn replace(&self, id: u64, page: BoxedMountable) -> Result<(), Error> {
-        if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(HostCommand::Replace { id, page });
-        }
-        let _ = self.proxy.send_event(WindowsEvent::Wake);
-        Ok(())
+        self.enqueue(HostCommand::Replace { id, page })
     }
 
     fn close(&self, id: u64) {
-        if let Ok(mut queue) = self.commands.lock() {
-            queue.push_back(HostCommand::Close { id });
+        if let Err(err) = self.enqueue(HostCommand::Close { id }) {
+            eprintln!("[lynx-host] failed to close Windows window {id}: {err}");
         }
-        let _ = self.proxy.send_event(WindowsEvent::Wake);
     }
 }
 
@@ -1580,6 +1508,7 @@ impl WindowsDesktopApp {
         event_loop: &ActiveEventLoop,
         id: u64,
         config: WindowConfig,
+        plan: Plan,
         page: BoxedMountable,
     ) -> Result<(), Error> {
         let mut attrs = WindowAttributes::default()
@@ -1592,6 +1521,11 @@ impl WindowsDesktopApp {
         match config.presentation {
             WindowPresentation::Window => {
                 attrs = attrs.with_resizable(config.resizable);
+                if plan.anchor.is_some() {
+                    attrs = attrs
+                        .with_window_level(WindowLevel::AlwaysOnTop)
+                        .with_skip_taskbar(true);
+                }
             }
             WindowPresentation::Dialog => {
                 attrs = attrs
@@ -1622,11 +1556,11 @@ impl WindowsDesktopApp {
             )
         })?);
 
-        let overlay = config
-            .overlay_anchor
-            .filter(|_| config.transparent && !config.focusable);
-        if overlay.is_some() {
-            layered::prepare(window_hwnd(&window));
+        plan.prepare(&window)
+            .map_err(|err| Error::new(Status::HostError, format!("window style: {err}")))?;
+        if let Some(anchor) = plan.anchor {
+            presentation::place(&window, anchor, true)
+                .map_err(|err| Error::new(Status::HostError, format!("window placement: {err}")))?;
         }
         let scale = window.scale_factor().max(1.0);
         let inner_size = window.inner_size();
@@ -1641,27 +1575,31 @@ impl WindowsDesktopApp {
             config.height
         };
 
-        let ctx = match self.softbuffer_ctx.as_ref() {
-            Some(ctx) => ctx,
-            None => {
-                let created =
-                    softbuffer::Context::new(event_loop.owned_display_handle()).map_err(|err| {
-                        Error::new(
-                            Status::HostError,
-                            format!("failed to create softbuffer context: {err}"),
-                        )
-                    })?;
-                self.softbuffer_ctx.insert(created)
-            }
+        let surface = if plan.alpha {
+            Surface::Alpha(layered::LayeredSurface::default())
+        } else {
+            let ctx = match self.softbuffer_ctx.as_ref() {
+                Some(ctx) => ctx,
+                None => {
+                    let created = softbuffer::Context::new(event_loop.owned_display_handle())
+                        .map_err(|err| {
+                            Error::new(
+                                Status::HostError,
+                                format!("failed to create softbuffer context: {err}"),
+                            )
+                        })?;
+                    self.softbuffer_ctx.insert(created)
+                }
+            };
+            Surface::Opaque(
+                softbuffer::Surface::new(ctx, Arc::clone(&window)).map_err(|err| {
+                    Error::new(
+                        Status::HostError,
+                        format!("failed to create softbuffer surface: {err}"),
+                    )
+                })?,
+            )
         };
-        let surface = Some(
-            softbuffer::Surface::new(ctx, Arc::clone(&window)).map_err(|err| {
-                Error::new(
-                    Status::HostError,
-                    format!("failed to create softbuffer surface: {err}"),
-                )
-            })?,
-        );
 
         let shared = Arc::new(WindowShared {
             host_id: id,
@@ -1669,7 +1607,7 @@ impl WindowsDesktopApp {
             tasks: Arc::clone(&self.tasks),
             proxy: self.proxy.clone(),
             frame: Mutex::new(FrameBuffer {
-                alpha: overlay.is_some(),
+                alpha: plan.alpha,
                 ..Default::default()
             }),
             clipboard_buf: Mutex::new(CString::default()),
@@ -1757,7 +1695,7 @@ impl WindowsDesktopApp {
             unsafe { set_icu(builder, c_icu.as_ptr()) };
         }
 
-        if let Some(bg) = config.background_color
+        if let Some(bg) = config.background_color.or(plan.alpha.then_some(0))
             && let Some(set_bg) = self.dylib.view_builder_set_default_background_color
         {
             unsafe { set_bg(builder, bg) };
@@ -1834,13 +1772,17 @@ impl WindowsDesktopApp {
                 pointer_added: false,
                 cursor_pos: (0.0, 0.0),
                 pressed_buttons: 0,
-                revealed: false,
-                overlay,
-                visible: true,
+                plan,
+                visibility: Visibility {
+                    requested: true,
+                    shown: false,
+                },
             },
         );
         self.winit_to_host.insert(winit_id, id);
-        self.last_focused_host_id = Some(id);
+        if plan.focusable && plan.anchor.is_none() {
+            self.last_focused_host_id = Some(id);
+        }
         Ok(())
     }
 
@@ -1848,7 +1790,12 @@ impl WindowsDesktopApp {
         let parent = self
             .last_focused_host_id
             .and_then(|id| self.windows.get(&id))
-            .or_else(|| self.windows.values().next())?;
+            .filter(|win| win.plan.anchor.is_none() && win.plan.focusable)
+            .or_else(|| {
+                self.windows
+                    .values()
+                    .find(|win| win.plan.anchor.is_none() && win.plan.focusable)
+            })?;
         let pos = parent.window.outer_position().ok()?;
         let size = parent.window.inner_size();
         let scale = parent.scale.max(1.0);
@@ -1866,7 +1813,12 @@ impl WindowsDesktopApp {
         let winit_id = win.window.id();
         self.winit_to_host.remove(&winit_id);
         if self.last_focused_host_id == Some(id) {
-            self.last_focused_host_id = self.windows.keys().copied().max();
+            self.last_focused_host_id = self
+                .windows
+                .iter()
+                .filter(|(_, w)| w.plan.focusable && w.plan.anchor.is_none())
+                .map(|(id, _)| *id)
+                .max();
         }
         win.teardown(&self.dylib);
         if self.startup_completed && self.windows.is_empty() {
@@ -1898,20 +1850,19 @@ impl WindowsDesktopApp {
             };
             match cmd {
                 HostCommand::Visible(id, visible) => {
-                    if let Some(win) = self.windows.get_mut(&id) {
-                        win.visible = visible;
-                        if !visible {
-                            win.window.set_visible(false);
-                            layered::hide(window_hwnd(&win.window));
-                        } else if win.overlay.is_some() {
-                            win.present_frame();
-                        } else {
-                            win.window.set_visible(true);
-                        }
+                    if let Some(win) = self.windows.get_mut(&id)
+                        && let Err(err) = win.set_visible(visible)
+                    {
+                        eprintln!("[lynx-host] visibility change failed for {id}: {err}");
                     }
                 }
-                HostCommand::Open { id, config, page } => {
-                    if let Err(err) = self.open_window(event_loop, id, *config, page) {
+                HostCommand::Open {
+                    id,
+                    config,
+                    plan,
+                    page,
+                } => {
+                    if let Err(err) = self.open_window(event_loop, id, *config, plan, page) {
                         eprintln!("[lynx-host] failed to open Windows window {id}: {err}");
                         if self.startup_completed && self.windows.is_empty() {
                             self.exit_code = 1;
@@ -2009,11 +1960,10 @@ impl ApplicationHandler<WindowsEvent> for WindowsDesktopApp {
             }
             WindowsEvent::Redraw(host_id) => {
                 if let Some(win) = self.windows.get_mut(&host_id) {
-                    // Present immediately as well as requesting a redraw: a hidden window may
-                    // not receive WM_PAINT, and we want the first rendered frame to be committed
-                    // to the surface before `reveal_first_frame` shows the window.
-                    win.present_frame();
-                    win.reveal_first_frame();
+                    // Hidden windows may not receive WM_PAINT.
+                    if let Err(err) = win.redraw() {
+                        eprintln!("[lynx-host] present failed for {host_id}: {err}");
+                    }
                 }
             }
             WindowsEvent::SetCursor(host_id, icon) => {
@@ -2055,7 +2005,13 @@ impl ApplicationHandler<WindowsEvent> for WindowsDesktopApp {
                 return;
             }
             WindowEvent::Focused(true) => {
-                self.last_focused_host_id = Some(host_id);
+                if self
+                    .windows
+                    .get(&host_id)
+                    .is_some_and(|w| w.plan.anchor.is_none() && w.plan.focusable)
+                {
+                    self.last_focused_host_id = Some(host_id);
+                }
             }
             WindowEvent::Resized(size) => {
                 if let Some(win) = self.windows.get_mut(&host_id) {
@@ -2070,9 +2026,10 @@ impl ApplicationHandler<WindowsEvent> for WindowsDesktopApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(win) = self.windows.get_mut(&host_id) {
-                    win.present_frame();
-                    win.reveal_first_frame();
+                if let Some(win) = self.windows.get_mut(&host_id)
+                    && let Err(err) = win.redraw()
+                {
+                    eprintln!("[lynx-host] present failed for {host_id}: {err}");
                 }
             }
             WindowEvent::CursorEntered { .. } => {
@@ -2828,6 +2785,19 @@ mod tests {
             K_COLOR_TYPE_RGBA_8888
         ));
         assert_eq!(fb.pixels, vec![0x0012_3456, 0x00AB_CDEF]);
+    }
+
+    #[test]
+    fn visibility_waits_for_a_presented_frame_and_honors_hide() {
+        let mut state = Visibility::default();
+        assert!(!state.needs_reveal(true));
+        state.requested = true;
+        assert!(!state.needs_reveal(false));
+        assert!(state.needs_reveal(true));
+        state.shown = true;
+        assert!(!state.needs_reveal(true));
+        state = Visibility::default();
+        assert!(!state.needs_reveal(true));
     }
 
     #[test]

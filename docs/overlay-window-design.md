@@ -48,8 +48,16 @@ Platform mapping:
 | **Linux (Wayland with `zwlr_layer_shell_v1`)** *(planned backend)* | `point` → layer-shell edge anchor bits; `(offset_x, offset_y)` → margin; `exclusive_zone = 0` | `Layer::Overlay` + `KeyboardInteractivity::None` |
 | **Linux (Mutter / X11 fallback, current)** | `resolve_top_left()` against primary monitor (applied on X11; Wayland ignores `xdg_toplevel` self-positioning) | `WindowLevel::AlwaysOnTop`, `OVERLAY`/`NON_ACTIVATING` kept `false` |
 | **macOS** *(planned)* | `resolve_top_left()` against `NSScreen.visibleFrame` (bottom-left origin conversion) | `NSPanel` (`NonactivatingPanel`, `CanJoinAllSpaces`) |
-| **Windows** *(planned)* | `resolve_top_left()` against `MONITORINFO.rcWork` | `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST` |
+| **Windows** | Resolve against the foreground monitor work area on show, using its DPI | Anchors select a topmost tool window. Keyboard activation and per-pixel alpha are independent. |
 | **Android** *(planned)* | `Gravity` + `(offset_x, offset_y)` | `TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE` |
+
+### Windows configuration
+
+- A screen anchor applies to ordinary windows only. Windows rejects anchored dialogs and sheets before queueing a window request so their placement remains unambiguous.
+- Per-pixel transparency requires a borderless window (`with_decorations(false)`). The native layered surface supplies the whole window. With decorations enabled, requesting transparency returns `Unsupported`. An explicit background color still takes precedence over the clear default.
+- `with_focusable(false)` prevents activation on show and update. Visible content remains interactive. Fully transparent pixels use native layered-window hit testing.
+- Showing an anchored window selects the foreground monitor again. Resizing or changing DPI reflows it on its own monitor. Ordinary redraws never change which screen it occupies.
+- Run `cargo test -p lynx-host --lib isolated_layered_window_lifecycle -- --ignored` on Windows with permission to create a separate desktop. It verifies repeated hide/show, frame size checks and bitmap reuse.
 
 ## 4. Why Not a Full-Screen Transparent "Desktop Root" Canvas?
 
