@@ -1,0 +1,18 @@
+[package]
+name = "lynx-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "WAMR Fast-Interp runtime implementing lynx_renderer::Handler for dynamic Wasm pages"
+keywords = ["lynx", "wasm", "wamr", "renderer", "gui"]
+categories = ["gui", "wasm"]
+
+[dependencies]
+lynx-renderer.workspace = true
+
+[build-dependencies]
+lynx-build-support.workspace = true

@@ -1,0 +1,76 @@
+From b06eb68b896f43f1f573658ae31beea1ff744ea0 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 13:10:35 +0800
+Subject: [PATCH] Add Linux symbol export filter for liblynx
+
+---
+ platform/linux/BUILD.gn             |  5 ++++
+ platform/linux/exported_symbols.sym | 40 +++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+)
+ create mode 100644 platform/linux/exported_symbols.sym
+
+diff --git a/platform/linux/BUILD.gn b/platform/linux/BUILD.gn
+index fb985f0..de39bfc 100644
+--- a/platform/linux/BUILD.gn
++++ b/platform/linux/BUILD.gn
+@@ -15,6 +15,11 @@ shared_library("linux") {
+     "epoxy",
+     "rt",
+   ]
++
++  ldflags = [
++    "-Wl,--version-script=" +
++        rebase_path("exported_symbols.sym", root_build_dir),
++  ]
+ }
+ 
+ group("lynx_linux_group") {
+diff --git a/platform/linux/exported_symbols.sym b/platform/linux/exported_symbols.sym
+new file mode 100644
+index 0000000..efa82b2
+--- /dev/null
++++ b/platform/linux/exported_symbols.sym
+@@ -0,0 +1,40 @@
++# These symbols are looked up from within the executable at runtime and must
++# be exported in the dynamic symbol table.
++{
++  global:
++    lynx_background_runtime_*;
++    lynx_env_*;
++    lynx_renderer_*;
++    lynx_value_*;
++    lynx_view_*;
++    lynx_group_*;
++    lynx_harmony_module_*;
++    lynx_load_meta_*;
++    lynx_native_module_*;
++    lynx_native_view_*;
++    lynx_template_bundle_*;
++    lynx_template_data_*;
++    lynx_update_meta_*;
++    lynx_resource_*;
++    lynx_generic_resource_fetcher_*;
++    lynx_runtime_lifecycle_observer_*;
++    lynx_service_*;
++    lynx_http_*;
++    lynx_security_service_*;
++    lynx_extension_module_*;
++    lynx_vsync_observer_*;
++    lynx_vsync_monitor_*;
++    lynx_napi_*;
++    lynx_event_reporter_service_*;
++    lynx_free*;
++    lynx_malloc*;
++    lynx_strdup*;
++    lynx_trace_*;
++    lynx_trail_service_*;
++    lynx_log_*;
++    lynx_windowless_*;
++    # weak-node-api symbols
++    napi*_weak;
++  local:
++    *;
++};
+-- 
+2.56.112
+

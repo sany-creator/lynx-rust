@@ -1,0 +1,764 @@
+#!/usr/bin/env bash
+# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay), Linux (Clay),
+# Windows (Clay, via Git Bash), and/or Android.
+# Shared by GitHub Actions (`.github/workflows/build-lynx-sdk.yml`) and local developers
+# who modify `third_party/lynx` or `patches/lynx/`.
+#
+# Output layout:
+#   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/libquick.so,manifest.json}
+#   .deps/lynx-sdk/<TAG>/host-<os>-<arch>/{lynx-cssc[.exe],manifest.json}
+#   .deps/lynx-sdk/current -> <TAG>
+#
+# Optional `--package <dir>` also emits release tarballs:
+#   <dir>/lynx-sdk-macos-arm64.tar.gz
+#   <dir>/lynx-sdk-linux-x86_64.tar.gz
+#   <dir>/lynx-sdk-windows-x64.tar.gz
+#   <dir>/lynx-sdk-android-arm64.tar.gz
+#   <dir>/lynx-cssc-macos-arm64.tar.gz
+#   <dir>/lynx-cssc-linux-x86_64.tar.gz
+#   <dir>/lynx-cssc-windows-x64.tar.gz
+
+set -euo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+readonly ROOT_DIR
+readonly LYNX_SOURCE_DIR="$ROOT_DIR/third_party/lynx"
+readonly HAB_EXECUTABLE="$ROOT_DIR/.deps/android/hab/hab.pex"
+
+PLATFORM=""
+PACKAGE_DIR=""
+SKIP_SYNC=0
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build-lynx-sdk.sh --platform <macos|linux|windows|android|all> [options]
+
+Options:
+  --platform <macos|linux|windows|android|all>  Target platform(s) to build
+  --package <dir>                       Also emit .tar.gz release archives into <dir>
+  --skip-sync                           Skip `hab sync .` (useful for fast local rebuilds)
+  -h, --help                            Show this help
+EOF
+}
+
+while (($# > 0)); do
+  case "$1" in
+    --platform)
+      PLATFORM="${2:-}"
+      shift 2
+      ;;
+    --package)
+      PACKAGE_DIR="${2:-}"
+      shift 2
+      ;;
+    --skip-sync)
+      SKIP_SYNC=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$PLATFORM" in
+  macos|linux|windows|android|all) ;;
+  *)
+    printf 'Invalid or missing --platform (expected macos, linux, windows, android, or all)\n' >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+SDK_TAG="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)"
+LYNX_SHA="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --lynx-sha)"
+PATCHES_HASH="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --patches-hash)"
+readonly LYNX_MAVEN_VERSION="${LYNX_MAVEN_VERSION:-0.0.1-${LYNX_SHA:0:8}}"
+STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
+
+printf '==> Lynx SDK tag: %s\n' "$SDK_TAG"
+
+apply_lynx_patches() {
+  local series="$ROOT_DIR/patches/lynx/series"
+  printf '==> Ensuring patches/lynx/series are applied to third_party/lynx\n'
+  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+    patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
+    patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
+    [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
+    local patch_file="$ROOT_DIR/patches/lynx/$patch_name"
+    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
+      printf '    applying %s\n' "$patch_name"
+      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
+    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
+      printf '    already applied: %s\n' "$patch_name"
+    else
+      printf 'ERROR: failed to apply patch %s\n' "$patch_name" >&2
+      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
+      exit 1
+    fi
+  done <"$series"
+}
+
+hab_file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    printf 'Neither sha256sum nor shasum is available\n' >&2
+    exit 1
+  fi
+}
+
+prepare_hab_windows() {
+  local output="$1"
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/android/hab.lock"
+  local url="https://github.com/lynx-family/habitat/releases/download/${HABITAT_VERSION}/hab.exe"
+  mkdir -p -- "$(dirname -- "$output")"
+  if [[ -f "$output" ]] && [[ "$(hab_file_sha256 "$output")" == "$HABITAT_WINEXE_SHA256" ]]; then
+    printf 'Locked Habitat executable (Windows): %s\n' "$output"
+    return 0
+  fi
+  local temporary="${output}.tmp.$$"
+  curl --fail --location --retry 3 --output "$temporary" "$url"
+  local actual_sha256
+  actual_sha256="$(hab_file_sha256 "$temporary")"
+  if [[ "$actual_sha256" != "$HABITAT_WINEXE_SHA256" ]]; then
+    rm -f -- "$temporary"
+    printf 'Habitat Windows checksum mismatch: expected %s, got %s\n' \
+      "$HABITAT_WINEXE_SHA256" "$actual_sha256" >&2
+    exit 1
+  fi
+  mv -- "$temporary" "$output"
+  chmod +x "$output" 2>/dev/null || true
+  printf 'Locked Habitat executable (Windows): %s\n' "$output"
+}
+
+apply_buildroot_patches() {
+  local series="$ROOT_DIR/patches/lynx-buildroot/series"
+  printf '==> Ensuring patches/lynx-buildroot/series are applied to third_party/lynx/build\n'
+  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
+    patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
+    patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
+    [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
+    local patch_file="$ROOT_DIR/patches/lynx-buildroot/$patch_name"
+    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
+      printf '    applying %s\n' "$patch_name"
+      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
+    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
+      printf '    already applied: %s\n' "$patch_name"
+    else
+      printf 'ERROR: failed to apply buildroot patch %s\n' "$patch_name" >&2
+      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
+      exit 1
+    fi
+  done <"$series"
+}
+
+sync_lynx_deps() {
+  if ((SKIP_SYNC)); then
+    printf '==> Skipping hab sync (--skip-sync)\n'
+    return 0
+  fi
+  local -a extra_args=("$@")
+  printf '==> Materializing Habitat and syncing third_party/lynx dependencies (%s)\n' "${extra_args[*]:-default}"
+  local -a hab_cmd
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local windows_hab="$ROOT_DIR/.deps/lynx-sdk/hab.exe"
+      prepare_hab_windows "$windows_hab"
+      hab_cmd=("$windows_hab")
+      ;;
+    *)
+      "$ROOT_DIR/scripts/prepare-hab.sh" "$HAB_EXECUTABLE"
+      hab_cmd=("$HAB_EXECUTABLE")
+      ;;
+  esac
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    local attempt
+    for attempt in 1 2 3; do
+      if "${hab_cmd[@]}" sync . ${extra_args[@]+"${extra_args[@]}"}; then
+        break
+      fi
+      if ((attempt == 3)); then
+        exit 1
+      fi
+      printf '==> hab sync failed (attempt %d/3), retrying in 5s...\n' "$attempt" >&2
+      sleep 5
+    done
+  )
+}
+
+write_manifest() {
+  local target_dir="$1"
+  local platform_id="$2"
+  cat >"$target_dir/manifest.json" <<EOF
+{
+  "tag": "$SDK_TAG",
+  "platform": "$platform_id",
+  "lynx_sha": "$LYNX_SHA",
+  "patches_sha256": "$PATCHES_HASH",
+  "maven_version": "$LYNX_MAVEN_VERSION"
+}
+EOF
+}
+
+update_current_symlink() {
+  mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
+  if ! ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current" 2>/dev/null; then
+    # Git Bash without symlink privileges falls back to a copied directory.
+    rm -rf -- "$ROOT_DIR/.deps/lynx-sdk/current"
+    cp -R -- "$STAGE_ROOT" "$ROOT_DIR/.deps/lynx-sdk/current"
+  fi
+}
+
+stage_host_cssc() {
+  local platform_id="$1"
+  local src="$2"
+  local binary="$3"
+  [[ -f "$src" ]] || { printf 'Missing %s\n' "$src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/host-${platform_id}"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$src" "$dst/$binary"
+  chmod +x -- "$dst/$binary" 2>/dev/null || true
+  write_manifest "$dst" "host-${platform_id}"
+  printf '==> Staged host %s at %s\n' "$binary" "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-cssc-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" "$binary" manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+build_macos() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    printf 'macOS Clay SDK build requires macOS host\n' >&2
+    exit 1
+  fi
+  local arch
+  arch="$(uname -m)"
+  local platform_id="macos-arm64"
+  if [[ "$arch" == "x86_64" ]]; then
+    platform_id="macos-x86_64"
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+  apply_buildroot_patches
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<'EOF'
+desktop_enable_embedder_layer = true
+enable_clay_standalone = true
+disable_visibility_hidden = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = false
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+skia_use_metal = true
+shell_enable_metal = true
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+use_clang_static_analyzer = false
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = true
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
+enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
+jsengine_type = "quickjs"
+use_flutter_cxx = false
+is_debug = false
+use_primjs_napi = false
+use_weak_suffix_napi = false
+EOF
+
+  printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/clay_macos
+    ninja -C out/clay_macos lynx_shared_library
+  )
+
+  printf '==> Building macOS host lynx-cssc\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/lynx-cssc --args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+    ninja -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc"
+
+  local dylib_src="$out_dir/libLynx.dylib"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$dylib_src" ]] || { printf 'Missing %s\n' "$dylib_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/macos"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$dylib_src" "$dst/libLynx.dylib"
+  strip -x "$dst/libLynx.dylib"
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "$platform_id"
+  stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
+  update_current_symlink
+
+  printf '==> Staged macOS SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" libLynx.dylib icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+publish_android_aar() {
+  local maven_dir="$1"
+  local artifact="$2"
+  local source_aar="$3"
+  local dependencies="$4"
+  local artifact_dir="$maven_dir/org/lynxsdk/lynx/$artifact/$LYNX_MAVEN_VERSION"
+  [[ -f "$source_aar" ]] || { printf 'Missing Android AAR: %s\n' "$source_aar" >&2; exit 1; }
+  mkdir -p -- "$artifact_dir"
+  cp -- "$source_aar" "$artifact_dir/$artifact-$LYNX_MAVEN_VERSION.aar"
+  cat >"$artifact_dir/$artifact-$LYNX_MAVEN_VERSION.pom" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.lynxsdk.lynx</groupId>
+  <artifactId>$artifact</artifactId>
+  <version>$LYNX_MAVEN_VERSION</version>
+  <packaging>aar</packaging>
+  <name>$artifact</name>
+  <description>Prebuilt Lynx Android native-renderer artifact ($SDK_TAG).</description>
+  <dependencies>
+$dependencies
+  </dependencies>
+</project>
+EOF
+}
+
+maven_dep() {
+  cat <<EOF
+    <dependency>
+      <groupId>$1</groupId>
+      <artifactId>$2</artifactId>
+      <version>$3</version>
+      <scope>$4</scope>
+    </dependency>
+EOF
+}
+
+build_android() {
+  apply_lynx_patches
+  sync_lynx_deps
+
+  printf '==> Building Android native-renderer AARs (arm64-v8a)\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    platform/android/gradlew -p platform/android \
+      :ServiceAPI:assembleNoasanRelease \
+      :LynxBase:assembleNoasanRelease \
+      :LynxGfx:assembleNoasanRelease \
+      :LynxTrace:assembleNoasanRelease \
+      :LynxAndroid:assembleNoasanRelease \
+      -Pversion="$LYNX_MAVEN_VERSION" \
+      -PVERSION="$LYNX_MAVEN_VERSION" \
+      -Penable_lite=true \
+      -Penable_lite_production=true \
+      -Penable_lite_keep_lepus_vm=false \
+      -Penable_napi_binding=false \
+      -Penable_lepusng_worklet=false \
+      -Penable_v8=false \
+      -Penable_native_renderer_only=false \
+      -Penable_trace=none \
+      -PbuildLynxDebugSo=true \
+      -Pcompiler_optimization_level=Oz \
+      -PabiList=arm64-v8a \
+      --no-daemon
+  )
+
+  local dst="$STAGE_ROOT/android"
+  local maven_dir="$dst/maven"
+  local jni_dir="$dst/jniLibs/arm64-v8a"
+  rm -rf -- "$dst"
+  mkdir -p -- "$maven_dir" "$jni_dir"
+
+  publish_android_aar "$maven_dir" service-api \
+    "$LYNX_SOURCE_DIR/platform/android/service_api/build/outputs/aar/ServiceAPI-noasan-release.aar" \
+    "$(maven_dep androidx.annotation annotation 1.0.0 runtime)"
+
+  publish_android_aar "$maven_dir" lynx-base \
+    "$LYNX_SOURCE_DIR/base/platform/android/build/outputs/aar/LynxBase-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile)"
+
+  publish_android_aar "$maven_dir" lynx-gfx \
+    "$LYNX_SOURCE_DIR/gfx/platform/android/build/outputs/aar/LynxGfx-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
+
+  publish_android_aar "$maven_dir" lynx-trace \
+    "$LYNX_SOURCE_DIR/base/trace/android/build/outputs/aar/LynxTrace-noasan-release.aar" \
+    "$(maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime)"
+
+  local native_deps
+  native_deps="$({
+    maven_dep org.lynxsdk.lynx lynx-base "$LYNX_MAVEN_VERSION" runtime
+    maven_dep org.lynxsdk.lynx lynx-gfx "$LYNX_MAVEN_VERSION" runtime
+    maven_dep org.lynxsdk.lynx lynx-trace "$LYNX_MAVEN_VERSION" runtime
+    maven_dep androidx.core core 1.1.0 runtime
+    maven_dep org.lynxsdk.lynx service-api "$LYNX_MAVEN_VERSION" compile
+  })"
+  local android_aar="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/outputs/aar/LynxAndroid-noasan-release.aar"
+  local tmp_so
+  tmp_so="$(mktemp)"
+  unzip -p "$android_aar" jni/arm64-v8a/liblynx.so >"$tmp_so"
+  local nm_bin=""
+  if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+    nm_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-nm -type f 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$nm_bin" ]] && command -v llvm-nm >/dev/null 2>&1; then
+    nm_bin="llvm-nm"
+  fi
+  if [[ -n "$nm_bin" ]]; then
+    if ! "$nm_bin" -D "$tmp_so" | grep "lynx_renderer_get_api" >/dev/null; then
+      rm -f -- "$tmp_so"
+      printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
+      exit 1
+    fi
+  elif command -v readelf >/dev/null 2>&1; then
+    if ! readelf --dyn-syms -W "$tmp_so" | grep "lynx_renderer_get_api" >/dev/null; then
+      rm -f -- "$tmp_so"
+      printf 'ERROR: liblynx.so in %s does not export lynx_renderer_get_api\n' "$android_aar" >&2
+      exit 1
+    fi
+  fi
+  rm -f -- "$tmp_so"
+
+  publish_android_aar "$maven_dir" lynx-native-renderer \
+    "$android_aar" \
+    "$native_deps"
+
+  local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
+  [[ -f "$primjs_src/libquick.so" ]] || { printf 'Missing %s\n' "$primjs_src/libquick.so" >&2; exit 1; }
+  cp -- "$primjs_src/libquick.so" "$jni_dir/libquick.so"
+
+  write_manifest "$dst" "android-arm64"
+  update_current_symlink
+
+  printf '==> Staged Android SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-android-arm64.tar.gz"
+    tar -C "$dst" -czf "$archive" maven jniLibs manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+build_linux() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    printf 'Linux Clay SDK build requires Linux host\n' >&2
+    exit 1
+  fi
+  local arch
+  arch="$(uname -m)"
+  local target_cpu="x64"
+  local platform_id="linux-x86_64"
+  if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
+    target_cpu="arm64"
+    platform_id="linux-arm64"
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+  apply_buildroot_patches
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_linux"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<EOF
+target_cpu = "$target_cpu"
+enable_clay_standalone = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = false
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+use_clang_static_analyzer = false
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = true
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
+enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
+jsengine_type = "quickjs"
+use_flutter_cxx = true
+is_debug = false
+use_primjs_napi = false
+use_weak_suffix_napi = false
+EOF
+
+  printf '==> Building Linux Clay liblynx.so (%s)\n' "$platform_id"
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/clay_linux --root-target=//platform/linux:linux
+    ninja -C out/clay_linux platform/linux:linux
+  )
+
+  printf '==> Building Linux host lynx-cssc\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    gn gen out/lynx-cssc --args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+    ninja -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc"
+
+  local lib_src="$out_dir/liblynx.so"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$lib_src" ]] || { printf 'Missing %s\n' "$lib_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/linux"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$lib_src" "$dst/liblynx.so"
+  if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "$dst/liblynx.so"
+  fi
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "$platform_id"
+  stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
+  update_current_symlink
+
+  printf '==> Staged Linux SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
+    tar -C "$dst" -czf "$archive" liblynx.so icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+
+build_windows() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+      printf 'Windows Clay SDK build requires Windows host with Git Bash\n' >&2
+      exit 1
+      ;;
+  esac
+  local arch
+  arch="$(uname -m)"
+  if [[ "$arch" != "x86_64" && "$arch" != "amd64" ]]; then
+    printf 'Unsupported Windows host architecture: %s (only x86_64 is supported)\n' "$arch" >&2
+    exit 1
+  fi
+
+  apply_lynx_patches
+  sync_lynx_deps --target clay
+  apply_buildroot_patches
+
+  local out_dir="$LYNX_SOURCE_DIR/out/clay_windows"
+  mkdir -p -- "$out_dir"
+  cat >"$out_dir/args.gn" <<'GNARGS'
+target_cpu = "x64"
+desktop_enable_embedder_layer = true
+enable_clay_standalone = true
+disable_visibility_hidden = true
+use_ndk_static_cxx = false
+enable_linker_map = false
+enable_clay = true
+is_headless = true
+skia_enable_flutter_defines = true
+skia_use_dng_sdk = false
+skia_use_sfntly = false
+skia_enable_pdf = false
+skia_enable_svg = false
+enable_svg = false
+skia_enable_skottie = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_expat = false
+skia_use_fontconfig = false
+clay_enable_skshaper = true
+skia_use_icu = true
+skia_gl_standard = ""
+allow_deprecated_api_calls = true
+stripped_symbols = true
+is_official_build = true
+enable_lite = true
+enable_lite_production = true
+enable_embedder_lite = false
+enable_lto = false
+enable_v8 = false
+enable_lepusng_worklet = false
+enable_napi_binding = false
+enable_inspector = false
+enable_inspector_test = false
+enable_logbox = false
+disable_rts_ng = true
+disable_rts_devtool = true
+build_lepus_compile = false
+jsengine_type = "quickjs"
+use_flutter_cxx = true
+is_debug = false
+use_primjs_napi = false
+use_weak_suffix_napi = false
+is_clang = true
+GNARGS
+
+  local gn_exe="$LYNX_SOURCE_DIR/buildtools/gn/gn.exe"
+  local ninja_exe="$LYNX_SOURCE_DIR/buildtools/ninja/ninja.exe"
+  [[ -x "$gn_exe" || -f "$gn_exe" ]] || { printf 'Missing Windows GN at %s\n' "$gn_exe" >&2; exit 1; }
+  [[ -x "$ninja_exe" || -f "$ninja_exe" ]] || { printf 'Missing Windows Ninja at %s\n' "$ninja_exe" >&2; exit 1; }
+
+  printf '==> Building Windows Clay lynx.dll (windows-x64)\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    "$gn_exe" gen out/clay_windows --root-target=//platform/windows:windows
+    "$ninja_exe" -C out/clay_windows platform/windows:windows
+  )
+
+  printf '==> Building Windows host lynx-cssc.exe\n'
+  (
+    cd -- "$LYNX_SOURCE_DIR"
+    set +u
+    # shellcheck disable=SC1091
+    source tools/envsetup.sh
+    set -u
+    "$gn_exe" gen out/lynx-cssc --args='target_cpu="x64" is_debug=false use_flutter_cxx=false is_clang=true enable_unittests=true enable_win_exceptions=true enable_host_tool=true windows_runtime_library_mode="md"'
+    "$ninja_exe" -C out/lynx-cssc lynx-cssc
+  )
+  local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc.exe"
+
+  local dll_src="$out_dir/lynx.dll"
+  local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
+  [[ -f "$dll_src" ]] || { printf 'Missing %s\n' "$dll_src" >&2; exit 1; }
+  [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
+
+  local dst="$STAGE_ROOT/windows"
+  rm -rf -- "$dst"
+  mkdir -p -- "$dst"
+  cp -- "$dll_src" "$dst/lynx.dll"
+  cp -- "$icu_src" "$dst/icudtl.dat"
+  write_manifest "$dst" "windows-x64"
+  stage_host_cssc "windows-x64" "$cssc_src" "lynx-cssc.exe"
+  update_current_symlink
+
+  printf '==> Staged Windows SDK at %s\n' "$dst"
+
+  if [[ -n "$PACKAGE_DIR" ]]; then
+    mkdir -p -- "$PACKAGE_DIR"
+    local archive="$PACKAGE_DIR/lynx-sdk-windows-x64.tar.gz"
+    tar -C "$dst" -czf "$archive" lynx.dll icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$archive"
+  fi
+}
+
+case "$PLATFORM" in
+  macos) build_macos ;;
+  linux) build_linux ;;
+  windows) build_windows ;;
+  android) build_android ;;
+  all)
+    case "$(uname -s)" in
+      Darwin) build_macos ;;
+      MINGW*|MSYS*|CYGWIN*) build_windows ;;
+      *) build_linux ;;
+    esac
+    build_android
+    ;;
+esac

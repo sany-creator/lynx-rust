@@ -1,0 +1,39 @@
+From 4c6e0b2ee5f4292e57585ea5bc831fb2a28ee001 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 13:05:39 +0800
+Subject: [PATCH] Enable Oz and ThinLTO for Linux release builds
+
+---
+ build/config/compiler/BUILD.gn | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 012d8a9..c1203c3 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -1098,6 +1098,22 @@ config("optimize") {
+       # Refer to https://releases.llvm.org/7.0.0/tools/lld/docs/ReleaseNotes.html
+       lto_ldflags += ["-O2"]
+     }
++  } else if (is_linux) {
++    if (enable_optimize_with_O2) {
++      cflags = [ "-O2" ]
++    } else {
++      cflags = [ "-Oz" ]
++    }
++    cflags += common_optimize_on_cflags  # Favor size over speed.
++    cflags += [ "-faddrsig" ]
++    if (enable_lto) {
++      lto_flags += [ "-flto=thin" ]
++      lto_ldflags += [
++        "-O2",
++        "-fuse-ld=lld",
++        "-Wl,--icf=all",
++      ]
++    }
+   } else {
+     cflags = [ "-O2" ] + common_optimize_on_cflags
+   }
+-- 
+2.56.112
+

@@ -1,0 +1,15 @@
+[package]
+name = "lynx-renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Safe, zero-shadow-DOM Rust API over the Lynx Native Renderer C ABI"
+keywords = ["lynx", "renderer", "gui", "ui", "cross-platform"]
+categories = ["gui", "rendering"]
+
+[dependencies]
+lynx-renderer-sys.workspace = true

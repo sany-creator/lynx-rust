@@ -1,0 +1,14 @@
+[package]
+name = "lynx-dioxus-native-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lynx-host.workspace = true
+lynx-dioxus.workspace = true
+
+[build-dependencies]
+lynx-css-build.workspace = true

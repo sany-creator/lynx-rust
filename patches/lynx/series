@@ -1,0 +1,15 @@
+0001-Add-native-renderer-C-API-20-primitive-v1.patch
+0002-Add-lynx-cssc-host-tool.patch
+0003-Add-Android-native-renderer-host-LynxJNI.patch
+0004-Add-Clay-embedder-native-renderer-host-CAPI.patch
+0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch
+0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch
+0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch
+0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch
+0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch
+0010-Add-napi-env-dependency-for-Windows-lite-builds.patch
+0011-Add-Linux-symbol-export-filter-for-liblynx.patch
+0012-Port-lynx-cssc-binary-writer-to-Windows.patch
+0013-Enable-host-tool-sources-on-Windows.patch
+0014-Use-Google-Maven-mirror-for-Jacoco.patch
+0015-Cache-Linux-default-font-manager.patch

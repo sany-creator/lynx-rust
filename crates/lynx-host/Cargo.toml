@@ -1,0 +1,38 @@
+[package]
+name = "lynx-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Cross-platform host runtime for lynx-renderer (macOS/Linux/Windows desktop + Android LynxView)"
+keywords = ["lynx", "gui", "macos", "linux", "android"]
+categories = ["gui", "os"]
+
+[dependencies]
+lynx-renderer.workspace = true
+
+[build-dependencies]
+lynx-build-support.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry", "NSNotification", "NSObject", "NSString", "std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "block2", "objc2-core-foundation", "std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+libc = "0.2"
+softbuffer = "0.4"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+winit = "0.30"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+arboard = { version = "3", default-features = false }
+softbuffer = "0.4"
+winit = "0.30"

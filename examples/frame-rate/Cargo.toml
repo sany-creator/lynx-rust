@@ -1,0 +1,11 @@
+[package]
+name = "frame-rate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+lynx-dioxus.workspace = true
+lynx-host.workspace = true

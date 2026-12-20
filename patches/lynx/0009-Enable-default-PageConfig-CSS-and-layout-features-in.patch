@@ -1,0 +1,63 @@
+From 0de24417bf3831eee0b4df17125f7f408347351f Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Mon, 14 Dec 2026 16:59:07 +0800
+Subject: [PATCH] Enable default PageConfig CSS and layout features in
+ NativeRenderer
+
+Extract NativeRenderer::CreateDefaultPageConfig() and enable modern CSS
+and layout flags that default to false when no template.js pageConfig is
+present: z-index, text-overflow, text-refactor, fixed-new, CSS inline
+variables, grid placement shorthands, flex-basis 0%, and event-through.
+---
+ core/renderer/native_renderer.cc | 31 ++++++++++++++++++++++---------
+ 1 file changed, 22 insertions(+), 9 deletions(-)
+
+diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
+index 69990d116..fb7776ea6 100644
+--- a/core/renderer/native_renderer.cc
++++ b/core/renderer/native_renderer.cc
+@@ -693,6 +693,27 @@ class NativeRenderer final : public std::enable_shared_from_this<NativeRenderer>
+     }
+   }
+ 
++  static std::shared_ptr<PageConfig> CreateDefaultPageConfig() {
++    auto config = std::make_shared<PageConfig>();
++    config->SetTargetSDKVersion(Config::GetCurrentLynxVersion());
++    config->SetEnableFiberArch(true);
++    config->SetEnableEventHandleRefactor(true);
++    config->SetEnableCSSParser(true);
++    config->SetEnableStandardCSSSelector(true);
++    config->SetEnableCSSInvalidation(true);
++    config->SetEnableCSSRule(true);
++    config->SetEnableCSSInheritance(true);
++    config->SetEnableZIndex(true);
++    config->SetEnableTextOverflow(true);
++    config->SetEnableTextRefactor(true);
++    config->SetEnableFixedNew(true);
++    config->SetEnableCSSInlineVariables(true);
++    config->SetEnableGridPlacementShorthands(true);
++    config->SetEnableFlexBasisZeroPercent(true);
++    config->SetEnableEventThrough(true);
++    return config;
++  }
++
+   Status Initialize(LynxSign* out_root) {
+     if (tasm_ == nullptr || tasm_->page_proxy() == nullptr) {
+       return kHostError;
+@@ -709,15 +730,7 @@ class NativeRenderer final : public std::enable_shared_from_this<NativeRenderer>
+     release_options_->pipeline_origin = "native_renderer_release";
+ 
+     previous_page_config_ = tasm_->GetPageConfig();
+-    auto config = std::make_shared<PageConfig>();
+-    config->SetTargetSDKVersion(Config::GetCurrentLynxVersion());
+-    config->SetEnableFiberArch(true);
+-    config->SetEnableEventHandleRefactor(true);
+-    config->SetEnableCSSParser(true);
+-    config->SetEnableStandardCSSSelector(true);
+-    config->SetEnableCSSInvalidation(true);
+-    config->SetEnableCSSRule(true);
+-    config->SetEnableCSSInheritance(true);
++    auto config = CreateDefaultPageConfig();
+     page_config_replaced_ = true;
+     tasm_->SetPageConfig(config);
+     tasm_->SetPageConfigClient();

@@ -1,0 +1,591 @@
+/* ============================================================
+   corridor.css — Adapted from dialect-ui 0.1.3 css/corridor.css
+   "回忆走廊" page shell for LynxEngine: HUD + one-screen-per-era rooms.
+   Uses `.room--<era>` classes instead of attribute selectors and avoids
+   Web-only features (scroll-snap, backdrop-filter, keyframes, ::before).
+   ============================================================ */
+
+.corridor-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background-color: #111111;
+}
+
+/* ---------------- HUD ---------------- */
+
+.corridor-hud {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  min-height: 52px;
+  padding: 0 14px;
+  background-color: #18181c;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.hud__era {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+}
+
+.hud__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.hud__name {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.hud__sub {
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 11px;
+}
+
+.hud__steps {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.hud__step {
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.hud__step.s-current {
+  background-color: #ffffff;
+}
+
+.hud__right {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.hud__index {
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 11px;
+}
+
+.hud__modes {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.hud__mode {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 11px;
+}
+
+.hud__mode.s-active {
+  background-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.hud__nav {
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+}
+
+.hud__navbtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 14px;
+}
+
+/* ---------------- Rooms ---------------- */
+
+.rooms {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 708px;
+  flex-shrink: 0;
+}
+
+.room {
+  position: relative;
+  /* LynxEngine hoists z-indexed elements to the nearest native stacking context.
+     Making each room a stacking context keeps its z-indexed stage/shell/component
+     layers inside the scroll-view content so they scroll and clip with the room. */
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 708px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.room.dialect-root {
+  padding: 0px;
+  background-color: transparent;
+}
+
+.room__wall {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  right: 0px;
+  bottom: 0px;
+  z-index: 0;
+}
+
+.room__stage {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: 560px;
+  max-height: 590px;
+  margin-top: 18px;
+  margin-bottom: 40px;
+}
+
+.room__closed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 300px;
+  gap: 12px;
+  border-radius: 12px;
+  background-color: rgba(20, 20, 24, 0.45);
+}
+
+.room__closed-text {
+  color: #ffffff;
+  font-size: 14px;
+}
+
+/* ---------------- Per-era wallpaper + window tokens ---------------- */
+
+.room--winxp {
+  --era-accent: #3a93ff;
+  --window-radius: 0px;
+  --window-bar-h: 26px;
+  --window-bar-bg: linear-gradient(180deg, #0058e6 0%, #3a93ff 8%, #0054e3 92%, #003bb5 100%);
+  --window-bar-fg: #ffffff;
+  --window-border: #0054e3;
+  --window-border-w: 3px;
+  --window-title-weight: 700;
+  --window-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
+}
+
+.room--winxp .room__wall {
+  background: linear-gradient(180deg, #2f6cb3 0%, #6ea6dd 42%, #a8cdec 68%, #d9e8f5 100%);
+}
+
+.room--win10 {
+  --era-accent: #0078d7;
+  --window-radius: 0px;
+  --window-bar-h: 31px;
+  --window-bar-bg: #ffffff;
+  --window-bar-fg: #000000;
+  --window-border: #c8c8c8;
+  --window-border-w: 1px;
+  --window-title-weight: 400;
+  --window-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+}
+
+.room--win10 .room__wall {
+  background: linear-gradient(160deg, #0a4f8a 0%, #0a2f55 60%, #061a30 100%);
+}
+
+.room--win11 {
+  --era-accent: #60cdff;
+  --window-radius: 8px;
+  --window-bar-h: 32px;
+  --window-bar-bg: #2b2b2b;
+  --window-bar-fg: #ffffff;
+  --window-border: rgba(255, 255, 255, 0.08);
+  --window-border-w: 1px;
+  --window-title-weight: 600;
+  --window-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+
+.room--win11 .room__wall {
+  background: linear-gradient(140deg, #0a1224 0%, #16244a 45%, #2a1f5e 100%);
+}
+
+.room--macos {
+  --era-accent: #ff7ab6;
+  --window-radius: 10px;
+  --window-bar-h: 28px;
+  --window-bar-bg: rgba(246, 246, 246, 0.92);
+  --window-bar-fg: #1a1a1a;
+  --window-border: rgba(0, 0, 0, 0.12);
+  --window-border-w: 1px;
+  --window-title-weight: 600;
+  --window-shadow: 0 30px 80px rgba(0, 0, 0, 0.4);
+}
+
+.room--macos .room__wall {
+  background: linear-gradient(180deg, #f6d8ec 0%, #b9d4ff 55%, #5e7fd8 100%);
+}
+
+.room--macos15 {
+  --era-accent: #8b7bff;
+  --window-radius: 10px;
+  --window-bar-h: 28px;
+  --window-bar-bg: rgba(38, 38, 41, 0.94);
+  --window-bar-fg: #f5f5f7;
+  --window-border: rgba(255, 255, 255, 0.1);
+  --window-border-w: 1px;
+  --window-title-weight: 600;
+  --window-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+}
+
+.room--macos15 .room__wall {
+  background: linear-gradient(180deg, #191d33 0%, #0e1224 60%, #060814 100%);
+}
+
+.room--gnome {
+  --era-accent: #3584e4;
+  --window-radius: 12px;
+  --window-bar-h: 38px;
+  --window-bar-bg: #2b2b2f;
+  --window-bar-fg: #ffffff;
+  --window-border: rgba(255, 255, 255, 0.08);
+  --window-border-w: 1px;
+  --window-title-weight: 700;
+  --window-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+}
+
+.room--gnome .room__wall {
+  background: linear-gradient(180deg, #2b2b33 0%, #1c1c22 55%, #121216 100%);
+}
+
+/* ---------------- Desktop shells: taskbars / menu bar / docks ---------------- */
+
+.shell {
+  position: absolute;
+  left: 0px;
+  right: 0px;
+  z-index: 3;
+}
+
+.shell--xp {
+  bottom: 0px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 4px;
+  background: linear-gradient(180deg, #245edb 0%, #3f8cf3 10%, #245edb 88%, #1941a5 100%);
+  border-top-width: 1px;
+  border-top-style: solid;
+  border-top-color: #1a49b8;
+}
+
+.shell--xp .tb-start {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 14px 0 10px;
+  border-radius: 0 10px 10px 0;
+  background: linear-gradient(180deg, #3fa32b 0%, #2f8b1f 60%, #1f6a13 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.shell--xp .tb-quick {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  padding-left: 6px;
+  border-left-width: 1px;
+  border-left-style: solid;
+  border-left-color: rgba(255, 255, 255, 0.35);
+}
+
+.tb-quick-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+.tb-clock {
+  margin-left: auto;
+  color: #ffffff;
+  font-size: 11px;
+}
+
+.shell--xp .tb-clock {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 10px;
+  background: linear-gradient(180deg, #0f8fe3 0%, #0a6fc0 100%);
+  border-left-width: 1px;
+  border-left-style: solid;
+  border-left-color: #1a49b8;
+}
+
+.shell--win10 {
+  bottom: 0px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 8px;
+  background-color: #101216;
+  border-top-width: 1px;
+  border-top-style: solid;
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+.shell--win10 .tb-start {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  background-color: #ffffff;
+}
+
+.shell--win10 .tb-search {
+  width: 150px;
+  height: 24px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.tb-icons {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+.tb-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+.tb-icon--blue {
+  background-color: #4cc2ff;
+}
+
+.shell--win10 .tb-clock {
+  margin-left: auto;
+  padding-right: 8px;
+  color: #ffffff;
+  font-size: 11px;
+}
+
+.shell--win11 {
+  bottom: 0px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  background-color: rgba(24, 27, 34, 0.86);
+  border-top-width: 1px;
+  border-top-style: solid;
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+.shell--win11 .tb-icons {
+  gap: 8px;
+}
+
+.shell--win11 .tb-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.shell--win11 .tb-clock {
+  position: absolute;
+  right: 16px;
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 11px;
+}
+
+.shell--mac,
+.shell--gnome {
+  top: 0px;
+  bottom: 0px;
+}
+
+.shell--mac .mb {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  right: 0px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  height: 26px;
+  padding: 0 14px;
+  background-color: rgba(255, 255, 255, 0.32);
+  color: #1a1a1a;
+  font-size: 12px;
+}
+
+.room--macos15 .shell--mac .mb {
+  background-color: rgba(20, 22, 34, 0.55);
+  color: #f5f5f7;
+}
+
+.mb__brand {
+  color: inherit;
+  font-weight: 600;
+}
+
+.mb__item {
+  color: inherit;
+  font-size: 12px;
+}
+
+.mb__clock {
+  margin-left: auto;
+  color: inherit;
+  font-size: 12px;
+}
+
+.dock-wrap {
+  position: absolute;
+  left: 0px;
+  right: 0px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+}
+
+.dock {
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 16px;
+  background-color: rgba(255, 255, 255, 0.34);
+  border-width: 1px;
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.room--macos15 .dock {
+  background-color: rgba(30, 32, 46, 0.55);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.dock-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background-color: #7fc4ff;
+}
+
+.dock-icon--orange {
+  background-color: #ffd27f;
+}
+
+.dock-icon--green {
+  background-color: #9ef0b0;
+}
+
+.dock-icon--pink {
+  background-color: #ff9fb8;
+}
+
+.dock-icon--gray {
+  background-color: #d7d7dd;
+}
+
+.shell--gnome .topbar {
+  position: absolute;
+  left: 0px;
+  top: 0px;
+  right: 0px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  height: 32px;
+  padding: 0 14px;
+  background-color: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  font-size: 12px;
+}
+
+.gnome__clock {
+  margin-left: auto;
+  color: #ffffff;
+  font-size: 12px;
+}
+
+.shell--gnome .dock-wrap {
+  bottom: 10px;
+}
+
+.shell--gnome .dock {
+  padding: 7px;
+  border-radius: 14px;
+  background-color: rgba(0, 0, 0, 0.4);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.shell--gnome .dock-icon {
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.shell--gnome .dock-icon--blue {
+  background-color: #3584e4;
+}
+
+/* Snapshot helper: show a single room without the scroll container. */
+.corridor-single {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 708px;
+}

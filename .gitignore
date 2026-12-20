@@ -1,0 +1,10 @@
+/.deps/
+/examples/android/.gradle/
+/examples/android/build/
+/examples/android/app/.cxx/
+/examples/android/app/build/
+/target/
+__pycache__/
+*.py[cod]
+local.properties
+.idea

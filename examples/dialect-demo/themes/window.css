@@ -1,0 +1,334 @@
+/* ============================================================
+   window.css — Adapted from dialect-ui 0.1.3 packages/core/css/window.css
+   Window frame skeleton + caption buttons/traffic lights, scoped by
+   `.window--<frame>` classes (LynxEngine CSS does not rely on attribute selectors).
+   ============================================================ */
+
+.window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border-width: var(--window-border-w, 1px);
+  border-style: solid;
+  border-color: var(--window-border, rgba(0, 0, 0, 0.12));
+  border-radius: var(--window-radius, 8px);
+  background-color: var(--ui-surface);
+  box-shadow: var(--window-shadow, 0 24px 60px rgba(0, 0, 0, 0.35));
+}
+
+.window__bar {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  height: var(--window-bar-h, 34px);
+  padding: 0 10px;
+  background: var(--window-bar-bg, #f3f3f3);
+  color: var(--window-bar-fg, #1a1a1a);
+  font-size: 12px;
+}
+
+.window__title {
+  flex: 1;
+  color: var(--window-bar-fg, #1a1a1a);
+  font-size: var(--window-title-size, 12px);
+  font-weight: var(--window-title-weight, 600);
+  white-space: nowrap;
+}
+
+.window__controls {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+}
+
+.window__caption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 22px;
+  border-radius: 4px;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.window__caption--close {
+  opacity: 1;
+}
+
+.window__caption:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+.window__caption--close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+.window__traffic {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.window__traffic-dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background-color: #c9c9c9;
+}
+
+.window__traffic-dot--close {
+  background-color: #ff5f57;
+}
+
+.window__traffic-dot--min {
+  background-color: #febc2e;
+}
+
+.window__traffic-dot--zoom {
+  background-color: #28c840;
+}
+
+.window__traffic-glyph {
+  color: rgba(0, 0, 0, 0.55);
+  font-size: 8px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.window__traffic-dot:hover .window__traffic-glyph {
+  opacity: 1;
+}
+
+.window__body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 14px 16px 16px;
+  background-color: var(--ui-surface);
+  color: var(--ui-text);
+}
+
+.window__body .panel {
+  flex-shrink: 0;
+  padding: 0px;
+  gap: 0px;
+  background-color: transparent;
+}
+
+.window__body .group {
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.specimen-columns {
+  display: flex;
+  flex-direction: row;
+  gap: 16px;
+  width: 100%;
+}
+
+.specimen-col {
+  flex: 1;
+  min-width: 0px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.window__body .field {
+  width: 100%;
+}
+
+.window__body .slider {
+  width: 150px;
+}
+
+/* ---------------- Win11 frame ---------------- */
+
+.window--win11 .window__bar {
+  padding-right: 0px;
+}
+
+.window--win11 .window__controls {
+  gap: 0px;
+  height: 100%;
+}
+
+.window--win11 .window__caption {
+  width: 46px;
+  height: var(--window-bar-h, 32px);
+  border-radius: 0px;
+  color: var(--window-bar-fg, #ffffff);
+  font-size: 10px;
+  opacity: 0.9;
+}
+
+.window--win11 .window__caption:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.window--win11 .window__caption--close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+/* ---------------- Win10 frame ---------------- */
+
+.window--win10 .window__bar {
+  padding-right: 0px;
+}
+
+.window--win10 .window__controls {
+  gap: 0px;
+  height: 100%;
+}
+
+.window--win10 .window__caption {
+  width: 46px;
+  height: var(--window-bar-h, 31px);
+  border-radius: 0px;
+  color: #000000;
+  font-size: 10px;
+  opacity: 1;
+}
+
+.window--win10 .window__caption:hover {
+  background-color: #e5e5e5;
+}
+
+.window--win10 .window__caption--close:hover {
+  background-color: #e81123;
+  color: #ffffff;
+}
+
+/* ---------------- WinXP frame ---------------- */
+
+.window--winxp .window,
+.window--winxp .window__body {
+  background-color: #ece9d8;
+}
+
+.window--winxp .window__bar {
+  padding: 0 4px;
+}
+
+.window--winxp .window__title {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.window--winxp .window__controls {
+  gap: 2px;
+}
+
+.window--winxp .window__caption {
+  width: 17px;
+  height: 15px;
+  border-radius: 0px;
+  background: linear-gradient(180deg, #4a9bff 0%, #0a58d8 100%);
+  box-shadow: inset 1px 1px 0 #b8d9ff, inset -1px -1px 0 #00318a;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 1;
+}
+
+.window--winxp .window__caption--close {
+  background: linear-gradient(180deg, #f08a68 0%, #c4320f 100%);
+  box-shadow: inset 1px 1px 0 #ffc9b8, inset -1px -1px 0 #7a1200;
+}
+
+/* ---------------- macOS frames ---------------- */
+
+.window--macos .window__bar,
+.window--macos15 .window__bar {
+  justify-content: center;
+}
+
+.window--macos .window__title,
+.window--macos15 .window__title {
+  text-align: center;
+  font-size: 12px;
+}
+
+.window--macos .window__traffic,
+.window--macos15 .window__traffic {
+  position: absolute;
+  left: 10px;
+}
+
+.window--macos .window__traffic {
+  gap: 9px;
+}
+
+.window--macos .window__traffic-dot {
+  width: 14px;
+  height: 14px;
+}
+
+.window--macos .window__traffic-dot--close {
+  background-color: #ff5c5f;
+}
+
+.window--macos .window__traffic-dot--min {
+  background-color: #fac800;
+}
+
+.window--macos .window__traffic-dot--zoom {
+  background-color: #34c759;
+}
+
+.window--macos .window__traffic-glyph {
+  color: #802e30;
+}
+
+.window--macos .window__traffic-dot--min .window__traffic-glyph {
+  color: #7e6400;
+}
+
+.window--macos .window__traffic-dot--zoom .window__traffic-glyph {
+  color: #1a642d;
+}
+
+/* ---------------- GNOME frame ---------------- */
+
+.window--gnome .window__bar {
+  justify-content: center;
+}
+
+.window--gnome .window__title {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.window--gnome .window__controls {
+  position: absolute;
+  right: 8px;
+}
+
+.window--gnome .window__caption {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.12);
+  font-size: 11px;
+  opacity: 1;
+}
+
+.window--gnome .window__caption:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}

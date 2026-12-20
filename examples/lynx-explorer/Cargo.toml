@@ -1,0 +1,23 @@
+[package]
+name = "lynx-explorer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lynx-explorer"
+path = "src/main.rs"
+
+[dependencies]
+lynx-dioxus.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lynx-host.workspace = true
+lynx-renderer.workspace = true
+lynx-wasm.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }

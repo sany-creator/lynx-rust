@@ -1,0 +1,15 @@
+[package]
+name = "lynx-dom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Framework-agnostic DOM bridge and node bookkeeping for Lynx renderer backends"
+keywords = ["lynx", "dom", "renderer", "gui", "ui"]
+categories = ["gui", "rendering"]
+
+[dependencies]
+lynx-renderer.workspace = true
