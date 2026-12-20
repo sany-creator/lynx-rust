@@ -16,6 +16,24 @@ Keep the three layers strictly separated:
    - `crates/lynx-wasm` — dynamic Wasm pages executed via embedded WAMR Fast-Interp (host verifies the guest `lynx_wasm_abi_version()` handshake: same major accepted across minor versions, cross-major rejected; keep changes within a major backward compatible).
 4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum (in-process SHA-256 so Windows works without shell tools), cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI. The workspace-local `xtask` crate (aliased in `.cargo/config.toml`) provides `cargo package-macos` / `cargo xtask package-macos` to assemble a self-contained signed macOS `.app` bundle.
 
+## Repository Layout & Code Placement
+
+Choose a directory by the purpose of the change. Before adding files, read the
+`AGENTS.md` in the destination directory. Keep rules specific to a subtree in
+its own `AGENTS.md`.
+
+| Directory | Responsibility |
+| --- | --- |
+| [`crates/`](crates/AGENTS.md) | Reusable framework libraries and build support, organized by the layers above. |
+| [`examples/`](examples/AGENTS.md) | Runnable applications, demos, and visual comparisons, including those that exercise a single library. |
+| `tools/` | Developer tools such as the CSS compiler. |
+| `xtask/` | Rust workspace tasks invoked through Cargo aliases in `.cargo/config.toml`. |
+| `scripts/` | Build, verification, and release scripts shared by local workflows and CI. |
+| `include/` | Public C headers for the rendering ABI. |
+| `android/` | Android build dependency locks. The demo app lives in `examples/android/`. |
+| `third_party/` and `patches/` | Pinned upstream sources and the patch series applied to them, respectively. |
+| `docs/` | Architecture, design decisions, limitations, and operational guides. |
+
 ## LynxEngine Patch Series (`patches/lynx/`)
 
 All changes to `third_party/lynx` are maintained as an ordered Quilt-style patch series in `patches/lynx/series` so each change can be upstreamed independently:
