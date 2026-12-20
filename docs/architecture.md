@@ -76,7 +76,8 @@ Idle windows have no VSync deadline. This targets the output rate without
 guaranteeing presentation timing or variable refresh rate synchronization.
 Layer-shell overlays and SDKs without custom VSync use the engine clock.
 For a controlled comparison, `WindowConfig::target_fps` selects a fixed
-clock for a single Linux winit window.
+clock for a single Linux winit window. The standalone [frame-rate example](../examples/frame-rate/)
+runs the same motion in one window per requested rate (default: 60 and 144 FPS).
 
 ### Open question: Dioxus element vocabulary
 

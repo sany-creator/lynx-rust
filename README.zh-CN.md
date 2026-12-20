@@ -166,6 +166,10 @@ cargo run -p lynx-explorer
 # 或直接传入本地 .wasm 路径 / http(s):// URL 启动对应页面。
 # 同一套 Explorer 界面也可构建为 wasm32 guest .wasm：
 cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
+
+# Linux：在同一块高刷屏上对比 60 和 144 FPS，也可为每个窗口指定帧率。
+cargo run -p frame-rate
+cargo run -p frame-rate -- 60 120
 ```
 
 构建 Android 示例 APK（`arm64-v8a`，需安装 JDK 11、Android SDK 33、NDK r23+ 以及 Rust 目标 `aarch64-linux-android`）：

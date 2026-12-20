@@ -163,6 +163,10 @@ cargo run -p lynx-explorer
 # text, scroll, css, animation, image) or directly launches a .wasm path / http(s):// URL.
 # The same Explorer UI also builds as a wasm32 guest .wasm:
 cargo build -p lynx-explorer --lib --target wasm32-unknown-unknown --release
+
+# Linux: compare 60 and 144 FPS on the same high-refresh display, or specify one rate per window.
+cargo run -p frame-rate
+cargo run -p frame-rate -- 60 120
 ```
 
 Build the Android demo APK (`arm64-v8a`, requires JDK 11, Android SDK 33, NDK r23+, and Rust target `aarch64-linux-android`):
