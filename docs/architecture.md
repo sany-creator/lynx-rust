@@ -66,17 +66,20 @@ The workspace is organized into three strict library layers plus examples and bu
 
 ### Linux frame scheduling
 
-For native and Wasm pages in winit windows, `lynx-host` supplies LynxEngine
+For native and Wasm pages in Linux windows, `lynx-host` supplies LynxEngine
 with a per-window VSync monitor. Each request reads the current output's
-refresh rate in millihertz (60 Hz if unavailable). Wayland uses winit's
-`pre_present_notify` before EGL and softbuffer commits. A redraw near the
+refresh rate in millihertz (60 Hz if unavailable). Regular Wayland windows use
+winit's `pre_present_notify` before EGL and softbuffer commits. Layer-shell
+overlays track the current modes of the outputs entered by their `wl_surface`,
+use the highest reported refresh rate when spanning outputs, and request
+`wl_surface.frame` callbacks on their own Wayland connection. A redraw near the
 next deadline can deliver the pending tick; the event loop also wakes at
 the deadline so an animation can progress without a surface commit.
 Idle windows have no VSync deadline. This targets the output rate without
 guaranteeing presentation timing or variable refresh rate synchronization.
-Layer-shell overlays and SDKs without custom VSync use the engine clock.
+SDKs without custom VSync use the engine clock.
 For a controlled comparison, `WindowConfig::target_fps` selects a fixed
-clock for a single Linux winit window. The standalone [frame-rate example](../examples/frame-rate/)
+clock for a single Linux window or overlay. The standalone [frame-rate example](../examples/frame-rate/)
 runs the same motion in one window per requested rate (default: 60 and 144 FPS).
 
 ### Open question: Dioxus element vocabulary

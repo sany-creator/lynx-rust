@@ -123,7 +123,7 @@ impl FrameClock {
         let now = Instant::now();
         // A faster display must not pull a fixed-rate animation ahead of schedule.
         let redraw = redraw && self.fixed_rate.is_none();
-        // Wayland frame callbacks arrive via RedrawRequested. Other redraws (resize,
+        // Wayland frame callbacks arrive via winit or layer-shell. Other redraws (resize,
         // expose) can arrive in bursts. Keep a timer for frames without a commit.
         if now < deadline && (!redraw || deadline - now > self.period / 4) {
             return;

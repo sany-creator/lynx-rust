@@ -454,7 +454,7 @@ impl OverlayAnchor {
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
-    /// Fixed animation clock for Linux winit windows (up to 1000 fps).
+    /// Fixed animation clock for Linux windows and layer-shell overlays (up to 1000 fps).
     /// `None` tracks the monitor. This does not change the display mode.
     #[cfg(target_os = "linux")]
     pub target_fps: Option<std::num::NonZeroU16>,

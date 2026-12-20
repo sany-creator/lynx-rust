@@ -1424,9 +1424,7 @@ fn create_windowless_host(
         (dylib.view_builder_set_enable_js_runtime)(builder, false);
     }
 
-    if window.is_some() {
-        vsync::attach(builder, id, proxy);
-    }
+    vsync::attach(builder, id, proxy);
     let lynx_view = {
         // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
         // of `lynx_view_create`; the guard releases the host's initial refcount right after.
@@ -1507,6 +1505,7 @@ fn teardown_lynx_view(
 }
 
 struct LayerShellWindow {
+    clock: vsync::FrameClock,
     surface: crate::linux_layer_shell::LayerSurfaceHandle,
     shared: Arc<WindowShared>,
     windowless_renderer: *mut LynxWindowlessRendererOpaque,
@@ -2287,6 +2286,7 @@ impl LinuxDesktopApp {
         self.layer_windows.insert(
             id,
             LayerShellWindow {
+                clock: vsync::FrameClock::new(config.target_fps),
                 surface,
                 shared: mounted.shared,
                 windowless_renderer: mounted.windowless_renderer,
@@ -2571,6 +2571,11 @@ impl LinuxDesktopApp {
             return;
         };
         let dylib = self.dylib;
+        for host_id in outcome.frames {
+            if let Some(win) = self.layer_windows.get_mut(&host_id) {
+                win.clock.tick(true);
+            }
+        }
         for (host_id, factor) in outcome.scale_changes {
             if let Some(win) = self.layer_windows.get_mut(&host_id) {
                 win.apply_scale(&dylib, factor);
@@ -2719,6 +2724,9 @@ impl LinuxDesktopApp {
         for win in self.windows.values_mut() {
             win.clock.tick(false);
         }
+        for win in self.layer_windows.values_mut() {
+            win.clock.tick(false);
+        }
         for _ in 0..MAX_TASKS_PER_TICK {
             let now = Instant::now();
             let next_task = {
@@ -2770,6 +2778,11 @@ impl LinuxDesktopApp {
             .and_then(|q| q.peek().map(|Reverse(t)| t.deadline))
             .into_iter()
             .chain(self.windows.values().filter_map(|w| w.clock.deadline()))
+            .chain(
+                self.layer_windows
+                    .values()
+                    .filter_map(|w| w.clock.deadline()),
+            )
             .min();
         match next_deadline {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
@@ -2801,6 +2814,14 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                         .window
                         .current_monitor()
                         .and_then(|m| m.refresh_rate_millihertz());
+                    win.clock.request(request, rate);
+                } else if let Some(win) = self.layer_windows.get_mut(&id) {
+                    let rate = self.layer_shell.as_mut().and_then(|session| {
+                        if win.desired_visible && !win.surface_detached {
+                            session.request_frame(id, &win.surface);
+                        }
+                        session.refresh_rate_millihertz(id)
+                    });
                     win.clock.request(request, rate);
                 }
             }

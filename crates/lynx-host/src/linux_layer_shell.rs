@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use wayland_client::backend::{ObjectId, WaylandError};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
@@ -180,6 +181,7 @@ pub(crate) struct LayerShellConfigure {
 
 #[derive(Default)]
 pub(crate) struct DispatchOutcome {
+    pub frames: Vec<u64>,
     pub configures: Vec<LayerShellConfigure>,
     pub scale_changes: Vec<(u64, i32)>,
     pub closed: Vec<u64>,
@@ -188,6 +190,7 @@ pub(crate) struct DispatchOutcome {
 }
 
 struct SurfaceRecord {
+    frame_pending: bool,
     host_id: u64,
     configured: bool,
     configured_width: u32,
@@ -197,12 +200,27 @@ struct SurfaceRecord {
     scale: i32,
 }
 
+struct OutputInfo {
+    scale: i32,
+    refresh_millihertz: Option<u32>,
+}
+
+impl OutputInfo {
+    fn update_mode(&mut self, flags: WEnum<wl_output::Mode>, refresh: i32) {
+        if let WEnum::Value(flags) = flags
+            && flags.contains(wl_output::Mode::Current)
+        {
+            self.refresh_millihertz = (refresh > 0).then_some(refresh as u32);
+        }
+    }
+}
+
 struct LayerShellState {
     compositor: Option<WlCompositor>,
     layer_shell: Option<ZwlrLayerShellV1>,
     seat: Option<WlSeat>,
     pointer: Option<WlPointer>,
-    output_scales: HashMap<ObjectId, i32>,
+    outputs: HashMap<ObjectId, OutputInfo>,
     output_globals: HashMap<u32, ObjectId>,
     surface_to_host: HashMap<ObjectId, u64>,
     surfaces: HashMap<u64, SurfaceRecord>,
@@ -217,7 +235,7 @@ impl LayerShellState {
             layer_shell: None,
             seat: None,
             pointer: None,
-            output_scales: HashMap::new(),
+            outputs: HashMap::new(),
             output_globals: HashMap::new(),
             surface_to_host: HashMap::new(),
             surfaces: HashMap::new(),
@@ -237,7 +255,7 @@ impl LayerShellState {
         let next_scale = rec
             .outputs
             .iter()
-            .filter_map(|id| self.output_scales.get(id).copied())
+            .filter_map(|id| self.outputs.get(id).map(|out| out.scale))
             .max()
             .unwrap_or(1)
             .max(1);
@@ -280,7 +298,13 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
                     let v = version.min(4);
                     let output = registry.bind::<WlOutput, _, _>(name, v, qh, ());
                     let out_id = output.id();
-                    state.output_scales.insert(out_id.clone(), 1);
+                    state.outputs.insert(
+                        out_id.clone(),
+                        OutputInfo {
+                            scale: 1,
+                            refresh_millihertz: None,
+                        },
+                    );
                     state.output_globals.insert(name, out_id);
                     state.outcome.outputs_changed = true;
                 }
@@ -288,7 +312,7 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
             },
             wl_registry::Event::GlobalRemove { name } => {
                 if let Some(out_id) = state.output_globals.remove(&name) {
-                    state.output_scales.remove(&out_id);
+                    state.outputs.remove(&out_id);
                     let affected: Vec<u64> = state
                         .surfaces
                         .values_mut()
@@ -342,10 +366,14 @@ impl Dispatch<WlOutput, ()> for LayerShellState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Scale { factor } = event {
-            let factor = factor.max(1);
-            let out_id = output.id();
-            state.output_scales.insert(out_id.clone(), factor);
+        let out_id = output.id();
+        let Some(info) = state.outputs.get_mut(&out_id) else {
+            return;
+        };
+        if let wl_output::Event::Mode { flags, refresh, .. } = event {
+            info.update_mode(flags, refresh);
+        } else if let wl_output::Event::Scale { factor } = event {
+            info.scale = factor.max(1);
             let affected: Vec<u64> = state
                 .surfaces
                 .values()
@@ -478,15 +506,37 @@ impl Dispatch<WlPointer, ()> for LayerShellState {
     }
 }
 
+impl Dispatch<WlCallback, ObjectId> for LayerShellState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        surface_id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // A remapped overlay keeps its host ID but gets a new wl_surface.
+        if let Some(&id) = state.surface_to_host.get(surface_id)
+            && let Some(rec) = state.surfaces.get_mut(&id)
+        {
+            rec.frame_pending = false;
+            state.outcome.frames.push(id);
+        }
+    }
+}
+
 impl Dispatch<WlSurface, u64> for LayerShellState {
     fn event(
         state: &mut Self,
-        _surface: &WlSurface,
+        surface: &WlSurface,
         event: wl_surface::Event,
         host_id: &u64,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if state.surface_to_host.get(&surface.id()) != Some(host_id) {
+            return;
+        }
         match event {
             wl_surface::Event::Enter { output } => {
                 let out_id = output.id();
@@ -778,7 +828,7 @@ impl LayerShellSession {
         event_queue
             .roundtrip(&mut state)
             .map_err(|err| format!("Wayland registry roundtrip failed: {err}"))?;
-        // Second roundtrip collects initial `wl_output::Scale` and `wl_seat::Capabilities`.
+        // Collect initial output modes, scale factors and seat capabilities.
         let _ = event_queue.roundtrip(&mut state);
 
         if state.compositor.is_none() {
@@ -868,6 +918,7 @@ impl LayerShellSession {
         self.state.surfaces.insert(
             host_id,
             SurfaceRecord {
+                frame_pending: false,
                 host_id,
                 configured: false,
                 configured_width: 0,
@@ -928,8 +979,32 @@ impl LayerShellSession {
         Ok(handle)
     }
 
+    pub(crate) fn refresh_rate_millihertz(&self, host_id: u64) -> Option<u32> {
+        self.state
+            .surfaces
+            .get(&host_id)?
+            .outputs
+            .iter()
+            .filter_map(|output| self.state.outputs.get(output)?.refresh_millihertz)
+            .max()
+    }
+
+    pub(crate) fn request_frame(&mut self, host_id: u64, surface: &LayerSurfaceHandle) {
+        if let Some(rec) = self.state.surfaces.get_mut(&host_id)
+            && !rec.frame_pending
+            && !rec.closed
+        {
+            // EGL's next swap commits this request. Never force an empty commit
+            // or accumulate callbacks when the compositor stops drawing a surface.
+            surface
+                .wl_surface
+                .frame(&self.event_queue.handle(), surface.wl_surface.id());
+            rec.frame_pending = true;
+        }
+    }
+
     pub(crate) fn has_outputs(&self) -> bool {
-        !self.state.output_scales.is_empty()
+        !self.state.outputs.is_empty()
     }
 
     pub(crate) fn remove_surface_state(&mut self, host_id: u64, surface_id: &ObjectId) {
@@ -983,6 +1058,22 @@ impl LayerShellSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_only_current_output_modes_and_clears_unknown_refresh() {
+        use wl_output::Mode;
+        let mut output = OutputInfo {
+            scale: 1,
+            refresh_millihertz: None,
+        };
+        output.update_mode(WEnum::Value(Mode::Current | Mode::Preferred), 144_050);
+        output.update_mode(WEnum::Value(Mode::Preferred), 60_000);
+        assert_eq!(output.refresh_millihertz, Some(144_050));
+        output.update_mode(WEnum::Value(Mode::Current), 59_997);
+        assert_eq!(output.refresh_millihertz, Some(59_997));
+        output.update_mode(WEnum::Value(Mode::Current), 0);
+        assert_eq!(output.refresh_millihertz, None);
+    }
 
     #[test]
     fn maps_all_nine_anchors_and_signed_margins() {
