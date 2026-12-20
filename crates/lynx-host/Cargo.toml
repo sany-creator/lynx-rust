@@ -33,6 +33,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 winit = "0.30"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging"] }
 arboard = { version = "3", default-features = false }
 softbuffer = "0.4"
 winit = "0.30"

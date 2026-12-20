@@ -784,6 +784,7 @@ enum WindowsEvent {
 }
 
 enum HostCommand {
+    Visible(u64, bool),
     Open {
         id: u64,
         config: Box<WindowConfig>,
@@ -837,6 +838,7 @@ unsafe extern "C" fn global_ui_post_task(
 
 #[derive(Default)]
 struct FrameBuffer {
+    alpha: bool,
     width: usize,
     height: usize,
     pixels: Vec<u32>,
@@ -926,12 +928,12 @@ fn convert_software_frame(
         let dst_row = &mut fb.pixels[y * width..(y + 1) * width];
         if is_rgba {
             for (dst, px) in dst_row.iter_mut().zip(src_row.chunks_exact(4)) {
-                *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
+                *dst = u32::from_le_bytes([px[2], px[1], px[0], if fb.alpha { px[3] } else { 0 }]);
             }
         } else {
             // BGRA_8888: memory [B, G, R, A] -> softbuffer 0x00RRGGBB.
             for (dst, px) in dst_row.iter_mut().zip(src_row.chunks_exact(4)) {
-                *dst = ((px[2] as u32) << 16) | ((px[1] as u32) << 8) | (px[0] as u32);
+                *dst = u32::from_le_bytes([px[0], px[1], px[2], if fb.alpha { px[3] } else { 0 }]);
             }
         }
     }
@@ -1202,6 +1204,8 @@ struct WindowsWindow {
     cursor_pos: (f64, f64),
     pressed_buttons: i64,
     revealed: bool,
+    overlay: Option<crate::OverlayAnchor>,
+    visible: bool,
 }
 
 impl WindowsWindow {
@@ -1271,6 +1275,9 @@ impl WindowsWindow {
     }
 
     fn reveal_first_frame(&mut self) {
+        if self.overlay.is_some() || !self.visible {
+            return;
+        }
         if self.revealed {
             return;
         }
@@ -1293,6 +1300,22 @@ impl WindowsWindow {
     }
 
     fn present_frame(&mut self) -> bool {
+        if let Some(anchor) = self.overlay {
+            if !self.visible {
+                return false;
+            }
+            if let Ok(fb) = self.shared.frame.lock() {
+                return layered::present(
+                    window_hwnd(&self.window),
+                    &fb.pixels,
+                    fb.width,
+                    fb.height,
+                    anchor,
+                    self.scale,
+                );
+            }
+            return false;
+        }
         let Some(surface) = self.surface.as_mut() else {
             return false;
         };
@@ -1367,12 +1390,137 @@ impl WindowsWindow {
     }
 }
 
+mod layered {
+    use crate::{OverlayAnchor, ScreenAnchor::*};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
+    pub fn prepare(w: HWND) {
+        unsafe {
+            let flags = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            SetWindowLongW(
+                w,
+                GWL_EXSTYLE,
+                ((flags & !WS_EX_APPWINDOW)
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT) as i32,
+            );
+        }
+    }
+    pub fn hide(w: HWND) {
+        unsafe {
+            ShowWindow(w, SW_HIDE);
+        }
+    }
+    pub fn present(
+        w: HWND,
+        pixels: &[u32],
+        width: usize,
+        height: usize,
+        a: OverlayAnchor,
+        scale: f64,
+    ) -> bool {
+        if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
+            return false;
+        }
+        // SAFETY: DIB is top-down BGRA, with one u32 per pixel. Restore
+        // the selected object before releasing the bitmap and DC.
+        unsafe {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+            if GetMonitorInfoW(
+                MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY),
+                &mut mi,
+            ) == 0
+            {
+                return false;
+            }
+            let r = mi.rcWork;
+            let size = SIZE {
+                cx: width as i32,
+                cy: height as i32,
+            };
+            let dx = (a.offset_x * scale) as i32;
+            let dy = (a.offset_y * scale) as i32;
+            let pos = POINT {
+                x: match a.point {
+                    TopLeft | Left | BottomLeft => r.left + dx,
+                    TopRight | Right | BottomRight => r.right - size.cx - dx,
+                    _ => (r.left + r.right - size.cx) / 2 + dx,
+                },
+                y: match a.point {
+                    TopLeft | Top | TopRight => r.top + dy,
+                    BottomLeft | Bottom | BottomRight => r.bottom - size.cy - dy,
+                    _ => (r.top + r.bottom - size.cy) / 2 + dy,
+                },
+            };
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as _;
+            info.bmiHeader.biWidth = size.cx;
+            info.bmiHeader.biHeight = -size.cy;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return false;
+            }
+            let mut bits = null_mut();
+            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() {
+                DeleteDC(dc);
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
+            let prev = SelectObject(dc, bmp);
+            let blend = BLENDFUNCTION {
+                BlendOp: 0,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: 1,
+            };
+            let ok = UpdateLayeredWindow(
+                w,
+                null_mut(),
+                &pos,
+                &size,
+                dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0;
+            SelectObject(dc, prev);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            if ok && IsWindowVisible(w) == 0 {
+                SetWindowPos(
+                    w,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+                );
+            }
+            ok
+        }
+    }
+}
 struct WindowsPlatformApp {
     proxy: EventLoopProxy<WindowsEvent>,
     commands: Arc<Mutex<VecDeque<HostCommand>>>,
 }
 
 impl PlatformApp for WindowsPlatformApp {
+    fn set_visible(&self, id: u64, visible: bool) -> Result<(), Error> {
+        if let Ok(mut queue) = self.commands.lock() {
+            queue.push_back(HostCommand::Visible(id, visible));
+        }
+        let _ = self.proxy.send_event(WindowsEvent::Wake);
+        Ok(())
+    }
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities::WINDOW
             .union(HostCapabilities::DIALOG)
@@ -1435,6 +1583,8 @@ impl WindowsDesktopApp {
         page: BoxedMountable,
     ) -> Result<(), Error> {
         let mut attrs = WindowAttributes::default()
+            .with_decorations(config.decorations)
+            .with_active(config.focusable)
             .with_title(config.title.clone())
             .with_inner_size(LogicalSize::new(config.width, config.height))
             .with_visible(false);
@@ -1472,6 +1622,12 @@ impl WindowsDesktopApp {
             )
         })?);
 
+        let overlay = config
+            .overlay_anchor
+            .filter(|_| config.transparent && !config.focusable);
+        if overlay.is_some() {
+            layered::prepare(window_hwnd(&window));
+        }
         let scale = window.scale_factor().max(1.0);
         let inner_size = window.inner_size();
         let logical_w = if inner_size.width > 0 {
@@ -1512,7 +1668,10 @@ impl WindowsDesktopApp {
             closed: AtomicBool::new(false),
             tasks: Arc::clone(&self.tasks),
             proxy: self.proxy.clone(),
-            frame: Mutex::new(FrameBuffer::default()),
+            frame: Mutex::new(FrameBuffer {
+                alpha: overlay.is_some(),
+                ..Default::default()
+            }),
             clipboard_buf: Mutex::new(CString::default()),
             clipboard: Mutex::new(None),
         });
@@ -1676,6 +1835,8 @@ impl WindowsDesktopApp {
                 cursor_pos: (0.0, 0.0),
                 pressed_buttons: 0,
                 revealed: false,
+                overlay,
+                visible: true,
             },
         );
         self.winit_to_host.insert(winit_id, id);
@@ -1736,6 +1897,19 @@ impl WindowsDesktopApp {
                 break;
             };
             match cmd {
+                HostCommand::Visible(id, visible) => {
+                    if let Some(win) = self.windows.get_mut(&id) {
+                        win.visible = visible;
+                        if !visible {
+                            win.window.set_visible(false);
+                            layered::hide(window_hwnd(&win.window));
+                        } else if win.overlay.is_some() {
+                            win.present_frame();
+                        } else {
+                            win.window.set_visible(true);
+                        }
+                    }
+                }
                 HostCommand::Open { id, config, page } => {
                     if let Err(err) = self.open_window(event_loop, id, *config, page) {
                         eprintln!("[lynx-host] failed to open Windows window {id}: {err}");
@@ -2654,6 +2828,21 @@ mod tests {
             K_COLOR_TYPE_RGBA_8888
         ));
         assert_eq!(fb.pixels, vec![0x0012_3456, 0x00AB_CDEF]);
+    }
+
+    #[test]
+    fn overlay_keeps_alpha_and_preserves_channel_order() {
+        let mut fb = FrameBuffer {
+            alpha: true,
+            ..Default::default()
+        };
+        for (format, bytes) in [
+            (K_COLOR_TYPE_RGBA_8888, [0x11, 0x22, 0x33, 0x80, 0, 0, 0, 0]),
+            (K_COLOR_TYPE_BGRA_8888, [0x33, 0x22, 0x11, 0x80, 0, 0, 0, 0]),
+        ] {
+            assert!(convert_software_frame(&mut fb, &bytes, 8, 1, format));
+            assert_eq!(fb.pixels, vec![0x8011_2233, 0]);
+        }
     }
 
     #[test]
