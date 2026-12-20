@@ -454,6 +454,10 @@ impl OverlayAnchor {
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
+    /// Fixed animation clock for Linux winit windows (up to 1000 fps).
+    /// `None` tracks the monitor. This does not change the display mode.
+    #[cfg(target_os = "linux")]
+    pub target_fps: Option<std::num::NonZeroU16>,
     pub title: String,
     pub width: f64,
     pub height: f64,
@@ -487,7 +491,10 @@ pub struct WindowConfig {
 
 impl std::fmt::Debug for WindowConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WindowConfig")
+        let mut config = f.debug_struct("WindowConfig");
+        #[cfg(target_os = "linux")]
+        config.field("target_fps", &self.target_fps);
+        config
             .field("title", &self.title)
             .field("width", &self.width)
             .field("height", &self.height)
@@ -511,6 +518,8 @@ impl Default for WindowConfig {
     fn default() -> Self {
         Self {
             title: "Lynx Host".to_owned(),
+            #[cfg(target_os = "linux")]
+            target_fps: None,
             width: 460.0,
             height: 760.0,
             min_size: None,

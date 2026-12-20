@@ -21,7 +21,10 @@ use winit::event_loop::{
 };
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::wayland::WindowAttributesExtWayland;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
+
+mod vsync;
 
 use crate::{
     BoxedMountable, Host, HostApp, HostCapabilities, PlatformApp, WindowConfig, WindowPresentation,
@@ -582,6 +585,7 @@ impl LynxDylib {
                 ),
             };
             let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
+            vsync::load(loaded_handle);
             Ok(dylib)
         }
     }
@@ -739,6 +743,7 @@ type TaskQueue = Arc<Mutex<BinaryHeap<Reverse<ScheduledTask>>>>;
 #[derive(Debug)]
 pub(crate) enum LinuxEvent {
     Wake,
+    Vsync(u64, vsync::Request),
     Redraw(u64),
     SetCursor(u64, CursorIcon),
     SetImeAllowed(u64, bool),
@@ -815,6 +820,7 @@ struct FrameBuffer {
 }
 
 struct WindowShared {
+    wayland_gl_window: Option<std::sync::Weak<Window>>,
     host_id: u64,
     closed: AtomicBool,
     tasks: TaskQueue,
@@ -1006,7 +1012,19 @@ unsafe extern "C" fn on_gl_present(renderer: *mut LynxWindowlessRendererOpaque) 
     let Some(egl) = shared.egl.as_deref() else {
         return false;
     };
+    // GL bypasses winit's normal redraw path. Arm wl_surface.frame before the
+    // swap commits the surface, then ask winit to forward the callback.
+    let window = shared
+        .wayland_gl_window
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade);
+    if let Some(window) = &window {
+        window.pre_present_notify();
+    }
     let presented = egl.present();
+    if presented && let Some(window) = window {
+        window.request_redraw();
+    }
     if presented && !shared.first_gl_frame_presented.swap(true, Ordering::AcqRel) {
         let _ = shared.proxy.send_event(LinuxEvent::Redraw(shared.host_id));
     }
@@ -1241,6 +1259,7 @@ struct MountedLynxView {
 #[allow(clippy::too_many_arguments)]
 fn create_windowless_host(
     dylib: &LynxDylib,
+    window: Option<&Arc<Window>>,
     tasks: &TaskQueue,
     proxy: &EventLoopProxy<LinuxEvent>,
     id: u64,
@@ -1253,6 +1272,13 @@ fn create_windowless_host(
 ) -> Result<MountedLynxView, Error> {
     let gl = egl.is_some();
     let shared = Arc::new(WindowShared {
+        wayland_gl_window: window
+            .filter(|w| {
+                gl && w
+                    .window_handle()
+                    .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
+            })
+            .map(Arc::downgrade),
         host_id: id,
         closed: AtomicBool::new(false),
         tasks: Arc::clone(tasks),
@@ -1388,6 +1414,9 @@ fn create_windowless_host(
         (dylib.view_builder_set_enable_js_runtime)(builder, false);
     }
 
+    if window.is_some() {
+        vsync::attach(builder, id, proxy);
+    }
     let lynx_view = {
         // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
         // of `lynx_view_create`; the guard releases the host's initial refcount right after.
@@ -1724,6 +1753,7 @@ impl LayerShellWindow {
 }
 
 struct LinuxWindow {
+    clock: vsync::FrameClock,
     window: Arc<Window>,
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
     shared: Arc<WindowShared>,
@@ -1935,6 +1965,7 @@ impl LinuxWindow {
                 buffer.fill(self.background_rgb);
             }
         }
+        self.window.pre_present_notify();
         if let Err(err) = buffer.present() {
             eprintln!("[lynx-host] softbuffer present failed: {err}");
         }
@@ -2098,6 +2129,7 @@ impl LinuxDesktopApp {
         let scale = surface.scale.max(1) as f64;
         let mounted = match create_windowless_host(
             &self.dylib,
+            None,
             &self.tasks,
             &self.proxy,
             id,
@@ -2292,6 +2324,7 @@ impl LinuxDesktopApp {
 
         let mounted = create_windowless_host(
             &self.dylib,
+            Some(&window),
             &self.tasks,
             &self.proxy,
             id,
@@ -2309,6 +2342,7 @@ impl LinuxDesktopApp {
         self.windows.insert(
             id,
             LinuxWindow {
+                clock: vsync::FrameClock::new(config.target_fps),
                 window,
                 surface,
                 shared: mounted.shared,
@@ -2486,6 +2520,9 @@ impl LinuxDesktopApp {
     }
 
     fn pump_due_tasks(&mut self, event_loop: &ActiveEventLoop) {
+        for win in self.windows.values_mut() {
+            win.clock.tick(false);
+        }
         for _ in 0..MAX_TASKS_PER_TICK {
             let now = Instant::now();
             let next_task = {
@@ -2534,7 +2571,10 @@ impl LinuxDesktopApp {
             .tasks
             .lock()
             .ok()
-            .and_then(|q| q.peek().map(|Reverse(t)| t.deadline));
+            .and_then(|q| q.peek().map(|Reverse(t)| t.deadline))
+            .into_iter()
+            .chain(self.windows.values().filter_map(|w| w.clock.deadline()))
+            .min();
         match next_deadline {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
@@ -2559,6 +2599,15 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: LinuxEvent) {
         match event {
+            LinuxEvent::Vsync(id, request) => {
+                if let Some(win) = self.windows.get_mut(&id) {
+                    let rate = win
+                        .window
+                        .current_monitor()
+                        .and_then(|m| m.refresh_rate_millihertz());
+                    win.clock.request(request, rate);
+                }
+            }
             LinuxEvent::Wake => {
                 self.drain_commands(event_loop);
                 self.pump_due_tasks(event_loop);
@@ -2641,6 +2690,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 if let Some(win) = self.windows.get_mut(&host_id)
                     && win.revealed
                 {
+                    win.clock.tick(true);
                     win.present_frame();
                 }
             }
