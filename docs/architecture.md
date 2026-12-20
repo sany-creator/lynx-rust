@@ -95,6 +95,10 @@ elements and events. A [proposed direct Lynx option](future.md#dioxus-with-nativ
 would keep Dioxus components, hooks and `rsx!` while restricting the element
 tree to structures LynxEngine supports directly.
 
+The choice of update model is independent of the element vocabulary. See
+[Choosing additional UI frameworks](future.md#choosing-additional-ui-frameworks)
+for the trade-offs between component reconciliation and fine-grained bindings.
+
 ### Open question: Wasm pages or standalone applications?
 
 Today a Wasm guest renders content inside a host-owned container. The host

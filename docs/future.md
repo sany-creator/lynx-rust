@@ -21,6 +21,36 @@ Compare equivalent scrolling lists on native and Wasm targets, measuring
 initial mount time, update time, node count and allocations. Use those results
 and the extra authoring effort to decide whether to offer both options.
 
+## Choosing additional UI frameworks
+
+**Status: open.** Dioxus is the working baseline. What would a second
+framework let application authors do more easily or efficiently? Evaluate
+that separately from the [choice of elements](#dioxus-with-native-lynx-elements).
+For example, a counter can use a Lynx `text` element with either Dioxus
+reconciliation or a signal bound directly to the text node.
+
+| Candidate | Reason to consider it | What to verify |
+| --- | --- | --- |
+| Dioxus (current) | Reuse `rsx!`, hooks, static templates and the existing `WriteMutations` adapter. | How much time do component execution and reconciliation take relative to layout and painting? |
+| Leptos / Tachys | Explore fine-grained updates while retaining `view!` and existing components. | Can the views, events and mounting logic work without a browser DOM or a maintained fork? |
+| Sycamore | Explore fine-grained updates with a Rust-style `view!` syntax. | Which parts of the view and event APIs can target LynxEngine unchanged? |
+| Yew | Support teams bringing existing Yew components and message-based state management. | How much application code survives the move from browser APIs, and does that justify maintaining another virtual DOM adapter? |
+| `reactive_graph` with Lynx bindings | Measure the cost of binding a signal directly to a node without adapting a full framework. | Who owns subscriptions, disposes them on unmount and handles conditional branches and keyed lists? |
+
+Start with a small experiment using the same element tree, styles and
+renderer on both sides. Update one text node in a large static page, then
+reorder a keyed list and repeatedly replace the page. The first case tests
+binding overhead; the others expose reconciliation costs and stale event
+handlers or subscriptions. Compare mount time, update latency, renderer
+calls and allocations on native and Wasm targets. Measure layout and paint
+separately so a faster binding is distinguishable from a faster frame.
+
+Keep any adapter in a separate page runtime behind `Mountable`. Share
+`lynx-dom` where HTML compatibility is useful and keep framework dependencies
+out of `lynx-host` and `lynx-renderer`. Adopt an adapter only when measured
+gains or concrete component reuse justify its ongoing maintenance and
+upstream upgrade costs.
+
 ## Wasm application boundary
 
 **Status: open.** Should a guest remain an embeddable page, or can it also
