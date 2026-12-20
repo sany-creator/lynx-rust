@@ -40,3 +40,27 @@ Use concrete examples to decide:
   run on older hosts or platforms without desktop windows?
 
 These questions do not reserve ABI names or commit the project to a new API.
+
+## Host window focus / activation API
+
+**Status: proposed TODO.** Add a best-effort `focus` / `activate` method on
+`WindowHandle` and `HostBackend` (e.g., to raise an existing window from a
+single-instance lock handler). Callers should treat `Ok(())` as "activation
+request sent", not a guarantee that focus changed, since modern desktops apply
+focus-stealing prevention.
+
+Model an optional activation token explicitly in the request (for example,
+`FocusRequest { activation_token: Option<String> }`) so Wayland can consume an
+`XDG_ACTIVATION_TOKEN` forwarded from the launcher while other platforms ignore
+it:
+
+| Platform | Planned mechanism | Key constraint |
+| --- | --- | --- |
+| macOS (`objc2-app-kit`) | `deminiaturize` if minimized, `NSApplication::activate` (`activateIgnoringOtherApps` on older releases), then `makeKeyAndOrderFront` | System may still restrict activation without foreground privileges. |
+| Windows (`winit`) | `set_minimized(false)` if minimized, then `Window::focus_window()` (`SetForegroundWindow`) | Foreground lock blocks background callers unless permission is granted (`AllowSetForegroundWindow`); falls back to taskbar attention. |
+| Linux X11 (`winit`) | `Window::focus_window()` (`_NET_ACTIVE_WINDOW`) | Strict WMs may downgrade the request to an urgency hint. |
+| Linux Wayland (`wayland-client`) | Consume `XDG_ACTIVATION_TOKEN` via `xdg_activation_v1::activate(token, wl_surface)` | Unauthenticated `focus_window()` calls are generally ignored by compositors; without a token, fall back to `request_user_attention`. |
+
+Do not put compositor-specific IPC (such as `niri` commands) in `lynx-host`;
+keep any compositor-specific fallback in the embedding app.
+
