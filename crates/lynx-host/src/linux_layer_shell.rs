@@ -202,6 +202,23 @@ pub(crate) struct DispatchOutcome {
     pub inputs: Vec<LayerShellInput>,
 }
 
+impl DispatchOutcome {
+    fn finish_initial_configure(&mut self, host_id: u64, wake: impl FnOnce()) {
+        // SurfaceRecord already holds the latest size. The roundtrip may
+        // have drained the socket, so the pump cannot signal queued events.
+        self.configures.retain(|cfg| cfg.host_id != host_id);
+        if !self.configures.is_empty()
+            || !self.inputs.is_empty()
+            || !self.frames.is_empty()
+            || !self.scale_changes.is_empty()
+            || !self.closed.is_empty()
+            || self.outputs_changed
+        {
+            wake();
+        }
+    }
+}
+
 struct SurfaceRecord {
     buffers: Vec<ShmBuffer>,
     waiting_for_buffer: bool,
@@ -650,6 +667,9 @@ impl Keyboard {
     }
 
     fn press(&mut self, key: xkb::Keycode, now: Instant) -> Option<LayerShellInput> {
+        if self.layout.as_ref()?.key_get_one_sym(key).is_modifier_key() {
+            return None;
+        }
         self.repeating = None;
         let host_id = self.host?;
         let event = self.translate(key)?;
@@ -660,6 +680,17 @@ impl Keyboard {
             self.repeating = Some((key, now + delay));
         }
         Some(LayerShellInput::Keyboard { host_id, event })
+    }
+
+    fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
+        let (key, deadline) = self.repeating?;
+        if now < deadline {
+            return None;
+        }
+        self.repeating = None;
+        let input = (self.host?, self.translate(key)?);
+        self.repeating = Some((key, now + self.timing?.1));
+        Some(input)
     }
 
     fn blur(&mut self, outcome: &mut DispatchOutcome) {
@@ -1201,13 +1232,7 @@ impl LayerShellSession {
     }
 
     pub(crate) fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
-        let keys = &mut self.state.keys;
-        let (key, deadline) = keys.repeating?;
-        if now < deadline {
-            return None;
-        }
-        keys.repeating = Some((key, now + keys.timing?.1));
-        Some((keys.host?, keys.translate(key)?))
+        self.state.keys.repeat_key(now)
     }
     pub(crate) fn connect(proxy: EventLoopProxy<LinuxEvent>) -> Result<Self, String> {
         let connection = Connection::connect_to_env()
@@ -1325,22 +1350,27 @@ impl LayerShellSession {
 
         // Initial commit with NO buffer attached — compositor responds with `configure`.
         handle.apply_properties_and_commit();
-        self.event_queue.roundtrip(&mut self.state).map_err(|err| {
-            self.remove_surface_state(host_id, &handle.wl_surface.id());
-            handle.destroy();
-            format!("layer-shell initial configure roundtrip failed: {err}")
-        })?;
+        let handshake = self.event_queue.roundtrip(&mut self.state);
 
         // Some compositors deliver `configure` right after the first roundtrip reply.
-        if !self
-            .state
-            .surfaces
-            .get(&host_id)
-            .is_some_and(|r| r.configured || r.closed)
+        if handshake.is_ok()
+            && !self
+                .state
+                .surfaces
+                .get(&host_id)
+                .is_some_and(|r| r.configured || r.closed)
         {
             let _ = self.event_queue.roundtrip(&mut self.state);
         }
 
+        self.state.outcome.finish_initial_configure(host_id, || {
+            let _ = self.state.proxy.send_event(LinuxEvent::LayerShellDispatch);
+        });
+        handshake.map_err(|err| {
+            self.remove_surface_state(host_id, &handle.wl_surface.id());
+            handle.destroy();
+            format!("layer-shell initial configure roundtrip failed: {err}")
+        })?;
         let (configured, closed, cw, ch, scale) = match self.state.surfaces.get(&host_id) {
             Some(rec) => (
                 rec.configured,
@@ -1366,8 +1396,6 @@ impl LayerShellSession {
             handle.set_buffer_scale(scale);
         }
 
-        // Discard events consumed during the synchronous initial configure handshake.
-        let _ = self.state.take_outcome();
         let _ = self.event_queue.flush();
         self.pump.rearm();
         Ok(handle)
@@ -1573,7 +1601,34 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_routes_only_to_focus_and_cancels_repeat_on_leave() {
+    fn initial_configure_preserves_other_windows_and_wakes_dispatch() {
+        let mut outcome = DispatchOutcome::default();
+        for host_id in [1, 2] {
+            outcome.configures.push(LayerShellConfigure {
+                host_id,
+                width: 320,
+                height: 240,
+            });
+        }
+        outcome.frames.push(1);
+        outcome.inputs.push(LayerShellInput::Keyboard {
+            host_id: 1,
+            event: WindowInput::Text("你".into()),
+        });
+        let mut woke = false;
+        outcome.finish_initial_configure(2, || woke = true);
+        assert!(
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard {host_id:1,event:WindowInput::Text(s)}] if s=="你")
+        );
+        assert_eq!(outcome.frames, [1]);
+        assert!(matches!(
+            outcome.configures.as_slice(),
+            [LayerShellConfigure { host_id: 1, .. }]
+        ));
+        assert!(woke);
+    }
+
+    fn us_keyboard() -> Keyboard {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let map = xkb::Keymap::new_from_names(
             &context,
@@ -1585,11 +1640,49 @@ mod tests {
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
         .unwrap();
-        let mut keys = Keyboard {
+        Keyboard {
             layout: Some(xkb::State::new(&map)),
             timing: Some((Duration::from_millis(400), Duration::from_millis(40))),
             ..Keyboard::default()
-        };
+        }
+    }
+
+    #[test]
+    fn shift_preserves_backspace_repeat_deadline() {
+        let mut keys = us_keyboard();
+        keys.host = Some(1);
+        let now = Instant::now();
+        keys.press(22u32.into(), now);
+        let deadline = keys.repeating.unwrap().1;
+        assert!(keys.press(50u32.into(), now).is_none());
+        let layout = keys.layout.as_mut().unwrap();
+        let shift = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
+        layout.update_mask(shift, 0, 0, 0, 0, 0);
+        assert_eq!(keys.repeat_key(deadline), Some((1, WindowInput::Backspace)));
+        keys.layout.as_mut().unwrap().update_mask(0, 0, 0, 0, 0, 0);
+        assert_eq!(
+            keys.repeat_key(deadline + Duration::from_millis(40)),
+            Some((1, WindowInput::Backspace))
+        );
+    }
+
+    #[test]
+    fn untranslatable_repeat_stops_timer() {
+        let mut keys = us_keyboard();
+        keys.host = Some(1);
+        keys.press(22u32.into(), Instant::now());
+        let deadline = keys.repeating.unwrap().1;
+        let layout = keys.layout.as_mut().unwrap();
+        let ctrl = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_CTRL);
+        layout.update_mask(ctrl, 0, 0, 0, 0, 0);
+        assert_eq!(keys.repeat_key(deadline), None);
+        assert!(keys.repeating.is_none());
+    }
+
+    #[test]
+    fn keyboard_routes_only_to_focus_and_cancels_repeat_on_leave() {
+        let mut keys = us_keyboard();
+        let map = keys.layout.as_ref().unwrap().get_keymap();
         let now = Instant::now();
         assert!(keys.press(38u32.into(), now).is_none());
         keys.host = Some(12);
