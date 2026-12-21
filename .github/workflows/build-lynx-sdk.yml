@@ -13,6 +13,7 @@ on:
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh
       - android/hab.lock
+      - .github/actions/sdk-cache/**
       - .github/workflows/build-lynx-sdk.yml
   workflow_dispatch:
     inputs:
@@ -142,6 +143,8 @@ jobs:
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
 
+      - uses: ./.github/actions/sdk-cache
+
       - name: Build and package macOS Clay SDK
         run: ./scripts/build-lynx-sdk.sh --platform macos --package dist
 
@@ -198,6 +201,8 @@ jobs:
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
 
+      - uses: ./.github/actions/sdk-cache
+
       - name: Build and package Linux Clay SDK
         run: ./scripts/build-lynx-sdk.sh --platform linux --package dist
 
@@ -243,7 +248,12 @@ jobs:
       - name: Install Lynx Python dependencies
         run: python3 -m pip install -r third_party/lynx/tools/vpython_tools/requirements.txt
 
+      - uses: ./.github/actions/sdk-cache
+
       - name: Build and package Android SDK
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
         run: ./scripts/build-lynx-sdk.sh --platform android --package dist
 
       - name: Upload Android SDK archive
@@ -291,6 +301,8 @@ jobs:
           # GN build files invoke `python3`; provide a venv shim so scripts use the same interpreter.
           cp "$RUNNER_TEMP/lynx-venv/Scripts/python.exe" "$RUNNER_TEMP/lynx-venv/Scripts/python3.exe"
           echo "$RUNNER_TEMP/lynx-venv/Scripts" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/sdk-cache
 
       - name: Build and package Windows Clay SDK
         shell: bash
