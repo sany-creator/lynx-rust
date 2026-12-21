@@ -260,6 +260,9 @@ build_macos() {
   if [[ "$arch" == "x86_64" ]]; then
     platform_id="macos-x86_64"
   fi
+  if [[ "${LYNX_MACOS_TARGET_CPU:-}" == arm64 ]]; then
+    platform_id="macos-arm64"
+  fi
 
   apply_lynx_patches
   sync_lynx_deps --target clay
@@ -315,6 +318,11 @@ use_primjs_napi = false
 use_weak_suffix_napi = false
 EOF
 
+  local cssc_args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+  if [[ "$platform_id" == macos-arm64 ]]; then
+    echo 'target_cpu="arm64"' >>"$out_dir/args.gn"
+    cssc_args+=' target_cpu="arm64"'
+  fi
   printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
   (
     cd -- "$LYNX_SOURCE_DIR"
@@ -333,12 +341,14 @@ EOF
     # shellcheck disable=SC1091
     source tools/envsetup.sh
     set -u
-    gn gen out/lynx-cssc --args='enable_unittests=true is_debug=false use_flutter_cxx=false'
+    gn gen out/lynx-cssc --args="$cssc_args"
     ninja -C out/lynx-cssc lynx-cssc
   )
   local cssc_src="$LYNX_SOURCE_DIR/out/lynx-cssc/lynx-cssc"
 
   local dylib_src="$out_dir/libLynx.dylib"
+  lipo "$dylib_src" -verify_arch "${platform_id#macos-}"
+  lipo "$cssc_src" -verify_arch "${platform_id#macos-}"
   local icu_src="$LYNX_SOURCE_DIR/third_party/icu/flutter/icudtl.dat"
   [[ -f "$dylib_src" ]] || { printf 'Missing %s\n' "$dylib_src" >&2; exit 1; }
   [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
