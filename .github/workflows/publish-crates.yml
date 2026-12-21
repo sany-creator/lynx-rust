@@ -84,7 +84,7 @@ jobs:
           for crate in \
             lynx-renderer-sys \
             lynx-build-support \
-            stylist-lynx-cssc \
+            lynx-stylist-cssc \
             lynx-css-build \
             lynx-renderer \
             lynx-dom \

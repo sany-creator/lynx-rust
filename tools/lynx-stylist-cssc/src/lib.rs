@@ -49,7 +49,7 @@ fn convert_inner(css: &str, class: Option<&str>) -> Result<Vec<StyleRule>, Strin
     // Stylist's parser does not expose unconsumed input, so a final AST marker
     // makes a successful parse of the complete input observable.
     let css_with_marker =
-        format!("{css}\n#__stylist_lynx_cssc_end__ {{ --stylist-lynx-cssc-end: 1; }}\n");
+        format!("{css}\n#__lynx_stylist_cssc_end__ {{ --lynx-stylist-cssc-end: 1; }}\n");
     let sheet: Sheet = css_with_marker
         .parse()
         .map_err(|error| format!("failed to parse Stylist CSS: {error}"))?;
@@ -95,8 +95,8 @@ fn is_end_marker(scope: &ScopeContent) -> bool {
         return false;
     };
 
-    selector_fragment.inner == "#__stylist_lynx_cssc_end__"
-        && attribute.key == "--stylist-lynx-cssc-end"
+    selector_fragment.inner == "#__lynx_stylist_cssc_end__"
+        && attribute.key == "--lynx-stylist-cssc-end"
         && value_fragment.inner == "1"
 }
 

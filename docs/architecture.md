@@ -122,7 +122,7 @@ that would shape any extension to this contract.
 | **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy, WAMR cache support | — |
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
-| **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/stylist-lynx-cssc`](../tools/stylist-lynx-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
+| **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/lynx-stylist-cssc`](../tools/lynx-stylist-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux, Windows & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
 | **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `dialect-demo`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
 
