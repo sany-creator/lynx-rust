@@ -79,7 +79,7 @@ LYNX_CSSC_TEST_FRAGMENT="$payload" \
   --gtest_filter=NativeRendererApiTest.ImportsCompiledStyleSheetThroughFunctionTable
 
 cargo run --locked --quiet --manifest-path "$ROOT_DIR/Cargo.toml" \
-  -p stylist-lynx-cssc -- \
+  -p lynx-stylist-cssc -- \
   --input "$stylist_css" --class compiled --output "$stylist_rules"
 "$cssc" --input "$stylist_rules" --output "$stylist_payload"
 LYNX_CSSC_TEST_FRAGMENT="$stylist_payload" \

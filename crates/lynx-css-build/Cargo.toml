@@ -13,4 +13,4 @@ categories = ["development-tools::build-utils", "gui"]
 
 [dependencies]
 serde_json = "1.0.140"
-stylist-lynx-cssc.workspace = true
+lynx-stylist-cssc.workspace = true

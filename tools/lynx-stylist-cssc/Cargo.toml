@@ -1,5 +1,5 @@
 [package]
-name = "stylist-lynx-cssc"
+name = "lynx-stylist-cssc"
 description = "Experimental Stylist CSS to Lynx ruleList converter"
 version.workspace = true
 edition.workspace = true
