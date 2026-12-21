@@ -521,6 +521,10 @@ build_linux() {
   arch="$(uname -m)"
   local target_cpu="x64"
   local platform_id="linux-x86_64"
+  if ! pkg-config --exists fontconfig; then
+    printf 'Linux Clay SDK requires Fontconfig development files (pkg-config fontconfig).\n' >&2
+    exit 1
+  fi
   if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
     target_cpu="arm64"
     platform_id="linux-arm64"
@@ -549,7 +553,8 @@ skia_enable_skottie = false
 skia_use_x11 = false
 skia_use_wuffs = true
 skia_use_expat = false
-skia_use_fontconfig = false
+skia_use_fontconfig = true
+flutter_use_fontconfig = true
 clay_enable_skshaper = true
 skia_use_icu = true
 skia_gl_standard = ""

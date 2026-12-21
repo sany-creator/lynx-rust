@@ -481,6 +481,25 @@ impl OverlayAnchor {
     }
 }
 
+/// Window-level Linux input for keyboard-driven views. Text contains printable
+/// key presses or an IME commit. Scroll is vertical, positive towards the end.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowInput {
+    Text(String),
+    /// Current uncommitted IME text. An empty string clears the composition.
+    Preedit(String),
+    /// Control plus an ASCII letter, normalized to lower case.
+    Ctrl(char),
+    Backspace,
+    Enter,
+    Escape,
+    Up,
+    Down,
+    Scroll(f64),
+    FocusLost,
+}
+
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
@@ -488,6 +507,12 @@ pub struct WindowConfig {
     /// `None` tracks the monitor. This does not change the display mode.
     #[cfg(target_os = "linux")]
     pub target_fps: Option<std::num::NonZeroU16>,
+    /// Observes input on the event loop thread without consuming renderer events.
+    #[cfg(target_os = "linux")]
+    pub on_input: Option<Arc<dyn Fn(WindowInput) + Send + Sync>>,
+    /// Enable window-level text composition at (x, y, width, height) in logical pixels.
+    #[cfg(target_os = "linux")]
+    pub ime_cursor_area: Option<(i32, i32, i32, i32)>,
     pub title: String,
     pub width: f64,
     pub height: f64,
@@ -547,6 +572,10 @@ impl Default for WindowConfig {
             title: "Lynx Host".to_owned(),
             #[cfg(target_os = "linux")]
             target_fps: None,
+            #[cfg(target_os = "linux")]
+            on_input: None,
+            #[cfg(target_os = "linux")]
+            ime_cursor_area: None,
             width: 460.0,
             height: 760.0,
             min_size: None,

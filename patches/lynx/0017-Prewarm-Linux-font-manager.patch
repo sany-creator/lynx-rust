@@ -1,0 +1,21 @@
+Subject: [PATCH] Allow Linux embedders to initialize the shared font manager early
+
+diff --git a/clay/third_party/txt/src/txt/platform_linux.cc b/clay/third_party/txt/src/txt/platform_linux.cc
+--- a/clay/third_party/txt/src/txt/platform_linux.cc
++++ b/clay/third_party/txt/src/txt/platform_linux.cc
+@@ -13,6 +13,15 @@
+ #include "third_party/skia/include/ports/SkFontMgr_directory.h"
+ #endif
+ 
++#if defined(FLUTTER_USE_FONTCONFIG) && !defined(ENABLE_SKITY)
++// The function-local static in GetDefaultFontManager serializes creation
++// with the first view. No window or UI task runner is needed here.
++extern "C" __attribute__((visibility("default"))) void
++lynx_windowless_preload_fonts() {
++  (void)txt::GetDefaultFontManager(0);
++}
++#endif
++
+ namespace txt {
+ 
+ std::vector<std::string> GetDefaultFontFamilies() {

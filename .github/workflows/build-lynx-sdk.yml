@@ -185,7 +185,7 @@ jobs:
         run: git submodule update --init --depth 1 third_party/lynx
 
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
