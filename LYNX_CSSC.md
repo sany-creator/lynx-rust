@@ -55,7 +55,7 @@ out/lynx-cssc/lynx-cssc --input rules.json --output style.lynxcss
 
 ## Stylist static CSS
 
-The experimental `stylist-lynx-cssc` Cargo tool converts Stylist 0.15.1's
+The experimental `lynx-stylist-cssc` Cargo tool converts Stylist 0.15.1's
 static CSS subset into the `ruleList` consumed by `lynx-cssc`. A complete flow
 has three steps.
 
@@ -77,7 +77,7 @@ has three steps.
 2. Convert it to a `ruleList`, then compile the native fragment:
 
    ```bash
-   cargo run --locked -p stylist-lynx-cssc -- \
+   cargo run --locked -p lynx-stylist-cssc -- \
      --input styles/counter.css --class counter --output styles/counter.rules.json
    third_party/lynx/out/lynx-cssc/lynx-cssc \
      --input styles/counter.rules.json --output styles/counter.lynxcss

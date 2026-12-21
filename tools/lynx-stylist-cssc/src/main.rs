@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     match run(env::args_os().skip(1)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("stylist-lynx-cssc: {error}");
+            eprintln!("lynx-stylist-cssc: {error}");
             ExitCode::FAILURE
         }
     }
@@ -47,7 +47,7 @@ fn run(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let output = PathBuf::from(output.ok_or("missing required --output")?);
     let css = fs::read_to_string(&input)
         .map_err(|error| format!("failed to read {}: {error}", input.display()))?;
-    let rules = stylist_lynx_cssc::convert(&css, &class)?;
+    let rules = lynx_stylist_cssc::convert(&css, &class)?;
     let mut json = serde_json::to_string_pretty(&rules)
         .map_err(|error| format!("failed to serialize ruleList: {error}"))?;
     json.push('\n');

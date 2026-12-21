@@ -157,8 +157,8 @@ fn compile_inner(
     let css = fs::read_to_string(&input)
         .map_err(|error| format!("failed to read {}: {error}", input.display()))?;
     let rules = match class {
-        Some(c) => stylist_lynx_cssc::convert(&css, c)?,
-        None => stylist_lynx_cssc::convert_global(&css)?,
+        Some(c) => lynx_stylist_cssc::convert(&css, c)?,
+        None => lynx_stylist_cssc::convert_global(&css)?,
     };
     let out_dir = out_dir.as_ref();
     fs::create_dir_all(out_dir)
