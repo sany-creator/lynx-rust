@@ -26,9 +26,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppl
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+bytemuck = "1"
 libc = "0.2"
 softbuffer = "0.4"
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+xkbcommon = { version = "0.9", default-features = false }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 winit = "0.30"
 

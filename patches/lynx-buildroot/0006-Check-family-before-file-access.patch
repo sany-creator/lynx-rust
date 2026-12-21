@@ -1,0 +1,14 @@
+Subject: [PATCH] Check font file access only for matching families
+
+diff --git a/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp b/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
+--- a/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
+@@ -827,7 +827,7 @@
+ 
+             for (int fontIndex = 0; fontIndex < allFonts->nfont; ++fontIndex) {
+                 FcPattern* font = allFonts->fonts[fontIndex];
+-                if (FontAccessible(font) && FontFamilyNameMatches(font, matchPattern)) {
++                if (FontFamilyNameMatches(font, matchPattern) && FontAccessible(font)) {
+                     FcFontSetAdd(matches, FcFontRenderPrepare(fFC, pattern, font));
+                 }
+             }

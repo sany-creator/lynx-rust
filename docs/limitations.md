@@ -28,15 +28,28 @@ on macOS and Windows only. On Linux they return `Status::Unsupported`, so
 screenshot-based regression tests cannot run on a Linux CI runner without a
 display server. For Linux GUI checks, use a [background Wayland session](wayland-testing.md).
 
+### Linux rendering
+
+`LYNX_LINUX_RENDERER=software` skips EGL probing. Ordinary windows present
+through `softbuffer` without alpha. Wayland overlays use `wl_shm` with
+premultiplied ARGB buffers and support transparent corners. Check `OVERLAY`
+for layer-shell support; `TRANSPARENT` describes ordinary window support.
+The default prefers EGL and falls back to software if EGL setup fails.
+`LYNX_LINUX_RENDERER=gl` also reports EGL initialization errors.
+
 ### Linux font fallback
 
-The [Linux SDK build](../scripts/build-lynx-sdk.sh) disables Skia Fontconfig.
-[LynxEngine's Linux font manager](https://github.com/lynx-family/lynx/blob/fb3beae2f0d2f7e536b686fb551f1d4723d14eef/clay/third_party/txt/src/txt/platform_linux.cc)
-scans `/usr/share/fonts/` and defaults to a list of Latin font families.
-Chinese text can appear as missing glyphs even when the desktop finds a
-matching font through Fontconfig. For text and input elements, explicitly set
-`font-family: Noto Sans CJK SC` if that family is installed under the scanned
-directory. A font installed only in the user's font directory may be unavailable.
+The [Linux SDK source build](../scripts/build-lynx-sdk.sh) uses Fontconfig
+for system and user font discovery. It requires `libfontconfig.so.1` at
+runtime with the Fontconfig APIs used at build time (2.13+ for the direct
+binding lookup). Glyph coverage depends on the fonts installed on the desktop.
+The Linux host starts font discovery alongside window initialization when
+the SDK exports `lynx_windowless_preload_fonts`. The first view shares this
+manager and waits for initialization if needed.
+
+The pinned `lynx-sdk-fb3beae2-f0f2b332` prebuilt scans `/usr/share/fonts/`
+on first use in each process. For Chinese text with that build, install
+Noto Sans CJK SC under that directory and set `font-family: Noto Sans CJK SC`.
 
 ## Interaction events
 
@@ -58,6 +71,13 @@ Remaining gaps:
 - Keyboard, wheel, focus, animation, transition, selection, drag, and clipboard
   event payloads are not populated; their `HtmlEventConverter` methods return
   empty data.
+  Linux applications can separately observe `WindowConfig::on_input` on the
+  event loop thread. This window-level callback delivers printable text,
+  Ctrl+letter, Backspace, Up, Down, Enter, Escape, vertical scrolling and
+  focus loss. Set `ime_cursor_area` to opt into IME preedit and committed
+  text. Layer-shell uses `text-input-v3` when available, with a fixed
+  candidate anchor and no surrounding-text editing. Keyboard layout and
+  repeat settings come from the Wayland seat. Linux builds link libxkbcommon.
 - Pointer and touch payloads do not carry coordinates yet, and `MouseData`
   reports the primary button with empty modifier/held-button state.
 - Event names outside the mapping table pass through unchanged and usually

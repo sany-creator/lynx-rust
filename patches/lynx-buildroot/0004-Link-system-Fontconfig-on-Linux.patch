@@ -1,0 +1,18 @@
+Subject: [PATCH] Provide the system Fontconfig dependency for Linux Skia and txt
+
+diff --git a/build/secondary/third_party/fontconfig/BUILD.gn b/build/secondary/third_party/fontconfig/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/build/secondary/third_party/fontconfig/BUILD.gn
+@@ -0,0 +1,11 @@
++# Copyright 2026 The Lynx Authors. All rights reserved.
++# Licensed under the Apache License Version 2.0 that can be found in the
++# LICENSE file in the root directory of this source tree.
++
++config("fontconfig_config") {
++  libs = [ "fontconfig" ]
++}
++
++group("fontconfig") {
++  public_configs = [ ":fontconfig_config" ]
++}

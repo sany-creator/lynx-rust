@@ -48,7 +48,7 @@ Focus, alpha and decorations retain the values supplied by the caller.
 
 | Platform | Placement | Overlay |
 | --- | --- | --- |
-| Linux | Wayland controls ordinary toplevel positions. | EGL and `zwlr_layer_shell_v1` are required. Use `Layer::Overlay` with anchor bits and margins. Reuse the placement on remap. |
+| Linux | Wayland controls ordinary toplevel positions. | Requires `zwlr_layer_shell_v1` and either EGL or `wl_shm`. Use `Layer::Overlay` with anchor bits and margins. Reuse the placement on remap. |
 | macOS | Resolve against `NSScreen.visibleFrame` and convert the top-left coordinates to AppKit points. | Floating `NSPanel` across spaces. Non-focusable panels use `NonactivatingPanel` and show without activating the app. |
 | Windows | Resolve against the foreground monitor work area on show, using its DPI. | Topmost tool window excluded from the taskbar. |
 | Android | Activity and dialog placement remains system-managed. | Unsupported. |
@@ -67,10 +67,19 @@ rendering primitives. To verify restoration, hide and show a static overlay
 without resizing it or changing page state, then compare the visible pixels
 before and after.
 
-On Linux the host schedules an EGL rebind, enables presentation and requests
-a frame through `lynx_windowless_renderer_request_redraw` when the SDK
-provides it (patch `0016`). Older SDKs can leave static overlays blank after
-remapping because Clay skips unchanged viewport metrics.
+On Linux the host recreates the layer surface on remap and waits for its
+initial configure event. The host prefers EGL unless the application sets
+`LYNX_LINUX_RENDERER=software` or EGL initialization fails.
+
+- **EGL:** The host rebinds the renderer, enables presentation and requests
+  a frame through `lynx_windowless_renderer_request_redraw` when available
+  (patch `0016`). Older SDKs can leave static overlays blank after remapping
+  because Clay skips unchanged viewport metrics.
+- **Software:** The host submits premultiplied ARGB8888 pixels through
+  `wl_shm`. Each surface has up to two buffers. When both are busy, the
+  next `wl_buffer.release` triggers a retry with the latest frame. On remap,
+  the host updates the viewport and copies the cached frame into a new buffer
+  if its physical dimensions match. Otherwise it waits for a matching frame.
 
 ### Windows configuration
 

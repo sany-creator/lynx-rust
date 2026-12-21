@@ -144,6 +144,10 @@ cd lynx-rust
 git submodule update --init --depth 1 third_party/wasm-micro-runtime
 ```
 
+Linux applications using `lynx-host` link against libxkbcommon for Wayland
+keyboard input. Install the development package before building, even with
+a prebuilt Lynx SDK (`sudo apt install libxkbcommon-dev` on Debian/Ubuntu).
+
 Run desktop examples (macOS / Linux / Windows):
 
 ```bash

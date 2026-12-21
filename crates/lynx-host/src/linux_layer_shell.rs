@@ -1,16 +1,20 @@
 //! Native Wayland `zwlr_layer_shell_v1` backend for floating overlay windows.
 //!
 //! When an app opens a window with `WindowPresentation::Overlay` on a Wayland compositor
-//! that advertises `zwlr_layer_shell_v1` (such as `niri`, Sway, Hyprland, or KWin) and EGL is
-//! available, this module creates a `zwlr_layer_surface_v1` on `Layer::Overlay` instead of a
-//! `winit` `xdg_toplevel`. Rendering reuses `linux_egl::EglWindow` directly on the same
-//! `wl_display` / `wl_surface`.
+//! that advertises `zwlr_layer_shell_v1`, the overlay presents via EGL or `wl_shm`.
 
+use crate::WindowInput;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool};
+use xkbcommon::xkb;
 
 use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -21,6 +25,10 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
     Layer, ZwlrLayerShellV1,
 };
@@ -102,7 +110,7 @@ fn map_evdev_button(button: u32) -> i64 {
 
 /// Performs a lightweight one-shot Wayland registry probe to check whether the active compositor
 /// advertises `zwlr_layer_shell_v1`.
-pub(crate) fn probe_available() -> bool {
+pub(crate) fn probe_available(egl: bool) -> bool {
     let Some(display) = std::env::var_os("WAYLAND_DISPLAY") else {
         return false;
     };
@@ -116,16 +124,18 @@ pub(crate) fn probe_available() -> bool {
     let qh = queue.handle();
     let mut state = ProbeState {
         has_layer_shell: false,
+        has_shm: false,
     };
     let _registry = conn.display().get_registry(&qh, ());
     if queue.roundtrip(&mut state).is_err() {
         return false;
     }
-    state.has_layer_shell
+    state.has_layer_shell && (egl || state.has_shm)
 }
 
 struct ProbeState {
     has_layer_shell: bool,
+    has_shm: bool,
 }
 
 impl Dispatch<WlRegistry, ()> for ProbeState {
@@ -137,16 +147,19 @@ impl Dispatch<WlRegistry, ()> for ProbeState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { interface, .. } = event
-            && interface == "zwlr_layer_shell_v1"
-        {
-            state.has_layer_shell = true;
+        if let wl_registry::Event::Global { interface, .. } = event {
+            state.has_layer_shell |= interface == "zwlr_layer_shell_v1";
+            state.has_shm |= interface == "wl_shm";
         }
     }
 }
 
 #[derive(Debug)]
 pub(crate) enum LayerShellInput {
+    Keyboard {
+        host_id: u64,
+        event: WindowInput,
+    },
     Enter {
         host_id: u64,
         x: f64,
@@ -189,7 +202,17 @@ pub(crate) struct DispatchOutcome {
     pub inputs: Vec<LayerShellInput>,
 }
 
+impl DispatchOutcome {
+    fn consume_initial_configure(&mut self, host_id: u64) {
+        // SurfaceRecord already holds the latest size for this window.
+        self.configures.retain(|cfg| cfg.host_id != host_id);
+    }
+}
+
 struct SurfaceRecord {
+    buffers: Vec<ShmBuffer>,
+    waiting_for_buffer: bool,
+    ime_cursor_area: Option<(i32, i32, i32, i32)>,
     frame_pending: bool,
     host_id: u64,
     configured: bool,
@@ -216,6 +239,14 @@ impl OutputInfo {
 }
 
 struct LayerShellState {
+    proxy: EventLoopProxy<LinuxEvent>,
+    shm: Option<wl_shm::WlShm>,
+    text_manager: Option<(u32, ZwpTextInputManagerV3)>,
+    text_input: Option<ZwpTextInputV3>,
+    ime: Composition,
+    seat_name: Option<u32>,
+    keyboard: Option<WlKeyboard>,
+    keys: Keyboard,
     compositor: Option<WlCompositor>,
     layer_shell: Option<ZwlrLayerShellV1>,
     seat: Option<WlSeat>,
@@ -229,8 +260,16 @@ struct LayerShellState {
 }
 
 impl LayerShellState {
-    fn new() -> Self {
+    fn new(proxy: EventLoopProxy<LinuxEvent>) -> Self {
         Self {
+            proxy,
+            shm: None,
+            seat_name: None,
+            text_manager: None,
+            text_input: None,
+            ime: Composition::default(),
+            keyboard: None,
+            keys: Keyboard::default(),
             compositor: None,
             layer_shell: None,
             seat: None,
@@ -281,6 +320,9 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
                 interface,
                 version,
             } => match interface.as_str() {
+                "wl_shm" if state.shm.is_none() => {
+                    state.shm = Some(registry.bind(name, 1, qh, ()));
+                }
                 "wl_compositor" if state.compositor.is_none() => {
                     let v = version.min(4);
                     state.compositor = Some(registry.bind::<WlCompositor, _, _>(name, v, qh, ()));
@@ -290,9 +332,15 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
                     state.layer_shell =
                         Some(registry.bind::<ZwlrLayerShellV1, _, _>(name, v, qh, ()));
                 }
+                "zwp_text_input_manager_v3" if state.text_manager.is_none() => {
+                    state.text_manager = Some((name, registry.bind(name, 1, qh, ())));
+                    state.bind_text_input(qh);
+                }
                 "wl_seat" if state.seat.is_none() => {
+                    state.seat_name = Some(name);
                     let v = version.min(5);
                     state.seat = Some(registry.bind::<WlSeat, _, _>(name, v, qh, ()));
+                    state.bind_text_input(qh);
                 }
                 "wl_output" => {
                     let v = version.min(4);
@@ -311,6 +359,27 @@ impl Dispatch<WlRegistry, ()> for LayerShellState {
                 _ => {}
             },
             wl_registry::Event::GlobalRemove { name } => {
+                if state
+                    .text_manager
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == name)
+                {
+                    state.release_text_input();
+                    if let Some((_, manager)) = state.text_manager.take() {
+                        manager.destroy();
+                    }
+                }
+                if state.seat_name == Some(name) {
+                    state.release_text_input();
+                    state.release_keyboard();
+                    state.release_pointer();
+                    state.seat_name = None;
+                    if let Some(seat) = state.seat.take()
+                        && seat.version() >= 5
+                    {
+                        seat.release();
+                    }
+                }
                 if let Some(out_id) = state.output_globals.remove(&name) {
                     state.outputs.remove(&out_id);
                     let affected: Vec<u64> = state
@@ -400,19 +469,349 @@ impl Dispatch<WlSeat, ()> for LayerShellState {
             capabilities: WEnum::Value(caps),
         } = event
         {
+            if state.seat.as_ref() != Some(seat) {
+                return;
+            }
+            if caps.contains(Capability::Keyboard) {
+                if state.keyboard.is_none() {
+                    state.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+            } else {
+                state.release_keyboard();
+            }
             if caps.contains(Capability::Pointer) {
                 if state.pointer.is_none() {
                     state.pointer = Some(seat.get_pointer(qh, ()));
                 }
-            } else if let Some(ptr) = state.pointer.take() {
-                if let Some(host_id) = state.pointer_host.take() {
-                    state
-                        .outcome
-                        .inputs
-                        .push(LayerShellInput::Leave { host_id });
-                }
-                ptr.release();
+            } else {
+                state.release_pointer();
             }
+        }
+    }
+}
+
+wayland_client::delegate_noop!(LayerShellState: ignore ZwpTextInputManagerV3);
+wayland_client::delegate_noop!(LayerShellState: ignore wl_shm::WlShm);
+wayland_client::delegate_noop!(LayerShellState: ignore wl_shm_pool::WlShmPool);
+
+struct ShmBuffer {
+    file: File,
+    buffer: wl_buffer::WlBuffer,
+    size: (i32, i32),
+    busy: bool,
+}
+
+impl Drop for ShmBuffer {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, u64> for LayerShellState {
+    fn event(
+        state: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        id: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event
+            && let Some(rec) = state.surfaces.get_mut(id)
+            && let Some(slot) = rec.buffers.iter_mut().find(|slot| slot.buffer == *buffer)
+        {
+            slot.busy = false;
+            if std::mem::take(&mut rec.waiting_for_buffer) {
+                // Releases can also arrive in another surface's configure roundtrip.
+                let _ = state.proxy.send_event(LinuxEvent::Redraw(*id));
+            }
+        }
+    }
+}
+
+// text-input-v3 buffers updates until done. A single batch can both commit
+// a candidate and start a new composition.
+#[derive(Default)]
+struct Composition {
+    host: Option<u64>,
+    commit: Option<String>,
+    preedit: Option<String>,
+}
+
+impl Composition {
+    fn done(&mut self, outcome: &mut DispatchOutcome) {
+        let Some(host_id) = self.host else {
+            return;
+        };
+        let mut emit = |event| {
+            outcome
+                .inputs
+                .push(LayerShellInput::Keyboard { host_id, event })
+        };
+        if let Some(text) = self.commit.take().filter(|s| !s.is_empty()) {
+            emit(WindowInput::Text(text));
+        }
+        emit(WindowInput::Preedit(
+            self.preedit.take().unwrap_or_default(),
+        ));
+    }
+}
+
+impl LayerShellState {
+    fn bind_text_input(&mut self, qh: &QueueHandle<Self>) {
+        if let (Some((_, manager)), Some(seat)) = (&self.text_manager, &self.seat) {
+            self.text_input = Some(manager.get_text_input(seat, qh, ()));
+        }
+    }
+
+    fn release_text_input(&mut self) {
+        if let Some(input) = self.text_input.take() {
+            input.destroy();
+        }
+        self.ime = Composition::default();
+    }
+}
+
+impl Dispatch<ZwpTextInputV3, ()> for LayerShellState {
+    fn event(
+        state: &mut Self,
+        input: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_text_input_v3::Event::*;
+        if state.text_input.as_ref() != Some(input) {
+            return;
+        }
+        match event {
+            Enter { surface } => {
+                state.ime = Composition::default();
+                let Some(&host) = state.surface_to_host.get(&surface.id()) else {
+                    return;
+                };
+                let Some((x, y, w, h)) = state.surfaces.get(&host).and_then(|s| s.ime_cursor_area)
+                else {
+                    return;
+                };
+                state.ime.host = Some(host);
+                input.enable();
+                input.set_cursor_rectangle(x, y, w.max(1), h.max(1));
+                input.commit();
+            }
+            Leave { .. } => {
+                if let Some(host_id) = state.ime.host {
+                    state.outcome.inputs.push(LayerShellInput::Keyboard {
+                        host_id,
+                        event: WindowInput::Preedit(String::new()),
+                    });
+                }
+                state.ime = Composition::default();
+            }
+            PreeditString { text, .. } => state.ime.preedit = text,
+            CommitString { text } => state.ime.commit = text,
+            Done { .. } => state.ime.done(&mut state.outcome),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct Keyboard {
+    host: Option<u64>,
+    layout: Option<xkb::State>,
+    timing: Option<(Duration, Duration)>,
+    repeating: Option<(xkb::Keycode, Instant)>,
+}
+
+impl Keyboard {
+    fn translate(&self, key: xkb::Keycode) -> Option<WindowInput> {
+        use xkb::Keysym;
+        let layout = self.layout.as_ref()?;
+        let active = |name| layout.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
+        if active(xkb::MOD_NAME_CTRL) {
+            if active(xkb::MOD_NAME_ALT)
+                || active(xkb::MOD_NAME_LOGO)
+                || active(xkb::MOD_NAME_SHIFT)
+            {
+                return None;
+            }
+            let c = char::from_u32(layout.key_get_one_sym(key).raw())?;
+            return c
+                .is_ascii_alphabetic()
+                .then(|| WindowInput::Ctrl(c.to_ascii_lowercase()));
+        }
+        match layout.key_get_one_sym(key) {
+            Keysym::Return | Keysym::KP_Enter => Some(WindowInput::Enter),
+            Keysym::Escape => Some(WindowInput::Escape),
+            Keysym::BackSpace => Some(WindowInput::Backspace),
+            Keysym::Up | Keysym::KP_Up => Some(WindowInput::Up),
+            Keysym::Down | Keysym::KP_Down => Some(WindowInput::Down),
+            _ => {
+                let text = layout.key_get_utf8(key);
+                (!text.is_empty() && !text.contains(char::is_control))
+                    .then_some(WindowInput::Text(text))
+            }
+        }
+    }
+
+    fn press(&mut self, key: xkb::Keycode, now: Instant) -> Option<LayerShellInput> {
+        if self.layout.as_ref()?.key_get_one_sym(key).is_modifier_key() {
+            return None;
+        }
+        self.repeating = None;
+        let host_id = self.host?;
+        let event = self.translate(key)?;
+        if let Some((delay, _)) = self.timing
+            && !matches!(event, WindowInput::Enter | WindowInput::Escape)
+            && self.layout.as_ref()?.get_keymap().key_repeats(key)
+        {
+            self.repeating = Some((key, now + delay));
+        }
+        Some(LayerShellInput::Keyboard { host_id, event })
+    }
+
+    fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
+        let (key, deadline) = self.repeating?;
+        if now < deadline {
+            return None;
+        }
+        self.repeating = None;
+        let input = (self.host?, self.translate(key)?);
+        self.repeating = Some((key, now + self.timing?.1));
+        Some(input)
+    }
+
+    fn blur(&mut self, outcome: &mut DispatchOutcome) {
+        self.repeating = None;
+        if let Some(host_id) = self.host.take() {
+            outcome.inputs.push(LayerShellInput::Keyboard {
+                host_id,
+                event: WindowInput::FocusLost,
+            });
+        }
+    }
+}
+
+impl LayerShellState {
+    fn release_keyboard(&mut self) {
+        self.keys.blur(&mut self.outcome);
+        self.keys = Keyboard::default();
+        if let Some(kbd) = self.keyboard.take()
+            && kbd.version() >= 3
+        {
+            kbd.release();
+        }
+    }
+
+    fn release_pointer(&mut self) {
+        if let Some(host_id) = self.pointer_host.take() {
+            self.outcome.inputs.push(LayerShellInput::Leave { host_id });
+        }
+        if let Some(ptr) = self.pointer.take()
+            && ptr.version() >= 3
+        {
+            ptr.release();
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for LayerShellState {
+    fn event(
+        state: &mut Self,
+        keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use std::os::unix::fs::FileExt;
+        use wl_keyboard::Event::*;
+        if state.keyboard.as_ref() != Some(keyboard) {
+            return;
+        }
+        let keys = &mut state.keys;
+        match event {
+            Keymap { format, fd, size } => {
+                keys.layout = None;
+                keys.repeating = None;
+                if format != WEnum::Value(wl_keyboard::KeymapFormat::XkbV1)
+                    || size > 16 * 1024 * 1024
+                {
+                    return;
+                }
+                // The compositor can pass an fd whose shared offset is at EOF.
+                let mut bytes = vec![0; size as usize];
+                if std::fs::File::from(fd)
+                    .read_exact_at(&mut bytes, 0)
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(mut text) = String::from_utf8(bytes) else {
+                    return;
+                };
+                if text.ends_with('\0') {
+                    text.pop();
+                }
+                if text.contains('\0') {
+                    return;
+                }
+                let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                keys.layout = xkb::Keymap::new_from_string(
+                    &ctx,
+                    text,
+                    xkb::KEYMAP_FORMAT_TEXT_V1,
+                    xkb::KEYMAP_COMPILE_NO_FLAGS,
+                )
+                .map(|map| xkb::State::new(&map));
+            }
+            Enter { surface, .. } => {
+                keys.repeating = None;
+                keys.host = state.surface_to_host.get(&surface.id()).copied();
+            }
+            Leave { surface, .. }
+                if state.surface_to_host.get(&surface.id()).copied() == keys.host =>
+            {
+                keys.blur(&mut state.outcome)
+            }
+            Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                if let Some(layout) = keys.layout.as_mut() {
+                    layout.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
+                }
+            }
+            RepeatInfo { rate, delay } => {
+                keys.repeating = None;
+                keys.timing = (rate > 0 && delay >= 0).then(|| {
+                    (
+                        Duration::from_millis(delay as u64),
+                        Duration::from_secs_f64(1.0 / rate.min(1000) as f64),
+                    )
+                });
+            }
+            Key {
+                key,
+                state: WEnum::Value(action),
+                ..
+            } => {
+                // Wayland supplies evdev codes; XKB keycodes start at 8.
+                let key = xkb::Keycode::new(key.saturating_add(8));
+                if action == wl_keyboard::KeyState::Pressed {
+                    if let Some(event) = keys.press(key, Instant::now()) {
+                        state.outcome.inputs.push(event);
+                    }
+                } else if keys.repeating.is_some_and(|(k, _)| k == key) {
+                    keys.repeating = None;
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -818,12 +1217,19 @@ pub(crate) struct LayerShellSession {
 }
 
 impl LayerShellSession {
+    pub(crate) fn repeat_deadline(&self) -> Option<Instant> {
+        self.state.keys.repeating.map(|(_, deadline)| deadline)
+    }
+
+    pub(crate) fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
+        self.state.keys.repeat_key(now)
+    }
     pub(crate) fn connect(proxy: EventLoopProxy<LinuxEvent>) -> Result<Self, String> {
         let connection = Connection::connect_to_env()
             .map_err(|err| format!("failed to connect to Wayland display: {err}"))?;
         let mut event_queue = connection.new_event_queue::<LayerShellState>();
         let qh = event_queue.handle();
-        let mut state = LayerShellState::new();
+        let mut state = LayerShellState::new(proxy.clone());
         let _registry = connection.display().get_registry(&qh, ());
         event_queue
             .roundtrip(&mut state)
@@ -856,10 +1262,10 @@ impl LayerShellSession {
         &mut self,
         host_id: u64,
         namespace: String,
-        width: f64,
-        height: f64,
+        (width, height): (f64, f64),
         anchor: OverlayAnchor,
         focusable: bool,
+        ime_cursor_area: Option<(i32, i32, i32, i32)>,
     ) -> Result<LayerSurfaceHandle, String> {
         let compositor = self
             .state
@@ -918,6 +1324,9 @@ impl LayerShellSession {
         self.state.surfaces.insert(
             host_id,
             SurfaceRecord {
+                buffers: Vec::new(),
+                waiting_for_buffer: false,
+                ime_cursor_area,
                 frame_pending: false,
                 host_id,
                 configured: false,
@@ -931,22 +1340,28 @@ impl LayerShellSession {
 
         // Initial commit with NO buffer attached — compositor responds with `configure`.
         handle.apply_properties_and_commit();
-        self.event_queue.roundtrip(&mut self.state).map_err(|err| {
-            self.remove_surface_state(host_id, &handle.wl_surface.id());
-            handle.destroy();
-            format!("layer-shell initial configure roundtrip failed: {err}")
-        })?;
+        let handshake = self.event_queue.roundtrip(&mut self.state);
 
         // Some compositors deliver `configure` right after the first roundtrip reply.
-        if !self
-            .state
-            .surfaces
-            .get(&host_id)
-            .is_some_and(|r| r.configured || r.closed)
+        if handshake.is_ok()
+            && !self
+                .state
+                .surfaces
+                .get(&host_id)
+                .is_some_and(|r| r.configured || r.closed)
         {
             let _ = self.event_queue.roundtrip(&mut self.state);
         }
 
+        self.state.outcome.consume_initial_configure(host_id);
+        // The roundtrip may have drained the socket while queuing other
+        // windows' events. Dispatch them even if the pump sees no more data.
+        let _ = self.state.proxy.send_event(LinuxEvent::LayerShellDispatch);
+        handshake.map_err(|err| {
+            self.remove_surface_state(host_id, &handle.wl_surface.id());
+            handle.destroy();
+            format!("layer-shell initial configure roundtrip failed: {err}")
+        })?;
         let (configured, closed, cw, ch, scale) = match self.state.surfaces.get(&host_id) {
             Some(rec) => (
                 rec.configured,
@@ -972,8 +1387,6 @@ impl LayerShellSession {
             handle.set_buffer_scale(scale);
         }
 
-        // Discard events consumed during the synchronous initial configure handshake.
-        let _ = self.state.take_outcome();
         let _ = self.event_queue.flush();
         self.pump.rearm();
         Ok(handle)
@@ -989,12 +1402,100 @@ impl LayerShellSession {
             .max()
     }
 
+    pub(crate) fn has_shm(&self) -> bool {
+        self.state.shm.is_some()
+    }
+
+    pub(crate) fn present_software(
+        &mut self,
+        id: u64,
+        surface: &LayerSurfaceHandle,
+        pixels: &[u32],
+        width: usize,
+        height: usize,
+    ) -> std::io::Result<bool> {
+        let Some(rec) = self.state.surfaces.get_mut(&id) else {
+            return Ok(false);
+        };
+        let scale = surface.scale.max(1) as f64;
+        if rec.closed
+            || width != (surface.logical_width * scale).round() as usize
+            || height != (surface.logical_height * scale).round() as usize
+        {
+            return Ok(false);
+        }
+        let bytes = bytemuck::cast_slice::<u32, u8>(pixels);
+        let len =
+            i32::try_from(bytes.len()).map_err(|_| std::io::Error::other("SHM frame too large"))?;
+        if len == 0 || width.checked_mul(height) != Some(pixels.len()) {
+            return Err(std::io::Error::other("invalid SHM frame"));
+        }
+        let size = (width as i32, height as i32);
+        // Never overwrite compositor-owned storage. A release retries the
+        // newest frame if both slots were busy when the renderer notified us.
+        rec.buffers.retain(|b| b.busy || b.size == size);
+        if rec.buffers.iter().all(|b| b.busy) {
+            if rec.buffers.len() == 2 {
+                rec.waiting_for_buffer = true;
+                return Ok(false);
+            }
+            let shm = self
+                .state
+                .shm
+                .as_ref()
+                .ok_or_else(|| std::io::Error::other("missing wl_shm"))?;
+            // SAFETY: the name is NUL terminated and a successful call returns a new owned fd.
+            let fd = unsafe { libc::memfd_create(c"lynx-overlay".as_ptr(), libc::MFD_CLOEXEC) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let file = unsafe { File::from_raw_fd(fd) };
+            file.set_len(len as u64)?;
+            let qh = self.event_queue.handle();
+            let pool = shm.create_pool(file.as_fd(), len, &qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                size.0,
+                size.1,
+                size.0 * 4,
+                wl_shm::Format::Argb8888,
+                &qh,
+                id,
+            );
+            pool.destroy();
+            rec.buffers.push(ShmBuffer {
+                file,
+                buffer,
+                size,
+                busy: false,
+            });
+        }
+        let slot = rec
+            .buffers
+            .iter_mut()
+            .find(|b| !b.busy)
+            .expect("free SHM buffer");
+        slot.file.write_all_at(bytes, 0)?;
+        slot.busy = true;
+        rec.waiting_for_buffer = false;
+        let wl = &surface.wl_surface;
+        wl.attach(Some(&slot.buffer), 0, 0);
+        if wl.version() >= 4 {
+            wl.damage_buffer(0, 0, size.0, size.1);
+        } else {
+            wl.damage(0, 0, i32::MAX, i32::MAX);
+        }
+        wl.commit();
+        self.flush();
+        Ok(true)
+    }
+
     pub(crate) fn request_frame(&mut self, host_id: u64, surface: &LayerSurfaceHandle) {
         if let Some(rec) = self.state.surfaces.get_mut(&host_id)
             && !rec.frame_pending
             && !rec.closed
         {
-            // EGL's next swap commits this request. Never force an empty commit
+            // The next swap or SHM submission commits this request. Never force an empty commit
             // or accumulate callbacks when the compositor stops drawing a surface.
             surface
                 .wl_surface
@@ -1008,6 +1509,17 @@ impl LayerShellSession {
     }
 
     pub(crate) fn remove_surface_state(&mut self, host_id: u64, surface_id: &ObjectId) {
+        if self.state.ime.host == Some(host_id) {
+            if let Some(input) = &self.state.text_input {
+                input.disable();
+                input.commit();
+            }
+            self.state.ime = Composition::default();
+        }
+        if self.state.keys.host == Some(host_id) {
+            self.state.keys.host = None;
+            self.state.keys.repeating = None;
+        }
         self.state.surfaces.remove(&host_id);
         self.state.surface_to_host.remove(surface_id);
         if self.state.pointer_host == Some(host_id) {
@@ -1058,6 +1570,147 @@ impl LayerShellSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ime_batch_commits_once_before_the_next_preedit() {
+        let mut ime = Composition {
+            host: Some(7),
+            commit: Some("你".into()),
+            preedit: Some("hao".into()),
+        };
+        let mut outcome = DispatchOutcome::default();
+        ime.done(&mut outcome);
+        ime.done(&mut outcome);
+        assert!(matches!(
+            outcome.inputs.as_slice(),
+            [
+                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Text(a) },
+                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(b) },
+                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(c) },
+            ] if a == "你" && b == "hao" && c.is_empty()
+        ));
+    }
+
+    #[test]
+    fn initial_configure_preserves_other_windows_events() {
+        let mut outcome = DispatchOutcome::default();
+        for host_id in [1, 2] {
+            outcome.configures.push(LayerShellConfigure {
+                host_id,
+                width: 320,
+                height: 240,
+            });
+        }
+        outcome.frames.push(1);
+        outcome.inputs.push(LayerShellInput::Keyboard {
+            host_id: 1,
+            event: WindowInput::Text("你".into()),
+        });
+        outcome.consume_initial_configure(2);
+        assert!(
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard { host_id: 1, event: WindowInput::Text(s) }] if s == "你")
+        );
+        assert_eq!(outcome.frames, [1]);
+        assert!(matches!(
+            outcome.configures.as_slice(),
+            [LayerShellConfigure { host_id: 1, .. }]
+        ));
+    }
+
+    fn us_keyboard() -> Keyboard {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        Keyboard {
+            layout: Some(xkb::State::new(&map)),
+            timing: Some((Duration::from_millis(400), Duration::from_millis(40))),
+            ..Keyboard::default()
+        }
+    }
+
+    #[test]
+    fn shift_preserves_backspace_repeat_deadline() {
+        let mut keys = us_keyboard();
+        keys.host = Some(1);
+        let now = Instant::now();
+        keys.press(22u32.into(), now);
+        let deadline = keys.repeating.unwrap().1;
+        assert!(keys.press(50u32.into(), now).is_none());
+        let layout = keys.layout.as_mut().unwrap();
+        let shift = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
+        layout.update_mask(shift, 0, 0, 0, 0, 0);
+        assert_eq!(keys.repeat_key(deadline), Some((1, WindowInput::Backspace)));
+        keys.layout.as_mut().unwrap().update_mask(0, 0, 0, 0, 0, 0);
+        assert_eq!(
+            keys.repeat_key(deadline + Duration::from_millis(40)),
+            Some((1, WindowInput::Backspace))
+        );
+    }
+
+    #[test]
+    fn untranslatable_repeat_stops_timer() {
+        let mut keys = us_keyboard();
+        keys.host = Some(1);
+        keys.press(22u32.into(), Instant::now());
+        let deadline = keys.repeating.unwrap().1;
+        let layout = keys.layout.as_mut().unwrap();
+        let ctrl = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_CTRL);
+        layout.update_mask(ctrl, 0, 0, 0, 0, 0);
+        assert_eq!(keys.repeat_key(deadline), None);
+        assert!(keys.repeating.is_none());
+    }
+
+    #[test]
+    fn keyboard_routes_only_to_focus_and_cancels_repeat_on_leave() {
+        let mut keys = us_keyboard();
+        let map = keys.layout.as_ref().unwrap().get_keymap();
+        let now = Instant::now();
+        assert!(keys.press(38u32.into(), now).is_none());
+        keys.host = Some(12);
+        let ctrl = 1 << map.mod_get_index(xkb::MOD_NAME_CTRL);
+        keys.layout
+            .as_mut()
+            .unwrap()
+            .update_mask(ctrl, 0, 0, 0, 0, 0);
+        assert_eq!(keys.translate(57u32.into()), Some(WindowInput::Ctrl('n')));
+        assert_eq!(keys.translate(33u32.into()), Some(WindowInput::Ctrl('p')));
+        keys.layout.as_mut().unwrap().update_mask(0, 0, 0, 0, 0, 0);
+        assert_eq!(
+            keys.translate(57u32.into()),
+            Some(WindowInput::Text("n".into()))
+        );
+        for (code, expected) in [
+            (38u32, WindowInput::Text("a".into())),
+            (36, WindowInput::Enter),
+            (9, WindowInput::Escape),
+            (111, WindowInput::Up),
+            (116, WindowInput::Down),
+            (22, WindowInput::Backspace),
+        ] {
+            assert!(
+                matches!(keys.press(code.into(), now), Some(LayerShellInput::Keyboard {host_id: 12, event}) if event == expected)
+            );
+        }
+        assert_eq!(keys.repeating.unwrap().1, now + Duration::from_millis(400));
+        let mut outcome = DispatchOutcome::default();
+        keys.blur(&mut outcome);
+        assert!(keys.repeating.is_none());
+        assert!(matches!(
+            outcome.inputs.as_slice(),
+            [LayerShellInput::Keyboard {
+                host_id: 12,
+                event: WindowInput::FocusLost
+            }]
+        ));
+    }
 
     #[test]
     fn follows_only_current_output_modes_and_clears_unknown_refresh() {

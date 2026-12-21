@@ -1,0 +1,29 @@
+Subject: [PATCH] Use the Fontconfig binding API instead of synthetic font matches
+
+diff --git a/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp b/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
+--- a/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
++++ b/third_party/skia/src/ports/SkFontMgr_fontconfig.cpp
+@@ -170,6 +170,15 @@
+ static SkWeakReturn is_weak(FcPattern* pattern, const char object[], int id) {
+     FCLocker::AssertHeld();
+ 
++#if FC_VERSION >= 21300
++    FcValue entry;
++    FcValueBinding binding;
++    if (FcPatternGetWithBinding(pattern, object, id, &entry, &binding) != FcResultMatch) {
++        return kNoId_WeakReturn;
++    }
++    return binding == FcValueBindingWeak ? kIsWeak_WeakReturn : kIsStrong_WeakReturn;
++#else
++
+     FcResult result;
+ 
+     // Create a copy of the pattern with only the value 'pattern'['object'['id']] in it.
+@@ -229,6 +238,7 @@
+     FcPatternGetLangSet(match, FC_LANG, 0, &matchLangSet);
+     return FcLangEqual == FcLangSetHasLang(matchLangSet, (const FcChar8*)"matchlang")
+                         ? kIsWeak_WeakReturn : kIsStrong_WeakReturn;
++#endif
+ }
+ 
+ /** Removes weak elements from either FC_FAMILY or FC_POSTSCRIPT_NAME objects in the property.
