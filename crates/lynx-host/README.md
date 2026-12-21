@@ -6,6 +6,9 @@ Windows) and Android `LynxView`
 hosting behind one API (`HostApp`, `WindowHandle`, `Host`, `HostBackend`,
 `HostCapabilities`, `WindowConfig`, `WindowPresentation`).
 
+Linux builds require libxkbcommon development files (`libxkbcommon-dev`
+on Debian and Ubuntu), including when using the prebuilt Lynx SDK.
+
 ## First-frame-direct presentation
 
 On desktop, the built-in backends guarantee that a newly opened window's first visible
@@ -47,7 +50,7 @@ at runtime.
 | Platform | Capabilities |
 | --- | --- |
 | macOS | `OVERLAY`, `NON_ACTIVATING`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
-| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` when EGL is available (`softbuffer` Wayland surfaces ignore alpha). Native `OVERLAY` and `NON_ACTIVATING` require both EGL and `zwlr_layer_shell_v1`. |
+| Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` for ordinary windows when EGL is available. `OVERLAY` and `NON_ACTIVATING` require `zwlr_layer_shell_v1` and either EGL or `wl_shm`. Both overlay renderers preserve alpha. |
 | Windows | `OVERLAY`, `NON_ACTIVATING`, `TRANSPARENT`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
 | Android | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |
 
