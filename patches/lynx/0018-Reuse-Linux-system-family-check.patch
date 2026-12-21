@@ -1,0 +1,29 @@
+Subject: [PATCH] Reuse consecutive Linux system font family checks
+
+diff --git a/clay/ui/resource/font_collection.cc b/clay/ui/resource/font_collection.cc
+--- a/clay/ui/resource/font_collection.cc
++++ b/clay/ui/resource/font_collection.cc
+@@ -168,8 +168,22 @@
+ bool FontCollection::IfSystemFontFamily(std::string& font_family) {
++#if defined(OS_LINUX) && !defined(ENABLE_SKITY)
++  // Siblings commonly inherit the same family. The Linux default manager
++  // is process-wide; keep only the most recent successful lookup per thread.
++  static thread_local std::string last_family;
++  if (!font_family.empty() && font_family == last_family) {
++    return true;
++  }
++#endif
+   auto default_font_manager = txt::GetDefaultFontManager(0);
+   auto font_style_set =
+       FONT_MANAGER_MATCH_FAMILY(default_font_manager, font_family.c_str());
+-  return FONT_STYLE_SET_COUNT(font_style_set) != 0;
++  const bool found = FONT_STYLE_SET_COUNT(font_style_set) != 0;
++#if defined(OS_LINUX) && !defined(ENABLE_SKITY)
++  if (found && font_family.size() <= 256) {
++    last_family = font_family;
++  }
++#endif
++  return found;
+ }
+ 
+ }  // namespace clay
