@@ -203,19 +203,9 @@ pub(crate) struct DispatchOutcome {
 }
 
 impl DispatchOutcome {
-    fn finish_initial_configure(&mut self, host_id: u64, wake: impl FnOnce()) {
-        // SurfaceRecord already holds the latest size. The roundtrip may
-        // have drained the socket, so the pump cannot signal queued events.
+    fn consume_initial_configure(&mut self, host_id: u64) {
+        // SurfaceRecord already holds the latest size for this window.
         self.configures.retain(|cfg| cfg.host_id != host_id);
-        if !self.configures.is_empty()
-            || !self.inputs.is_empty()
-            || !self.frames.is_empty()
-            || !self.scale_changes.is_empty()
-            || !self.closed.is_empty()
-            || self.outputs_changed
-        {
-            wake();
-        }
     }
 }
 
@@ -1363,9 +1353,10 @@ impl LayerShellSession {
             let _ = self.event_queue.roundtrip(&mut self.state);
         }
 
-        self.state.outcome.finish_initial_configure(host_id, || {
-            let _ = self.state.proxy.send_event(LinuxEvent::LayerShellDispatch);
-        });
+        self.state.outcome.consume_initial_configure(host_id);
+        // The roundtrip may have drained the socket while queuing other
+        // windows' events. Dispatch them even if the pump sees no more data.
+        let _ = self.state.proxy.send_event(LinuxEvent::LayerShellDispatch);
         handshake.map_err(|err| {
             self.remove_surface_state(host_id, &handle.wl_surface.id());
             handle.destroy();
@@ -1601,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_configure_preserves_other_windows_and_wakes_dispatch() {
+    fn initial_configure_preserves_other_windows_events() {
         let mut outcome = DispatchOutcome::default();
         for host_id in [1, 2] {
             outcome.configures.push(LayerShellConfigure {
@@ -1615,17 +1606,15 @@ mod tests {
             host_id: 1,
             event: WindowInput::Text("你".into()),
         });
-        let mut woke = false;
-        outcome.finish_initial_configure(2, || woke = true);
+        outcome.consume_initial_configure(2);
         assert!(
-            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard {host_id:1,event:WindowInput::Text(s)}] if s=="你")
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard { host_id: 1, event: WindowInput::Text(s) }] if s == "你")
         );
         assert_eq!(outcome.frames, [1]);
         assert!(matches!(
             outcome.configures.as_slice(),
             [LayerShellConfigure { host_id: 1, .. }]
         ));
-        assert!(woke);
     }
 
     fn us_keyboard() -> Keyboard {
