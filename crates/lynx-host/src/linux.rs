@@ -179,6 +179,7 @@ type WindowlessRendererCreateFn = unsafe extern "C" fn(
     Option<WindowlessFinalizerFn>,
 ) -> *mut LynxWindowlessRendererOpaque;
 type WindowlessRendererReleaseFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque);
+type WindowlessRequestRedrawFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> bool;
 type WindowlessRendererGetUserDataFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque) -> *mut c_void;
 type OnSoftwarePresentFn =
@@ -343,6 +344,7 @@ struct LynxDylib {
     windowless_run_ui_task: Option<WindowlessRunUiTaskFn>,
     windowless_renderer_create_with_finalizer: WindowlessRendererCreateFn,
     windowless_renderer_release: WindowlessRendererReleaseFn,
+    windowless_renderer_request_redraw: Option<WindowlessRequestRedrawFn>,
     windowless_renderer_get_user_data: WindowlessRendererGetUserDataFn,
     windowless_renderer_bind_on_software_present: WindowlessBindSoftwarePresentFn,
     windowless_renderer_bind_on_software_present_v2: Option<WindowlessBindSoftwarePresentV2Fn>,
@@ -500,6 +502,10 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_windowless_renderer_release",
                 )?,
+                windowless_renderer_request_redraw: Self::try_load_symbol(
+                    loaded_handle,
+                    "lynx_windowless_renderer_request_redraw",
+                ),
                 windowless_renderer_get_user_data: Self::load_symbol(
                     loaded_handle,
                     "lynx_windowless_renderer_get_user_data",
@@ -1796,6 +1802,26 @@ impl LayerShellWindow {
         Ok(())
     }
 
+    fn resume_presentation(&mut self, view: &mut MountedLynxView, dylib: &LynxDylib) {
+        if let Ok(mut allowed) = view.shared.gl_present_allowed.lock() {
+            *allowed = true;
+        }
+        view.revealed = true;
+        self.mapped = true;
+        view.update_metrics(
+            dylib,
+            self.surface.logical_width,
+            self.surface.logical_height,
+        );
+        // A new wl_surface needs a buffer even if Clay skips unchanged metrics.
+        if let Some(redraw) = dylib.windowless_renderer_request_redraw {
+            // SAFETY: the mounted view owns the renderer on this platform thread.
+            if !unsafe { redraw(view.windowless_renderer) } {
+                eprintln!("[lynx-host] overlay redraw request rejected");
+            }
+        }
+    }
+
     fn set_visible(
         &mut self,
         view: &mut MountedLynxView,
@@ -1822,18 +1848,7 @@ impl LayerShellWindow {
                     return;
                 }
             }
-            if let Ok(mut allowed) = view.shared.gl_present_allowed.lock() {
-                *allowed = true;
-            }
-            view.revealed = true;
-            self.mapped = true;
-            // Trigger a fresh frame on Clay's raster thread so a new buffer is committed to
-            // map the configured surface immediately.
-            view.update_metrics(
-                dylib,
-                self.surface.logical_width,
-                self.surface.logical_height,
-            );
+            self.resume_presentation(view, dylib);
         } else {
             let mut unmapped = false;
             if let Ok(mut allowed) = view.shared.gl_present_allowed.lock() {
@@ -2521,15 +2536,7 @@ impl LinuxDesktopApp {
             return;
         }
         if view.desired_visible {
-            if let Ok(mut allowed) = view.shared.gl_present_allowed.lock() {
-                *allowed = true;
-            }
-            win.mapped = true;
-            view.update_metrics(
-                &self.dylib,
-                win.surface.logical_width,
-                win.surface.logical_height,
-            );
+            win.resume_presentation(view, &self.dylib);
         }
     }
 

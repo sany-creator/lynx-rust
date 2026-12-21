@@ -53,6 +53,25 @@ Focus, alpha and decorations retain the values supplied by the caller.
 | Windows | Resolve against the foreground monitor work area on show, using its DPI. | Topmost tool window excluded from the taskbar. |
 | Android | Activity and dialog placement remains system-managed. | Unsupported. |
 
+### Overlay visibility
+
+`WindowHandle::set_visible(bool)` is the only call an application needs to
+hide or show an existing overlay. Hiding preserves the mounted page and its
+state. On show, the host backend must restore the current content even when
+the page is static and the size and scale are unchanged. The call requests
+the transition; returning `Ok(())` does not mean a frame is already on screen.
+
+Each backend owns surface recreation, buffer submission and any required
+redraw. Keep these details out of the public window API, page runtimes and
+rendering primitives. To verify restoration, hide and show a static overlay
+without resizing it or changing page state, then compare the visible pixels
+before and after.
+
+On Linux the host schedules an EGL rebind, enables presentation and requests
+a frame through `lynx_windowless_renderer_request_redraw` when the SDK
+provides it (patch `0016`). Older SDKs can leave static overlays blank after
+remapping because Clay skips unchanged viewport metrics.
+
 ### Windows configuration
 
 - Regular windows keep their ordinary Z order and remain eligible to parent a sheet. Overlays are excluded from sheet parent selection.
