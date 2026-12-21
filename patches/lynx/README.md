@@ -85,6 +85,12 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
 14. `0014-Use-Google-Maven-mirror-for-Jacoco.patch`
     - Switches the JaCoCo dependency download to Google's Maven Central mirror
       to avoid HTTP 429 responses from `repo1.maven.org` on shared CI runners.
+15. `0015-Cache-Linux-default-font-manager.patch`
+    - Reuses the default Linux font manager across text nodes.
+16. `0016-Redraw-replaced-GLDirect-surfaces.patch`
+    - Lets an asynchronous GLDirect host request a frame after replacing its
+      surface. Clay replays the last layer tree if the viewport size matches
+      and requests a paint if replay is unavailable or fails.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
