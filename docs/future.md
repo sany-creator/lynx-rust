@@ -51,6 +51,33 @@ out of `lynx-host` and `lynx-renderer`. Adopt an adapter only when measured
 gains or concrete component reuse justify its ongoing maintenance and
 upstream upgrade costs.
 
+## SDK portability and runtime dependencies
+
+**Status: audit baseline; minimum supported systems remain open.** These
+observations come from the checksum-verified [GitHub SDK archives](https://github.com/sany-creator/lynx-rust/releases/tag/lynx-sdk-fb3beae2-f0f2b332).
+They describe direct binary imports and deployment metadata. An application
+can require a newer OS through its own Rust executable, graphics drivers,
+plugins or other dependencies. The `lynx-cssc` host tool runs at build time.
+
+| Target | Runtime observations | Packaging and compatibility checks |
+| --- | --- | --- |
+| Linux x86-64 | `liblynx.so` imports glibc symbols through `GLIBC_2.18` and requires `libepoxy.so.0` even with software rendering. | Ship `icudtl.dat`. Check the final executable separately. Test software fallback and EGL; Wayland overlays also need `zwlr_layer_shell_v1`. |
+| macOS arm64 | `libLynx.dylib` targets macOS 11.0 and links system libraries and frameworks including WebKit, JavaScriptCore and Metal. | Verify the signed app resolves `@rpath/libLynx.dylib` and bundles ICU data. Check the deployment target of the executable too. |
+| Windows x64 | `lynx.dll` imports Windows system DLLs including DXGI, Direct3D 9 and OpenGL. No direct MSVC runtime DLL imports were found. | Test the packaged app on a clean Windows image without development tools. Check the executable's imports separately. |
+| Android arm64-v8a | `liblynx.so` requires `liblynxbase.so`, `liblynxgfx.so` and `libquick.so` alongside system libraries. The first two come from companion AARs; `libquick.so` ships separately in `jniLibs/arm64-v8a/`. | Inspect the final APK for all native libraries, including the Rust bridge. The AAR manifests declare API 16 and the demo uses API 24. Verify APK alignment and runtime behavior on 16 KB page devices. |
+
+The Linux CSS compiler imports `GLIBC_2.17` and `GLIBCXX_3.4.22`. The
+Windows compiler imports `MSVCP140.dll`, `VCRUNTIME140.dll`,
+`VCRUNTIME140_1.dll` and Universal CRT APIs. The macOS compiler targets
+11.0 and uses system libraries. Check these on clean build hosts separately
+from end-user application launches.
+
+For each SDK release, compare `readelf -d -V` on ELF files (including the
+libraries inside AARs), `llvm-objdump --macho --dylibs-used --private-headers`
+on Mach-O files and `llvm-readobj --coff-imports` on PE files. Decide which
+minimum OS versions to guarantee after testing packaged applications on
+those systems. Track iOS separately when a native SDK is available.
+
 ## Wasm application boundary
 
 **Status: open.** Should a guest remain an embeddable page, or can it also
