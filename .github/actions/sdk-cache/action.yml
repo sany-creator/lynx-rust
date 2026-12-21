@@ -1,0 +1,27 @@
+name: SDK compiler cache
+description: Reuse native compilation results across SDK patch revisions
+runs:
+  using: composite
+  steps:
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.22.0
+
+    # Batch thousands of object files into one transfer per platform.
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/sdk-sccache
+        key: sdk-v1-${{ github.job }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: |
+          sdk-v1-${{ github.job }}-${{ runner.arch }}-
+
+    - shell: bash
+      run: |
+        echo "SCCACHE_DIR=$RUNNER_TEMP/sdk-sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_CACHE_SIZE=1G" >> "$GITHUB_ENV"
+        echo "SCCACHE_IDLE_TIMEOUT=0" >> "$GITHUB_ENV"
+        echo "LYNX_USE_SCCACHE=1" >> "$GITHUB_ENV"
+
+    # Start before Ninja's MSVC tool environment filters out SCCACHE_*.
+    - shell: bash
+      run: sccache --start-server

@@ -18,3 +18,11 @@ covered by `patches/lynx/`. The maintained patches here are applied by
      when enabled. `scripts/build-lynx-sdk.sh` sets it only for the Windows
      `lynx-cssc` host build, which links codec/parser targets that use `throw`;
      `lynx.dll` keeps the default exceptions-disabled configuration.
+
+3. `0003-Enable-desktop-sccache.patch`
+   - Enables GN's `use_sccache` by default when `LYNX_USE_SCCACHE=1` and
+     extends it to Windows clang-cl. Regenerate GN files when toggling it.
+   - SDK CI restores one disk cache per platform and saves a new snapshot
+     after successful builds. The SDK and CSS compiler share the cache;
+     Android uses CMake compiler launchers. Inspect the sccache job summary
+     for hits, misses and cache errors.
