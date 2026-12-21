@@ -34,8 +34,8 @@ Copyright (c) 2024 TikTok Inc.
 All rights reserved.
 ```
 
-The exact source is the `third_party/lynx` gitlink. The 14-patch `patches/lynx`
-series (`0001-0014`, listed in `patches/lynx/series`) adds the native renderer
+The exact source is the `third_party/lynx` gitlink. The patch series
+listed in `patches/lynx/series` adds the native renderer
 function table, Android host registration, lifecycle, diagnostics, event
 delivery, native-only Android product, and tests. Lynx Android modules are
 published only to an ignored local Maven repository.

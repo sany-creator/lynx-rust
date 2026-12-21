@@ -144,6 +144,8 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch` — Port the template binary writer's directory helpers to Win32 and neutralize the `windows.h` `GetObject` macro
 13. `0013-Enable-host-tool-sources-on-Windows.patch` — Let Windows host tools keep the Lepus encoder, QuickJS, and default `LynxEnv` sources via `enable_host_tool`
 14. `0014-Use-Google-Maven-mirror-for-Jacoco.patch` — Download JaCoCo from Google's Maven Central mirror to avoid CI 429s
+15. `0015-Cache-Linux-default-font-manager.patch` — Reuse the Linux default font manager across text nodes
+16. `0016-Redraw-replaced-GLDirect-surfaces.patch` — Request a frame for a replacement GLDirect surface without changing the viewport
 
 The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
 

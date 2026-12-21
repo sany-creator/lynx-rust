@@ -1,0 +1,162 @@
+From e9c11fac6ecd9d318127a37ea1a00d80ebc31c81 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 22 Dec 2026 01:48:47 +0800
+Subject: [PATCH] Redraw a replaced GLDirect surface without resizing the view
+
+An asynchronous windowless embedder can replace its native surface while
+the viewport stays unchanged. Replay the last matching layer tree on the
+raster thread, falling back to a UI paint when the tree is missing, stale
+or cannot be drawn.
+---
+ clay/shell/common/shell.cc                    | 19 +++++++++++++++++++
+ clay/shell/common/shell.h                     |  2 ++
+ .../platform/headless/clay_headless_engine.cc |  4 ++++
+ .../platform/headless/clay_headless_engine.h  |  1 +
+ .../capi/lynx_windowless_renderer_capi.h      |  6 ++++++
+ .../windowless/lynx_ui_renderer_windowless.cc |  4 +---
+ .../windowless/lynx_windowless_renderer.cc    | 16 ++++++++++++++++
+ .../lynx_windowless_renderer_priv.h           |  2 +-
+ 8 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/clay/shell/common/shell.cc b/clay/shell/common/shell.cc
+index 02d695c..47d4e1c 100644
+--- a/clay/shell/common/shell.cc
++++ b/clay/shell/common/shell.cc
+@@ -739,6 +739,25 @@ void Shell::OnPlatformViewCreated() {
+   SetupOutputSurface(false);
+ }
+ 
++void Shell::RequestSurfaceRedraw() {
++  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
++  rasterizer_service_.Act([size = expected_frame_size_, mutex = resize_mutex_,
++                           ui = task_runners_.GetUITaskRunner(),
++                           engine = engine_->GetWeakPtr()](auto& impl) {
++    auto* rasterizer = impl.GetRasterizer();
++    auto* tree = rasterizer ? rasterizer->GetLastLayerTree() : nullptr;
++    bool matches = false;
++    if (tree) {
++      std::scoped_lock<std::mutex> lock(*mutex);
++      matches = tree->frame_size() == *size;
++    }
++    if (matches && rasterizer->DrawLastLayerTree() == RasterStatus::kSuccess) {
++      return;
++    }
++    PostEngineAction(ui, engine, [](Engine& engine) { engine.RequestPaint(); });
++  });
++}
++
+ // |PlatformView::Delegate|
+ void Shell::OnPlatformViewSurfaceCreated() {
+   TRACE_EVENT("clay", "Shell::OnPlatformViewSurfaceCreated");
+diff --git a/clay/shell/common/shell.h b/clay/shell/common/shell.h
+index efb6995..31772d4 100644
+--- a/clay/shell/common/shell.h
++++ b/clay/shell/common/shell.h
+@@ -346,6 +346,8 @@ class Shell final : public PlatformView::Delegate,
+ 
+   void OnDrawHardware(bool force_draw);
+ 
++  void RequestSurfaceRedraw();
++
+   void SetClipboardData(const std::u16string& data) override {
+     platform_view_->SetClipboardData(data);
+   }
+diff --git a/clay/shell/platform/headless/clay_headless_engine.cc b/clay/shell/platform/headless/clay_headless_engine.cc
+index dd7e39c..fffff57 100644
+--- a/clay/shell/platform/headless/clay_headless_engine.cc
++++ b/clay/shell/platform/headless/clay_headless_engine.cc
+@@ -406,6 +406,10 @@ void ClayHeadlessEngine::NotifyLocaleChange() {
+   // todo.
+ }
+ 
++void ClayHeadlessEngine::RequestSurfaceRedraw() {
++  engine_->GetShell().RequestSurfaceRedraw();
++}
++
+ void ClayHeadlessEngine::RequestPaint() {
+   if (!IsValid()) {
+     return;
+diff --git a/clay/shell/platform/headless/clay_headless_engine.h b/clay/shell/platform/headless/clay_headless_engine.h
+index 5ddf1c6..88eb95a 100644
+--- a/clay/shell/platform/headless/clay_headless_engine.h
++++ b/clay/shell/platform/headless/clay_headless_engine.h
+@@ -51,6 +51,7 @@ class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
+   void NotifyLowMemoryWarning();
+   void NotifyLocaleChange();
+   void RequestPaint();
++  void RequestSurfaceRedraw();
+   // Prepare UI without drawing on Raster.
+   bool PrepareFrame();
+   // Request a synchronous draw; any completion future goes to the delegate.
+diff --git a/platform/embedder/public/capi/lynx_windowless_renderer_capi.h b/platform/embedder/public/capi/lynx_windowless_renderer_capi.h
+index 88ec22f..2c18b97 100644
+--- a/platform/embedder/public/capi/lynx_windowless_renderer_capi.h
++++ b/platform/embedder/public/capi/lynx_windowless_renderer_capi.h
+@@ -122,6 +122,12 @@ LYNX_CAPI_EXPORT void* lynx_windowless_renderer_get_user_data(
+ // to a later host-loop iteration; do not call them reentrantly from this
+ // callback.
+ typedef void (*on_invalidate)(lynx_windowless_renderer_t*);
++// Request a new frame after replacing an asynchronous GLDirect surface.
++// Call on the platform thread after binding the new target. Returns true
++// when the request is accepted, not when presentation completes.
++LYNX_CAPI_EXPORT bool lynx_windowless_renderer_request_redraw(
++    lynx_windowless_renderer_t* renderer);
++
+ // Disabled by default. Returns true when the configuration is accepted.
+ // Must be configured before creating the LynxView; later requests return false.
+ // Disabling before creation also clears the invalidation callback.
+diff --git a/platform/embedder/windowless/lynx_ui_renderer_windowless.cc b/platform/embedder/windowless/lynx_ui_renderer_windowless.cc
+index 8ef2d00..2f82185 100644
+--- a/platform/embedder/windowless/lynx_ui_renderer_windowless.cc
++++ b/platform/embedder/windowless/lynx_ui_renderer_windowless.cc
+@@ -96,9 +96,7 @@ LynxUIRendererWindowless::LynxUIRendererWindowless(lynx_view_builder_t* builder)
+       clay::MakeVsyncRequestCallback(builder->custom_vsync_monitor),
+       windowless_renderer_->enable_sync_compositor);
+   headless_engine_->SetHeadlessDelegate(this);
+-  if (windowless_renderer_->enable_sync_compositor) {
+-    windowless_renderer_->headless_engine = headless_engine_.get();
+-  }
++  windowless_renderer_->headless_engine = headless_engine_.get();
+ 
+   auto* view_context =
+       static_cast<clay::ViewContext*>(headless_engine_->GetViewContext());
+diff --git a/platform/embedder/windowless/lynx_windowless_renderer.cc b/platform/embedder/windowless/lynx_windowless_renderer.cc
+index 167a01d..dc50c4c 100644
+--- a/platform/embedder/windowless/lynx_windowless_renderer.cc
++++ b/platform/embedder/windowless/lynx_windowless_renderer.cc
+@@ -71,6 +71,22 @@ LYNX_EXTERN_C void lynx_windowless_renderer_bind_on_invalidate(
+       ->on_invalidate_callback = callback;
+ }
+ 
++LYNX_EXTERN_C bool lynx_windowless_renderer_request_redraw(
++    lynx_windowless_renderer_t* renderer) {
++  auto* impl =
++      reinterpret_cast<lynx::embedder::LynxWindowlessRenderer*>(renderer);
++  if (!impl || impl->type != kRendererTypeGLDirect ||
++      impl->enable_sync_compositor || !impl->headless_engine ||
++      !impl->headless_engine->IsReadyForFrame() ||
++      !impl->headless_engine->GetTaskRunners()
++           .GetPlatformTaskRunner()
++           ->RunsTasksOnCurrentThread()) {
++    return false;
++  }
++  impl->headless_engine->RequestSurfaceRedraw();
++  return true;
++}
++
+ LYNX_EXTERN_C bool lynx_windowless_renderer_prepare_frame(
+     lynx_windowless_renderer_t* renderer) {
+   auto* impl =
+diff --git a/platform/embedder/windowless/lynx_windowless_renderer_priv.h b/platform/embedder/windowless/lynx_windowless_renderer_priv.h
+index e988622..2320b0b 100644
+--- a/platform/embedder/windowless/lynx_windowless_renderer_priv.h
++++ b/platform/embedder/windowless/lynx_windowless_renderer_priv.h
+@@ -45,7 +45,7 @@ class LynxWindowlessRenderer
+   on_invalidate on_invalidate_callback = nullptr;
+   std::shared_future<bool> frame_draw_future;
+ 
+-  // Non-owning bridge to the engine for windowless synchronous frame APIs.
++  // Non-owning bridge to the engine for windowless frame requests.
+   // Owned by LynxUIRendererWindowless; detached before engine destruction.
+   clay::ClayHeadlessEngine* headless_engine = nullptr;
+ 
