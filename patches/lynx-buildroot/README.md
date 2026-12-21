@@ -26,3 +26,17 @@ covered by `patches/lynx/`. The maintained patches here are applied by
      after successful builds. The SDK and CSS compiler share the cache;
      Android uses CMake compiler launchers. Inspect the sccache job summary
      for hits, misses and cache errors.
+
+4. `0004-Link-system-Fontconfig-on-Linux.patch`
+   - Provides `//third_party/fontconfig` for Skia and Clay's text backend.
+     Linux SDK builds require the system Fontconfig development package.
+
+The following patches target the Habitat-managed `third_party/skia` checkout
+and are applied at the same stage as the buildroot changes:
+
+5. `0005-Read-Fontconfig-bindings-directly.patch`
+   - Uses `FcPatternGetWithBinding` on Fontconfig 2.13+ to avoid a synthetic
+     font match per candidate. Older headers keep the original implementation.
+
+6. `0006-Check-family-before-file-access.patch`
+   - Checks file accessibility only for fonts matching the requested family.

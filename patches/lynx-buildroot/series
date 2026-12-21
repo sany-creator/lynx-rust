@@ -1,3 +1,6 @@
 0001-Enable-Oz-and-ThinLTO-for-Linux-release-builds.patch
 0002-Add-opt-in-Windows-C++-exceptions.patch
 0003-Enable-desktop-sccache.patch
+0004-Link-system-Fontconfig-on-Linux.patch
+0005-Read-Fontconfig-bindings-directly.patch
+0006-Check-family-before-file-access.patch
