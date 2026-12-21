@@ -91,6 +91,12 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
     - Lets an asynchronous GLDirect host request a frame after replacing its
       surface. Clay replays the last layer tree if the viewport size matches
       and requests a paint if replay is unavailable or fails.
+17. `0017-Prewarm-Linux-font-manager.patch`
+    - Exports `lynx_windowless_preload_fonts` in Linux Skia builds with
+      Fontconfig so the host can initialize the shared manager before layout.
+18. `0018-Reuse-Linux-system-family-check.patch`
+    - Caches one successful system font family lookup per thread on Linux
+      with Skia. Sibling text nodes can reuse the result for the same family.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
