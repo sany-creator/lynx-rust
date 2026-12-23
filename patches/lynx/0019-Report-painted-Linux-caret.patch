@@ -1,0 +1,75 @@
+diff --git a/clay/ui/component/editable/editable_view.cc b/clay/ui/component/editable/editable_view.cc
+--- a/clay/ui/component/editable/editable_view.cc
++++ b/clay/ui/component/editable/editable_view.cc
+@@ -631,7 +631,9 @@ void EditableView::OnValueChanged(const TextEditingValue& value,
+ void EditableView::OnSelectionChanged(const TextEditingValue& value,
+                                       const TextEditingController*) {
+   TwinkleCaretPeriodically();
++#if !defined(OS_LINUX) || !defined(ENABLE_HEADLESS)
+   UpdateCaretPosition();
++#endif
+   page_view()->SendEvent(callback_id_, event_attr::kEventSelectionChange,
+                          {"start", "end"},
+                          static_cast<int>(value.selection().start()),
+@@ -1708,6 +1710,16 @@ bool EditableView::MatchNGAttrSettings(KeywordID attr) {
+ }
+ 
+ void EditableView::PostPaint() {
++#if defined(OS_LINUX) && defined(ENABLE_HEADLESS)
++  // The paragraph and its horizontal scroll offset are final after paint.
++  if (editing_) {
++    auto point = AbsoluteLocationWithScroll();
++    auto rect = GetRenderEditable()->ComputeLocalCaretRect();
++    text_input_controller_->UpdateCaretPosition(
++        point.x() + rect.x() + ContentInsetLeft(),
++        point.y() + rect.y() + ContentInsetTop(), rect.width(), rect.height());
++  }
++#endif
+   UpdateCaretRectIfNeeded();
+   UpdateComposingRectIfNeeded();
+ }
+diff --git a/clay/ui/rendering/editable/render_editable.cc b/clay/ui/rendering/editable/render_editable.cc
+--- a/clay/ui/rendering/editable/render_editable.cc
++++ b/clay/ui/rendering/editable/render_editable.cc
+@@ -83,6 +83,7 @@ void RenderEditable::Paint(PaintingContext& context, const FloatPoint& offset) {
+   bool show_selection = !text_editing_value.selection().collapsed();
+   const bool paint_caret = display_caret_ && !show_selection;
+   paint_offset_ = offset + PaintOffset();
++  caret_alignment_offset_ = 0;
+   if (content_rect.width() > 0.f && content_rect.height() > 0.f &&
+       (painter_->CanPaint() || paint_caret || show_selection)) {
+     // We implement textalign by manipulating the drawing position.
+@@ -101,6 +102,9 @@ void RenderEditable::Paint(PaintingContext& context, const FloatPoint& offset) {
+       }
+     }
+ 
++    if (!text_editing_value.empty() || !need_paint_placeholder_) {
++      caret_alignment_offset_ = x_offset;
++    }
+     auto paint_content = [this, content_rect, caret_rect, x_offset,
+                           show_selection,
+                           paint_caret](PaintingContext& clip_context,
+diff --git a/clay/ui/rendering/editable/render_editable.h b/clay/ui/rendering/editable/render_editable.h
+--- a/clay/ui/rendering/editable/render_editable.h
++++ b/clay/ui/rendering/editable/render_editable.h
+@@ -119,6 +119,12 @@ class RenderEditable : public RenderBox {
+   // compute caret position offset by glyph offset.
+   FloatRect ComputeCaretRect();
+   FloatRect ComputeCaretRectRelativeToCanvas();
++  FloatRect ComputeLocalCaretRect() {
++    auto rect = ComputeCaretRect();
++    return FloatRect(rect.x() + offset_for_caret_visible_.x() + caret_alignment_offset_,
++                     rect.y() + offset_for_caret_visible_.y(), rect.width(),
++                     rect.height());
++  }
+ 
+   FloatRect ComputeComposingRect(TextRange composing_range);
+   void SetTextInputControllerDelegate(TextInputControllerDelegate* controller) {
+@@ -168,6 +174,7 @@ class RenderEditable : public RenderBox {
+   FloatPoint offset_for_caret_visible_;
+   FloatPoint last_offset_for_caret_visible_;
+   FloatPoint paint_offset_;
++  float caret_alignment_offset_ = 0;
+   FloatPoint offset_for_placeholder_visible_;
+   FloatPoint last_offset_for_placeholder_visible_;
+   bool need_paint_placeholder_ = false;

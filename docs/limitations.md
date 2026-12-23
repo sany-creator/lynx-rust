@@ -76,10 +76,11 @@ Remaining gaps:
   Ctrl+letter, Backspace, Up, Down, Enter, Escape, vertical scrolling, preedit and
   focus loss. A focused native `input` requests IME activation and reports
   the caret position. Layer-shell uses `text-input-v3` when available,
-  without surrounding-text editing. Inline composition requires the
-  windowless editing-state SDK. Delete, Left, Right, Home and End are
-  processed internally. They do not add window-level events.
-  On older SDKs only committed text is forwarded to overlay fields.
+  without surrounding-text editing. Native fields receive committed text
+  through the existing synthesized key path. Preedit remains available to
+  `on_input` observers and is not inserted into the field. Delete, Left,
+  Right, Home and End stay internal. Older SDKs lack single-line Home/End
+  handling and the painted caret and placeholder corrections.
   Keyboard layout and repeat settings come from the Wayland seat. Linux
   builds link libxkbcommon.
 - **Linux migration from 0.3 to 0.4 (breaking):** `WindowConfig::ime_cursor_area`

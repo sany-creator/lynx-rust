@@ -16,5 +16,6 @@
 0016-Redraw-replaced-GLDirect-surfaces.patch
 0017-Prewarm-Linux-font-manager.patch
 0018-Reuse-Linux-system-family-check.patch
-0019-Windowless-focused-editing-state.patch
+0019-Report-painted-Linux-caret.patch
 0020-Align-single-line-input-placeholder.patch
+0021-Linux-single-line-Home-End.patch

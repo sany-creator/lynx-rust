@@ -1,0 +1,26 @@
+diff --git a/clay/ui/component/editable/editable_view.cc b/clay/ui/component/editable/editable_view.cc
+index e415e25..b6b4c97 100644
+--- a/clay/ui/component/editable/editable_view.cc
++++ b/clay/ui/component/editable/editable_view.cc
+@@ -787,6 +787,21 @@ bool EditableView::OnKeyEventInternal(const KeyEvent* key_event) {
+       }
+       return true;
+     }
++#if defined(OS_LINUX) && defined(ENABLE_HEADLESS)
++    case KeyCode::kHome:
++    case KeyCode::kEnd: {
++      if (IsMultiline()) return false;
++      if (is_down || is_repeat) {
++        auto value = GetTextEditingValue();
++        value.SetSelection(TextRange(keycode == KeyCode::kHome
++                                         ? 0
++                                         : value.GetU16Text().size()));
++        SetTextEditingValue(value);
++        GetRenderEditable()->MarkNeedsPaint();
++      }
++      return true;
++    }
++#endif
+     case KeyCode::kClear: {
+       if (is_down) {
+         SetContent("");

@@ -205,8 +205,6 @@ type WindowlessBindActivateCursorFn =
 type WindowlessRunTaskFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, LynxTask);
 type WindowlessSendPointerEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxPointerEvent);
-#[path = "linux_editing.rs"]
-mod editing;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Input {
@@ -373,7 +371,6 @@ struct LynxDylib {
     windowless_renderer_run_task: WindowlessRunTaskFn,
     windowless_renderer_send_pointer_event: WindowlessSendPointerEventFn,
     windowless_renderer_send_key_event: WindowlessSendKeyEventFn,
-    editing: Option<editing::Api>,
     resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
 }
 
@@ -591,7 +588,6 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_windowless_renderer_send_key_event",
                 )?,
-                editing: editing::Api::load(loaded_handle),
                 resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
                     loaded_handle,
                 ),
@@ -1262,7 +1258,6 @@ struct MountedLynxView {
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     on_input: Option<Arc<dyn Fn(crate::WindowInput) + Send + Sync>>,
     text_requested: bool,
-    composition: editing::Composition,
     handled_keys: std::collections::HashSet<PhysicalKey>,
     focused: bool,
     modifiers: winit::keyboard::ModifiersState,
@@ -1483,7 +1478,6 @@ fn create_windowless_host(
         on_close: config.on_close.clone(),
         on_input: config.on_input.clone(),
         text_requested: false,
-        composition: Default::default(),
         handled_keys: Default::default(),
         focused: false,
         modifiers: Default::default(),
@@ -1691,6 +1685,39 @@ impl MountedLynxView {
         self.send_pointer(dylib, ev);
     }
 
+    fn layer_key(&self, dylib: &LynxDylib, input: Input) {
+        use crate::WindowInput;
+        if self.text_requested {
+            let renderer = self.windowless_renderer;
+            match &input {
+                Input::Window(WindowInput::Text(text)) => {
+                    dispatch_synthesized_text(dylib, renderer, text)
+                }
+                Input::Window(WindowInput::Ctrl('v')) => {
+                    let text = read_clipboard_text(&self.shared);
+                    if !text.is_empty() {
+                        dispatch_synthesized_text(dylib, renderer, &text);
+                    }
+                }
+                _ => {
+                    if let Some((physical, logical)) = input.editing_key() {
+                        let (mut down, mut up) = make_synthesized_key_events(std::ptr::null());
+                        for key in [&mut down, &mut up] {
+                            key.physical = map_physical_key(PhysicalKey::Code(physical));
+                            key.logical = map_logical_key(&Key::Named(logical));
+                            unsafe { (dylib.windowless_renderer_send_key_event)(renderer, key) };
+                        }
+                    }
+                }
+            }
+        }
+        if let Input::Window(event) = input
+            && let Some(callback) = &self.on_input
+        {
+            callback(event);
+        }
+    }
+
     fn handle_layer_input(
         &mut self,
         dylib: &LynxDylib,
@@ -1699,14 +1726,7 @@ impl MountedLynxView {
         use crate::linux_layer_shell::LayerShellInput;
         match input {
             LayerShellInput::Keyboard { event, .. } => {
-                self.handle_input(dylib, event, None);
-            }
-            LayerShellInput::Preedit { text, caret, .. } => {
-                self.handle_input(
-                    dylib,
-                    Input::Window(crate::WindowInput::Preedit(text)),
-                    caret,
-                );
+                self.layer_key(dylib, event);
             }
             LayerShellInput::Enter { x, y, .. } => {
                 self.cursor_pos = (x * self.scale, y * self.scale);
@@ -2521,7 +2541,6 @@ impl LinuxDesktopApp {
         for input in outcome.inputs {
             let host_id = match input {
                 crate::linux_layer_shell::LayerShellInput::Keyboard { host_id, .. }
-                | crate::linux_layer_shell::LayerShellInput::Preedit { host_id, .. }
                 | crate::linux_layer_shell::LayerShellInput::Enter { host_id, .. }
                 | crate::linux_layer_shell::LayerShellInput::Leave { host_id }
                 | crate::linux_layer_shell::LayerShellInput::Motion { host_id, .. }
@@ -2846,12 +2865,18 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
         else {
             return;
         };
-        let caret = match &event {
-            WindowEvent::Ime(Ime::Preedit(_, Some((_, end)))) => Some(*end),
-            _ => None,
-        };
-        let edited = window_input(&event, view.focused, view.modifiers)
-            .is_some_and(|input| view.handle_input(&dylib, input, caret));
+        let mut edited = false;
+        if let Some(input) = window_input(&event, view.focused, view.modifiers) {
+            if let crate::WindowInput::Text(text) = &input
+                && (view.text_requested || matches!(event, WindowEvent::Ime(Ime::Commit(_))))
+            {
+                dispatch_synthesized_text(&dylib, view.windowless_renderer, text);
+                edited = true;
+            }
+            if let Some(callback) = &view.on_input {
+                callback(input);
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.close_window(event_loop, host_id);
@@ -2933,7 +2958,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             && let Some((id, input)) = session.repeat_key(Instant::now())
             && let Some(win) = self.windows.get_mut(&id)
         {
-            win.view.handle_input(&self.dylib, input, None);
+            win.view.layer_key(&self.dylib, input);
         }
         self.new_windows.clear();
         self.drain_commands(event_loop);
@@ -2970,29 +2995,28 @@ fn consume_editor_key(
     }
 }
 
+impl Input {
+    fn editing_key(&self) -> Option<(KeyCode, NamedKey)> {
+        match self {
+            Self::Window(crate::WindowInput::Backspace) => {
+                Some((KeyCode::Backspace, NamedKey::Backspace))
+            }
+            Self::Delete => Some((KeyCode::Delete, NamedKey::Delete)),
+            Self::Left => Some((KeyCode::ArrowLeft, NamedKey::ArrowLeft)),
+            Self::Right => Some((KeyCode::ArrowRight, NamedKey::ArrowRight)),
+            Self::Home => Some((KeyCode::Home, NamedKey::Home)),
+            Self::End => Some((KeyCode::End, NamedKey::End)),
+            _ => None,
+        }
+    }
+}
+
 fn window_input(
     event: &WindowEvent,
     focused: bool,
     modifiers: winit::keyboard::ModifiersState,
-) -> Option<Input> {
+) -> Option<crate::WindowInput> {
     use crate::WindowInput::*;
-    if let WindowEvent::KeyboardInput {
-        event,
-        is_synthetic: false,
-        ..
-    } = event
-        && event.state == ElementState::Pressed
-        && modifiers.is_empty()
-    {
-        match event.logical_key {
-            Key::Named(NamedKey::Delete) => return Some(Input::Delete),
-            Key::Named(NamedKey::ArrowLeft) => return Some(Input::Left),
-            Key::Named(NamedKey::ArrowRight) => return Some(Input::Right),
-            Key::Named(NamedKey::Home) => return Some(Input::Home),
-            Key::Named(NamedKey::End) => return Some(Input::End),
-            _ => {}
-        }
-    }
     match event {
         WindowEvent::Focused(false) if focused => Some(FocusLost),
         WindowEvent::MouseWheel { delta, .. } => {
@@ -3032,7 +3056,6 @@ fn window_input(
         },
         _ => None,
     }
-    .map(Input::Window)
 }
 
 fn dispatch_key_event(
@@ -3256,7 +3279,9 @@ fn dispatch_synthesized_text(
     if renderer.is_null() {
         return;
     }
-    let c_text = CString::new(text).unwrap_or_default();
+    let Ok(c_text) = CString::new(text) else {
+        return;
+    };
     let (mut down, mut up) = make_synthesized_key_events(c_text.as_ptr());
     unsafe {
         (dylib.windowless_renderer_send_key_event)(renderer, &mut down);
@@ -3404,6 +3429,31 @@ mod tests {
 
     use winit::dpi::PhysicalPosition;
     use winit::event::DeviceId;
+
+    #[test]
+    fn overlay_editing_keys_have_native_codes_and_preedit_is_observation_only() {
+        use crate::WindowInput;
+        for input in [
+            Input::Window(WindowInput::Backspace),
+            Input::Delete,
+            Input::Left,
+            Input::Right,
+            Input::Home,
+            Input::End,
+        ] {
+            let (physical, logical) = input.editing_key().unwrap();
+            assert_ne!(map_physical_key(PhysicalKey::Code(physical)), 0);
+            assert_ne!(
+                map_logical_key(&Key::Named(logical)),
+                K_LOGICAL_UNIDENTIFIED
+            );
+        }
+        assert!(
+            Input::Window(WindowInput::Preedit("ni".into()))
+                .editing_key()
+                .is_none()
+        );
+    }
 
     #[test]
     fn editor_consumes_only_matching_key_releases() {
