@@ -205,6 +205,9 @@ type WindowlessBindActivateCursorFn =
 type WindowlessRunTaskFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, LynxTask);
 type WindowlessSendPointerEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxPointerEvent);
+#[path = "linux_editing.rs"]
+mod editing;
+
 type WindowlessSendKeyEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxKeyEvent);
 type OnGetClipboardDataFn =
@@ -217,16 +220,12 @@ type WindowlessBindSetClipboardDataFn =
 type OnShowTextInputFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, bool);
 type OnUpdateCaretPositionFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, f32, f32, f32, f32);
-type OnSetMarkedTextRectFn =
-    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, f32, f32, f32, f32);
 type OnSetCursorPositionFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, c_int);
 type OnSetEditableTransformFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *const f32);
 type WindowlessBindShowTextInputFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnShowTextInputFn);
 type WindowlessBindUpdateCaretPositionFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnUpdateCaretPositionFn);
-type WindowlessBindSetMarkedTextRectFn =
-    unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetMarkedTextRectFn);
 type WindowlessBindSetCursorPositionFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetCursorPositionFn);
 type WindowlessBindSetEditableTransformFn =
@@ -359,12 +358,12 @@ struct LynxDylib {
     windowless_renderer_bind_set_clipboard_data: Option<WindowlessBindSetClipboardDataFn>,
     windowless_renderer_bind_show_text_input: Option<WindowlessBindShowTextInputFn>,
     windowless_renderer_bind_update_caret_position: Option<WindowlessBindUpdateCaretPositionFn>,
-    windowless_renderer_bind_set_marked_text_rect: Option<WindowlessBindSetMarkedTextRectFn>,
     windowless_renderer_bind_set_cursor_position: Option<WindowlessBindSetCursorPositionFn>,
     windowless_renderer_bind_set_editable_transform: Option<WindowlessBindSetEditableTransformFn>,
     windowless_renderer_run_task: WindowlessRunTaskFn,
     windowless_renderer_send_pointer_event: WindowlessSendPointerEventFn,
     windowless_renderer_send_key_event: WindowlessSendKeyEventFn,
+    editing: Option<editing::Api>,
     resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
 }
 
@@ -562,10 +561,6 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_windowless_renderer_bind_update_caret_position",
                 ),
-                windowless_renderer_bind_set_marked_text_rect: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_set_marked_text_rect",
-                ),
                 windowless_renderer_bind_set_cursor_position: Self::try_load_symbol(
                     loaded_handle,
                     "lynx_windowless_renderer_bind_set_cursor_position",
@@ -586,6 +581,7 @@ impl LynxDylib {
                     loaded_handle,
                     "lynx_windowless_renderer_send_key_event",
                 )?,
+                editing: editing::Api::load(loaded_handle),
                 resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
                     loaded_handle,
                 ),
@@ -1167,7 +1163,7 @@ unsafe extern "C" fn on_show_text_input(renderer: *mut LynxWindowlessRendererOpa
         .send_event(LinuxEvent::SetImeAllowed(shared.host_id, show));
 }
 
-fn post_ime_cursor_area(
+unsafe extern "C" fn on_update_caret_position(
     renderer: *mut LynxWindowlessRendererOpaque,
     x: f32,
     y: f32,
@@ -1180,7 +1176,7 @@ fn post_ime_cursor_area(
     if shared.closed.load(Ordering::Acquire) {
         return;
     }
-    if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+    if ![x, y, width, height].into_iter().all(f32::is_finite) || x < 0.0 || y < 0.0 {
         return;
     }
     let _ = shared.proxy.send_event(LinuxEvent::SetImeCursorArea(
@@ -1190,26 +1186,6 @@ fn post_ime_cursor_area(
         width,
         height,
     ));
-}
-
-unsafe extern "C" fn on_update_caret_position(
-    renderer: *mut LynxWindowlessRendererOpaque,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-) {
-    post_ime_cursor_area(renderer, x, y, width, height);
-}
-
-unsafe extern "C" fn on_set_marked_text_rect(
-    renderer: *mut LynxWindowlessRendererOpaque,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-) {
-    post_ime_cursor_area(renderer, x, y, width, height);
 }
 
 unsafe extern "C" fn on_set_cursor_position(
@@ -1275,6 +1251,9 @@ struct MountedLynxView {
     clock: vsync::FrameClock,
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     on_input: Option<Arc<dyn Fn(crate::WindowInput) + Send + Sync>>,
+    text_requested: bool,
+    emacs_bindings: bool,
+    killed: String,
     focused: bool,
     modifiers: winit::keyboard::ModifiersState,
     scale: f64,
@@ -1401,9 +1380,6 @@ fn create_windowless_host(
         if let Some(bind_update_caret) = dylib.windowless_renderer_bind_update_caret_position {
             bind_update_caret(windowless_renderer, on_update_caret_position);
         }
-        if let Some(bind_marked_text_rect) = dylib.windowless_renderer_bind_set_marked_text_rect {
-            bind_marked_text_rect(windowless_renderer, on_set_marked_text_rect);
-        }
         if let Some(bind_cursor_pos) = dylib.windowless_renderer_bind_set_cursor_position {
             bind_cursor_pos(windowless_renderer, on_set_cursor_position);
         }
@@ -1496,6 +1472,9 @@ fn create_windowless_host(
         clock: vsync::FrameClock::new(config.target_fps),
         on_close: config.on_close.clone(),
         on_input: config.on_input.clone(),
+        text_requested: false,
+        emacs_bindings: config.emacs_bindings,
+        killed: String::new(),
         focused: false,
         modifiers: Default::default(),
         scale,
@@ -1710,9 +1689,10 @@ impl MountedLynxView {
         use crate::linux_layer_shell::LayerShellInput;
         match input {
             LayerShellInput::Keyboard { event, .. } => {
-                if let Some(callback) = &self.on_input {
-                    callback(event);
-                }
+                self.handle_input(dylib, event, None);
+            }
+            LayerShellInput::Preedit { text, caret, .. } => {
+                self.handle_input(dylib, crate::WindowInput::Preedit(text), caret);
             }
             LayerShellInput::Enter { x, y, .. } => {
                 self.cursor_pos = (x * self.scale, y * self.scale);
@@ -1746,7 +1726,6 @@ struct LayerShellWindow {
     namespace: String,
     anchor: crate::OverlayAnchor,
     focusable: bool,
-    ime_cursor_area: Option<(i32, i32, i32, i32)>,
     surface_detached: bool,
     retired_surfaces: Vec<(u64, wayland_client::protocol::wl_surface::WlSurface)>,
 }
@@ -1840,7 +1819,7 @@ impl LayerShellWindow {
             (self.surface.logical_width, self.surface.logical_height),
             self.anchor,
             self.focusable,
-            self.ime_cursor_area,
+            view.text_requested,
         )?;
         let old_surface = std::mem::replace(&mut self.surface, new_surface);
 
@@ -2252,7 +2231,7 @@ impl LinuxDesktopApp {
                 (config.width, config.height),
                 anchor,
                 config.focusable,
-                config.ime_cursor_area,
+                false,
             )
             .map_err(|err| Error::new(Status::HostError, err))?;
 
@@ -2282,7 +2261,6 @@ impl LinuxDesktopApp {
             namespace,
             anchor,
             focusable: config.focusable,
-            ime_cursor_area: config.ime_cursor_area,
             surface_detached: false,
             retired_surfaces: Vec::new(),
         };
@@ -2398,13 +2376,6 @@ impl LinuxDesktopApp {
         // Wayland may already have queued a scale/resize event during create_window.
         // Keep the window alive through winit's close pass even if mounting fails.
         self.new_windows.push(Arc::clone(&window));
-        if let Some((x, y, w, h)) = config.ime_cursor_area {
-            window.set_ime_allowed(true);
-            window.set_ime_cursor_area(
-                LogicalPosition::new(x, y),
-                LogicalSize::new(w.max(1), h.max(1)),
-            );
-        }
 
         let scale = window.scale_factor().max(1.0);
         let inner_size = window.inner_size();
@@ -2536,6 +2507,7 @@ impl LinuxDesktopApp {
         for input in outcome.inputs {
             let host_id = match input {
                 crate::linux_layer_shell::LayerShellInput::Keyboard { host_id, .. }
+                | crate::linux_layer_shell::LayerShellInput::Preedit { host_id, .. }
                 | crate::linux_layer_shell::LayerShellInput::Enter { host_id, .. }
                 | crate::linux_layer_shell::LayerShellInput::Leave { host_id }
                 | crate::linux_layer_shell::LayerShellInput::Motion { host_id, .. }
@@ -2809,16 +2781,33 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 }
             }
             LinuxEvent::SetImeAllowed(host_id, allowed) => {
+                if let Some(win) = self.windows.get_mut(&host_id) {
+                    win.view.text_requested = allowed;
+                }
                 if let Some(win) = self.windows.get(&host_id).and_then(LinuxWindow::winit) {
                     win.window.set_ime_allowed(allowed);
+                } else if let Some(session) = self.layer_shell.as_mut() {
+                    session.request_text(host_id, allowed);
                 }
             }
             LinuxEvent::SetImeCursorArea(host_id, x, y, width, height) => {
+                let Some(window) = self.windows.get(&host_id) else {
+                    return;
+                };
+                let logical = |v: f32| (v as f64 / window.view.scale).round() as i32;
+                let rect = (
+                    logical(x),
+                    logical(y),
+                    logical(width).max(1),
+                    logical(height).max(1),
+                );
                 if let Some(win) = self.windows.get(&host_id).and_then(LinuxWindow::winit) {
                     win.window.set_ime_cursor_area(
-                        LogicalPosition::new(x as f64, y as f64),
-                        LogicalSize::new((width as f64).max(1.0), (height as f64).max(1.0)),
+                        LogicalPosition::new(rect.0, rect.1),
+                        LogicalSize::new(rect.2, rect.3),
                     );
+                } else if let Some(session) = self.layer_shell.as_mut() {
+                    session.set_caret(host_id, rect);
                 }
             }
         }
@@ -2843,11 +2832,12 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
         else {
             return;
         };
-        if let Some(callback) = &view.on_input
-            && let Some(input) = window_input(&event, view.focused, view.modifiers)
-        {
-            callback(input);
-        }
+        let caret = match &event {
+            WindowEvent::Ime(Ime::Preedit(_, Some((_, end)))) => Some(*end),
+            _ => None,
+        };
+        let edited = window_input(&event, view.focused, view.modifiers)
+            .is_some_and(|input| view.handle_input(&dylib, input, caret));
         match event {
             WindowEvent::CloseRequested => {
                 self.close_window(event_loop, host_id);
@@ -2900,11 +2890,8 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 ),
                 MouseScrollDelta::PixelDelta(pos) => view.scroll(&dylib, pos.x, pos.y, true),
             },
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, .. } if !edited => {
                 dispatch_key_event(&dylib, view.windowless_renderer, &event)
-            }
-            WindowEvent::Ime(Ime::Commit(text)) if !text.is_empty() => {
-                dispatch_synthesized_text(&dylib, view.windowless_renderer, &text)
             }
             WindowEvent::Touch(touch) => {
                 view.send_pointer(&dylib, make_touch_pointer_event(&touch))
@@ -2920,9 +2907,9 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(session) = self.layer_shell.as_mut()
             && let Some((id, input)) = session.repeat_key(Instant::now())
-            && let Some(callback) = self.windows.get(&id).and_then(|w| w.view.on_input.as_ref())
+            && let Some(win) = self.windows.get_mut(&id)
         {
-            callback(input);
+            win.view.handle_input(&self.dylib, input, None);
         }
         self.new_windows.clear();
         self.drain_commands(event_loop);
@@ -2973,6 +2960,11 @@ fn window_input(
             Key::Named(NamedKey::ArrowDown) => Some(Down),
             Key::Named(NamedKey::ArrowUp) => Some(Up),
             Key::Named(NamedKey::Backspace) => Some(Backspace),
+            Key::Named(NamedKey::Delete) => Some(Delete),
+            Key::Named(NamedKey::ArrowLeft) => Some(Left),
+            Key::Named(NamedKey::ArrowRight) => Some(Right),
+            Key::Named(NamedKey::Home) => Some(Home),
+            Key::Named(NamedKey::End) => Some(End),
             _ => event
                 .text
                 .as_ref()

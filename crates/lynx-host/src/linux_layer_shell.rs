@@ -156,6 +156,11 @@ impl Dispatch<WlRegistry, ()> for ProbeState {
 
 #[derive(Debug)]
 pub(crate) enum LayerShellInput {
+    Preedit {
+        host_id: u64,
+        text: String,
+        caret: Option<usize>,
+    },
     Keyboard {
         host_id: u64,
         event: WindowInput,
@@ -212,7 +217,8 @@ impl DispatchOutcome {
 struct SurfaceRecord {
     buffers: Vec<ShmBuffer>,
     waiting_for_buffer: bool,
-    ime_cursor_area: Option<(i32, i32, i32, i32)>,
+    text_requested: bool,
+    caret: Option<(i32, i32, i32, i32)>,
     frame_pending: bool,
     host_id: u64,
     configured: bool,
@@ -243,6 +249,7 @@ struct LayerShellState {
     shm: Option<wl_shm::WlShm>,
     text_manager: Option<(u32, ZwpTextInputManagerV3)>,
     text_input: Option<ZwpTextInputV3>,
+    text_focus: Option<u64>,
     ime: Composition,
     seat_name: Option<u32>,
     keyboard: Option<WlKeyboard>,
@@ -267,6 +274,7 @@ impl LayerShellState {
             seat_name: None,
             text_manager: None,
             text_input: None,
+            text_focus: None,
             ime: Composition::default(),
             keyboard: None,
             keys: Keyboard::default(),
@@ -536,6 +544,7 @@ struct Composition {
     host: Option<u64>,
     commit: Option<String>,
     preedit: Option<String>,
+    caret: Option<usize>,
 }
 
 impl Composition {
@@ -543,17 +552,17 @@ impl Composition {
         let Some(host_id) = self.host else {
             return;
         };
-        let mut emit = |event| {
-            outcome
-                .inputs
-                .push(LayerShellInput::Keyboard { host_id, event })
-        };
         if let Some(text) = self.commit.take().filter(|s| !s.is_empty()) {
-            emit(WindowInput::Text(text));
+            outcome.inputs.push(LayerShellInput::Keyboard {
+                host_id,
+                event: WindowInput::Text(text),
+            });
         }
-        emit(WindowInput::Preedit(
-            self.preedit.take().unwrap_or_default(),
-        ));
+        outcome.inputs.push(LayerShellInput::Preedit {
+            host_id,
+            text: self.preedit.take().unwrap_or_default(),
+            caret: self.caret.take(),
+        });
     }
 }
 
@@ -565,10 +574,38 @@ impl LayerShellState {
     }
 
     fn release_text_input(&mut self) {
+        self.text_focus = None;
         if let Some(input) = self.text_input.take() {
             input.destroy();
         }
         self.ime = Composition::default();
+    }
+
+    fn sync_text_input(&mut self) {
+        let Some(input) = &self.text_input else {
+            return;
+        };
+        let target = self
+            .text_focus
+            .filter(|id| self.surfaces.get(id).is_some_and(|s| s.text_requested));
+        if target == self.ime.host {
+            return;
+        }
+        if self.ime.host.is_some() {
+            input.disable();
+            input.commit();
+        }
+        self.ime = Composition {
+            host: target,
+            ..Default::default()
+        };
+        if let Some(id) = target {
+            input.enable();
+            if let Some((x, y, w, h)) = self.surfaces[&id].caret {
+                input.set_cursor_rectangle(x, y, w, h);
+            }
+            input.commit();
+        }
     }
 }
 
@@ -588,19 +625,11 @@ impl Dispatch<ZwpTextInputV3, ()> for LayerShellState {
         match event {
             Enter { surface } => {
                 state.ime = Composition::default();
-                let Some(&host) = state.surface_to_host.get(&surface.id()) else {
-                    return;
-                };
-                let Some((x, y, w, h)) = state.surfaces.get(&host).and_then(|s| s.ime_cursor_area)
-                else {
-                    return;
-                };
-                state.ime.host = Some(host);
-                input.enable();
-                input.set_cursor_rectangle(x, y, w.max(1), h.max(1));
-                input.commit();
+                state.text_focus = state.surface_to_host.get(&surface.id()).copied();
+                state.sync_text_input();
             }
             Leave { .. } => {
+                state.text_focus = None;
                 if let Some(host_id) = state.ime.host {
                     state.outcome.inputs.push(LayerShellInput::Keyboard {
                         host_id,
@@ -609,7 +638,12 @@ impl Dispatch<ZwpTextInputV3, ()> for LayerShellState {
                 }
                 state.ime = Composition::default();
             }
-            PreeditString { text, .. } => state.ime.preedit = text,
+            PreeditString {
+                text, cursor_end, ..
+            } => {
+                state.ime.preedit = text;
+                state.ime.caret = usize::try_from(cursor_end).ok();
+            }
             CommitString { text } => state.ime.commit = text,
             Done { .. } => state.ime.done(&mut state.outcome),
             _ => {}
@@ -646,6 +680,11 @@ impl Keyboard {
             Keysym::Return | Keysym::KP_Enter => Some(WindowInput::Enter),
             Keysym::Escape => Some(WindowInput::Escape),
             Keysym::BackSpace => Some(WindowInput::Backspace),
+            Keysym::Delete | Keysym::KP_Delete => Some(WindowInput::Delete),
+            Keysym::Left | Keysym::KP_Left => Some(WindowInput::Left),
+            Keysym::Right | Keysym::KP_Right => Some(WindowInput::Right),
+            Keysym::Home | Keysym::KP_Home => Some(WindowInput::Home),
+            Keysym::End | Keysym::KP_End => Some(WindowInput::End),
             Keysym::Up | Keysym::KP_Up => Some(WindowInput::Up),
             Keysym::Down | Keysym::KP_Down => Some(WindowInput::Down),
             _ => {
@@ -1217,6 +1256,31 @@ pub(crate) struct LayerShellSession {
 }
 
 impl LayerShellSession {
+    pub(crate) fn request_text(&mut self, id: u64, enabled: bool) {
+        let Some(surface) = self.state.surfaces.get_mut(&id) else {
+            return;
+        };
+        surface.text_requested = enabled;
+        self.state.sync_text_input();
+        self.flush();
+    }
+
+    pub(crate) fn set_caret(&mut self, id: u64, rect: (i32, i32, i32, i32)) {
+        let Some(surface) = self.state.surfaces.get_mut(&id) else {
+            return;
+        };
+        if surface.caret == Some(rect) {
+            return;
+        }
+        surface.caret = Some(rect);
+        if self.state.ime.host == Some(id)
+            && let Some(input) = &self.state.text_input
+        {
+            input.set_cursor_rectangle(rect.0, rect.1, rect.2, rect.3);
+            input.commit();
+            self.flush();
+        }
+    }
     pub(crate) fn repeat_deadline(&self) -> Option<Instant> {
         self.state.keys.repeating.map(|(_, deadline)| deadline)
     }
@@ -1265,7 +1329,7 @@ impl LayerShellSession {
         (width, height): (f64, f64),
         anchor: OverlayAnchor,
         focusable: bool,
-        ime_cursor_area: Option<(i32, i32, i32, i32)>,
+        text_requested: bool,
     ) -> Result<LayerSurfaceHandle, String> {
         let compositor = self
             .state
@@ -1326,7 +1390,8 @@ impl LayerShellSession {
             SurfaceRecord {
                 buffers: Vec::new(),
                 waiting_for_buffer: false,
-                ime_cursor_area,
+                text_requested,
+                caret: None,
                 frame_pending: false,
                 host_id,
                 configured: false,
@@ -1509,6 +1574,9 @@ impl LayerShellSession {
     }
 
     pub(crate) fn remove_surface_state(&mut self, host_id: u64, surface_id: &ObjectId) {
+        if self.state.text_focus == Some(host_id) {
+            self.state.text_focus = None;
+        }
         if self.state.ime.host == Some(host_id) {
             if let Some(input) = &self.state.text_input {
                 input.disable();
@@ -1577,6 +1645,7 @@ mod tests {
             host: Some(7),
             commit: Some("你".into()),
             preedit: Some("hao".into()),
+            caret: Some(2),
         };
         let mut outcome = DispatchOutcome::default();
         ime.done(&mut outcome);
@@ -1585,8 +1654,8 @@ mod tests {
             outcome.inputs.as_slice(),
             [
                 LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Text(a) },
-                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(b) },
-                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(c) },
+                LayerShellInput::Preedit { host_id: 7, text:b, caret:Some(2) },
+                LayerShellInput::Preedit { host_id: 7, text:c, caret:None },
             ] if a == "你" && b == "hao" && c.is_empty()
         ));
     }
