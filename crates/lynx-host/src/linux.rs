@@ -2819,8 +2819,14 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 }
                 if let Some(win) = self.windows.get(&host_id).and_then(LinuxWindow::winit) {
                     win.window.set_ime_allowed(allowed);
-                } else if let Some(session) = self.layer_shell.as_mut() {
-                    session.request_text(host_id, allowed);
+                } else if let Some(session) = self.layer_shell.as_mut()
+                    && let Some((old_host, clear)) = session.request_text(host_id, allowed)
+                    && let Some(callback) = self
+                        .windows
+                        .get(&old_host)
+                        .and_then(|win| win.view.on_input.as_ref())
+                {
+                    callback(clear);
                 }
             }
             LinuxEvent::SetImeCursorArea(host_id, x, y, width, height) => {
