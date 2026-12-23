@@ -157,11 +157,6 @@ impl Dispatch<WlRegistry, ()> for ProbeState {
 
 #[derive(Debug)]
 pub(crate) enum LayerShellInput {
-    Preedit {
-        host_id: u64,
-        text: String,
-        caret: Option<usize>,
-    },
     Keyboard {
         host_id: u64,
         event: Input,
@@ -545,7 +540,6 @@ struct Composition {
     host: Option<u64>,
     commit: Option<String>,
     preedit: Option<String>,
-    caret: Option<usize>,
 }
 
 impl Composition {
@@ -559,10 +553,11 @@ impl Composition {
                 event: Window(WindowInput::Text(text)),
             });
         }
-        outcome.inputs.push(LayerShellInput::Preedit {
+        outcome.inputs.push(LayerShellInput::Keyboard {
             host_id,
-            text: self.preedit.take().unwrap_or_default(),
-            caret: self.caret.take(),
+            event: Window(WindowInput::Preedit(
+                self.preedit.take().unwrap_or_default(),
+            )),
         });
     }
 }
@@ -639,12 +634,7 @@ impl Dispatch<ZwpTextInputV3, ()> for LayerShellState {
                 }
                 state.ime = Composition::default();
             }
-            PreeditString {
-                text, cursor_end, ..
-            } => {
-                state.ime.preedit = text;
-                state.ime.caret = usize::try_from(cursor_end).ok();
-            }
+            PreeditString { text, .. } => state.ime.preedit = text,
             CommitString { text } => state.ime.commit = text,
             Done { .. } => state.ime.done(&mut state.outcome),
             _ => {}
@@ -1649,7 +1639,6 @@ mod tests {
             host: Some(7),
             commit: Some("你".into()),
             preedit: Some("hao".into()),
-            caret: Some(2),
         };
         let mut outcome = DispatchOutcome::default();
         ime.done(&mut outcome);
@@ -1658,8 +1647,8 @@ mod tests {
             outcome.inputs.as_slice(),
             [
                 LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Text(a)) },
-                LayerShellInput::Preedit { host_id: 7, text:b, caret:Some(2) },
-                LayerShellInput::Preedit { host_id: 7, text:c, caret:None },
+                LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Preedit(b)) },
+                LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Preedit(c)) },
             ] if a == "你" && b == "hao" && c.is_empty()
         ));
     }
