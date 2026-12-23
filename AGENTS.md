@@ -16,6 +16,17 @@ Keep the three layers strictly separated:
    - `crates/lynx-wasm` — dynamic Wasm pages executed via embedded WAMR Fast-Interp (host verifies the guest `lynx_wasm_abi_version()` handshake: same major accepted across minor versions, cross-major rejected; keep changes within a major backward compatible).
 4. **Build Support**: `crates/lynx-build-support` centralizes native artifact download/checksum (in-process SHA-256 so Windows works without shell tools), cache discovery, offline policy, and WAMR cache helpers used by build scripts. `scripts/check-architecture.sh` enforces layer boundaries in CI. The workspace-local `xtask` crate (aliased in `.cargo/config.toml`) provides `cargo package-macos` / `cargo xtask package-macos` to assemble a self-contained signed macOS `.app` bundle.
 
+## Public API Review
+
+Before adding, changing or removing a public API, follow the
+[public API review requirements](docs/architecture.md#public-api-review).
+Review the public diff separately from the implementation, including
+platform-gated fields, enum variants, callbacks and behavior changes.
+**Block approval and merge until the maintainer explicitly approves the
+contract.** Passing CI or a working downstream application cannot substitute
+for that decision. Keep application shortcuts and editing preferences out of
+`lynx-host`; keep backend implementation details private.
+
 ## Repository Layout & Code Placement
 
 Choose a directory by the purpose of the change. Before adding files, read the

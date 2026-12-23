@@ -64,6 +64,43 @@ The workspace is organized into three strict library layers plus examples and bu
 5. **Cross-Platform Window & Modal Abstraction**: `HostApp::open(WindowConfig, impl Mountable)` with `WindowPresentation::{Window, Dialog, Sheet}` maps to native `NSWindow` / floating dialog / attached sheet on macOS, `LynxHostActivity` / system `Dialog` on Android, and always-on-top frames on Linux / Windows. [`WindowPresentation::Overlay(OverlayConfig)`](overlay-window-design.md) requests a native floating surface and carries its screen placement. `HostApp::from_backend` accepts custom `HostBackend` implementations for embedding and tests; missing capabilities fail with structured `Unsupported` errors instead of panics.
 6. **Versioned Wasm ABI & Verified FFI Layout**: The Wasm guest ABI uses a packed `major.minor` version word (`major << 16 | minor`). Guests export `lynx_wasm_abi_version()` and hosts accept any guest with the same major version (minor versions are backward compatible in both directions) while rejecting cross-major versions before invoking any other guest entry point. Within a major version the host import table and export semantics stay frozen/additive; incompatible changes require bumping `ABI_VERSION_MAJOR`. Host import names/signatures live in a shared contract table, and an integration test compiles a C probe against `include/lynx_renderer.h` to verify every Rust FFI constant, struct size, and field offset.
 
+### Public API review
+
+Treat a public API change as a separate design decision, even when it arrives
+inside a bug fix. Before implementation, describe the proposed contract in an
+issue or PR. Reviewers must check the actual public diff against that proposal
+and wait for explicit maintainer approval before approving or merging it.
+Reopen the decision if later commits change the contract.
+
+For `lynx-host`, expose reusable window and platform capabilities. The backend
+owns OS protocol handling, focus, IME composition and caret geometry. Applications
+or editing components own shortcut schemes, command mappings and editing
+preferences. For example, an editor can choose Emacs bindings without making
+every window carry a keymap option. Apply the same boundary to callbacks,
+feature flags and platform-specific extensions.
+
+Every proposal must answer these questions:
+
+1. **Who needs it?** Describe the use cases beyond the immediate application,
+   why the existing API is insufficient, and which layer owns the behavior.
+   Keep the implementation private when the existing contract suffices.
+2. **What changes for callers?** Show the smallest public diff and example
+   usage. Include defaults, event ordering, ownership and failure behavior
+   where relevant. Separate optional product behavior from platform support
+   so the latter can land independently.
+3. **What happens on each platform?** Cover Linux, macOS, Windows and Android,
+   including relevant backends and older SDKs. Specify how callers detect
+   unsupported capabilities and what fallback is available. A platform-only
+   API requires an explicit rationale and approval; `#[cfg]` alone only
+   controls compilation.
+4. **How will existing users migrate?** Check struct literals, exhaustive
+   matches, callbacks, defaults and ABI compatibility. Document any breaking
+   change, migration path and version impact. Include tests for the supported
+   behavior and for unavailable capabilities.
+
+If the proposal is missing or unresolved, request changes. Split out the
+public change when the internal fix can ship independently.
+
 ### Linux windows and frame scheduling
 
 `LinuxDesktopApp` keeps one map of host IDs to `LinuxWindow` instances.
