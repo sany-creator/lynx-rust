@@ -208,6 +208,16 @@ type WindowlessSendPointerEventFn =
 #[path = "linux_editing.rs"]
 mod editing;
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Input {
+    Window(crate::WindowInput),
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+}
+
 type WindowlessSendKeyEventFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, *mut LynxKeyEvent);
 type OnGetClipboardDataFn =
@@ -1252,8 +1262,8 @@ struct MountedLynxView {
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     on_input: Option<Arc<dyn Fn(crate::WindowInput) + Send + Sync>>,
     text_requested: bool,
-    emacs_bindings: bool,
-    killed: String,
+    composition: editing::Composition,
+    handled_keys: std::collections::HashSet<PhysicalKey>,
     focused: bool,
     modifiers: winit::keyboard::ModifiersState,
     scale: f64,
@@ -1473,8 +1483,8 @@ fn create_windowless_host(
         on_close: config.on_close.clone(),
         on_input: config.on_input.clone(),
         text_requested: false,
-        emacs_bindings: config.emacs_bindings,
-        killed: String::new(),
+        composition: Default::default(),
+        handled_keys: Default::default(),
         focused: false,
         modifiers: Default::default(),
         scale,
@@ -1692,7 +1702,11 @@ impl MountedLynxView {
                 self.handle_input(dylib, event, None);
             }
             LayerShellInput::Preedit { text, caret, .. } => {
-                self.handle_input(dylib, crate::WindowInput::Preedit(text), caret);
+                self.handle_input(
+                    dylib,
+                    Input::Window(crate::WindowInput::Preedit(text)),
+                    caret,
+                );
             }
             LayerShellInput::Enter { x, y, .. } => {
                 self.cursor_pos = (x * self.scale, y * self.scale);
@@ -2849,6 +2863,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             }
             WindowEvent::Focused(false) => {
                 view.focused = false;
+                view.handled_keys.clear();
                 view.modifiers = Default::default();
             }
             WindowEvent::ModifiersChanged(modifiers) => view.modifiers = modifiers.state(),
@@ -2890,8 +2905,17 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                 ),
                 MouseScrollDelta::PixelDelta(pos) => view.scroll(&dylib, pos.x, pos.y, true),
             },
-            WindowEvent::KeyboardInput { event, .. } if !edited => {
-                dispatch_key_event(&dylib, view.windowless_renderer, &event)
+            WindowEvent::KeyboardInput { event, .. } => {
+                let consumed = consume_editor_key(
+                    &mut view.handled_keys,
+                    event.physical_key,
+                    event.state,
+                    event.repeat,
+                    edited,
+                );
+                if !consumed {
+                    dispatch_key_event(&dylib, view.windowless_renderer, &event)
+                }
             }
             WindowEvent::Touch(touch) => {
                 view.send_pointer(&dylib, make_touch_pointer_event(&touch))
@@ -2923,12 +2947,52 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
     }
 }
 
+// Pair each release with the recipient of the original press, even when
+// the active editor or the modifier state changes during repeat.
+fn consume_editor_key(
+    keys: &mut std::collections::HashSet<PhysicalKey>,
+    key: PhysicalKey,
+    state: ElementState,
+    repeat: bool,
+    edited: bool,
+) -> bool {
+    match state {
+        ElementState::Released => keys.remove(&key),
+        ElementState::Pressed if repeat => edited || keys.contains(&key),
+        ElementState::Pressed => {
+            if edited {
+                keys.insert(key);
+            } else {
+                keys.remove(&key);
+            }
+            edited
+        }
+    }
+}
+
 fn window_input(
     event: &WindowEvent,
     focused: bool,
     modifiers: winit::keyboard::ModifiersState,
-) -> Option<crate::WindowInput> {
+) -> Option<Input> {
     use crate::WindowInput::*;
+    if let WindowEvent::KeyboardInput {
+        event,
+        is_synthetic: false,
+        ..
+    } = event
+        && event.state == ElementState::Pressed
+        && modifiers.is_empty()
+    {
+        match event.logical_key {
+            Key::Named(NamedKey::Delete) => return Some(Input::Delete),
+            Key::Named(NamedKey::ArrowLeft) => return Some(Input::Left),
+            Key::Named(NamedKey::ArrowRight) => return Some(Input::Right),
+            Key::Named(NamedKey::Home) => return Some(Input::Home),
+            Key::Named(NamedKey::End) => return Some(Input::End),
+            _ => {}
+        }
+    }
     match event {
         WindowEvent::Focused(false) if focused => Some(FocusLost),
         WindowEvent::MouseWheel { delta, .. } => {
@@ -2960,11 +3024,6 @@ fn window_input(
             Key::Named(NamedKey::ArrowDown) => Some(Down),
             Key::Named(NamedKey::ArrowUp) => Some(Up),
             Key::Named(NamedKey::Backspace) => Some(Backspace),
-            Key::Named(NamedKey::Delete) => Some(Delete),
-            Key::Named(NamedKey::ArrowLeft) => Some(Left),
-            Key::Named(NamedKey::ArrowRight) => Some(Right),
-            Key::Named(NamedKey::Home) => Some(Home),
-            Key::Named(NamedKey::End) => Some(End),
             _ => event
                 .text
                 .as_ref()
@@ -2973,6 +3032,7 @@ fn window_input(
         },
         _ => None,
     }
+    .map(Input::Window)
 }
 
 fn dispatch_key_event(
@@ -3344,6 +3404,20 @@ mod tests {
 
     use winit::dpi::PhysicalPosition;
     use winit::event::DeviceId;
+
+    #[test]
+    fn editor_consumes_only_matching_key_releases() {
+        use ElementState::*;
+        let mut keys = Default::default();
+        let a = PhysicalKey::Code(KeyCode::KeyA);
+        let b = PhysicalKey::Code(KeyCode::KeyB);
+        assert!(consume_editor_key(&mut keys, a, Pressed, false, true));
+        assert!(!consume_editor_key(&mut keys, b, Pressed, false, false));
+        assert!(consume_editor_key(&mut keys, a, Pressed, true, false));
+        assert!(!consume_editor_key(&mut keys, b, Released, false, false));
+        assert!(consume_editor_key(&mut keys, a, Released, false, false));
+        assert!(!consume_editor_key(&mut keys, a, Released, false, false));
+    }
 
     #[test]
     fn multi_button_drag_ends_only_after_last_release() {

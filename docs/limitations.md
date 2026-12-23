@@ -73,14 +73,17 @@ Remaining gaps:
   empty data.
   Linux applications can separately observe `WindowConfig::on_input` on the
   event loop thread. This window-level callback delivers printable text,
-  Ctrl+letter, editing and navigation keys, vertical scrolling, preedit and
+  Ctrl+letter, Backspace, Up, Down, Enter, Escape, vertical scrolling, preedit and
   focus loss. A focused native `input` requests IME activation and reports
   the caret position. Layer-shell uses `text-input-v3` when available,
-  without surrounding-text editing. Inline composition and optional
-  `WindowConfig::emacs_bindings` require the windowless editing-state SDK.
+  without surrounding-text editing. Inline composition requires the
+  windowless editing-state SDK. Delete, Left, Right, Home and End are
+  processed internally. They do not add window-level events.
   On older SDKs only committed text is forwarded to overlay fields.
-  Keyboard layout and
-  repeat settings come from the Wayland seat. Linux builds link libxkbcommon.
+  Keyboard layout and repeat settings come from the Wayland seat. Linux
+  builds link libxkbcommon. Applications migrating from 0.3 must remove
+  `WindowConfig::ime_cursor_area` and focus a native editable for IME.
+  Custom editors relying on window-wide activation need to migrate first.
 - Pointer and touch payloads do not carry coordinates yet, and `MouseData`
   reports the primary button with empty modifier/held-button state.
 - Event names outside the mapping table pass through unchanged and usually

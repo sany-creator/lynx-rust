@@ -97,6 +97,13 @@ the pinned upstream Lynx source. The maintained series is the ordered list in
 18. `0018-Reuse-Linux-system-family-check.patch`
     - Caches one successful system font family lookup per thread on Linux
       with Skia. Sibling text nodes can reuse the result for the same family.
+19. `0019-Windowless-focused-editing-state.patch`
+    - Exposes optional synchronous get/set functions for the focused Clay
+      editor. Text is UTF-8; selection and composition offsets count UTF-16
+      units. Linux reports the caret after alignment and scrolling.
+20. `0020-Align-single-line-input-placeholder.patch`
+    - Uses the leading caret gutter and measured paragraph height to align
+      single-line placeholders with entered text.
 
 Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
 are kept in [`../lynx-buildroot/`](../lynx-buildroot/).

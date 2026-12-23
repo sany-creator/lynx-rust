@@ -1,7 +1,8 @@
-//! Linux text services for the focused Clay editable. No text or selection
-//! survives an event here: pointer edits and programmatic changes belong to Clay.
+//! Linux text services for the focused Clay editable. Preserve replaced
+//! text only for the lifetime of an IME composition.
+use super::Input::*;
 use super::*;
-use crate::WindowInput::{self, *};
+use crate::WindowInput::*;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -95,11 +96,18 @@ impl Snapshot {
         self.selection = caret..caret;
     }
 
-    fn edit(&mut self, event: &WindowInput, emacs: bool, killed: &mut String) -> bool {
+    fn edit(&mut self, event: &Input, composition: &mut Composition) -> bool {
         let composing = !self.composition.is_empty();
         match event {
-            Preedit(s) if !composing && s.is_empty() => return false,
-            Preedit(s) | Text(s) => {
+            Window(Preedit(s)) if s.is_empty() => return composition.cancel(self),
+            Window(FocusLost) => return composition.cancel(self),
+            Window(Preedit(s)) | Window(Text(s)) => {
+                let preedit = matches!(event, Window(Preedit(_)));
+                if !preedit {
+                    composition.replaced = None;
+                } else if !composing {
+                    composition.replaced = Some(self.text[self.selection.clone()].to_owned());
+                }
                 self.replace(
                     if composing {
                         self.composition.clone()
@@ -107,22 +115,13 @@ impl Snapshot {
                         self.selection.clone()
                     },
                     s,
-                    matches!(event, Preedit(_)),
+                    preedit,
                 );
                 return true;
             }
-            FocusLost if composing => {
-                self.replace(self.composition.clone(), "", false);
-                return true;
-            }
             _ if composing => return false,
-            Ctrl('a') if !emacs => {
+            Window(Ctrl('a')) => {
                 self.selection = 0..self.text.len();
-                return true;
-            }
-            Ctrl(_) if !emacs => return false,
-            Ctrl('y') => {
-                self.replace(self.selection.clone(), killed, false);
                 return true;
             }
             _ => {}
@@ -136,11 +135,11 @@ impl Snapshot {
         };
         let next = || b + self.text[b..].graphemes(true).next().map_or(0, str::len);
         let range = match event {
-            Home | End | Left | Right | Ctrl('a' | 'e' | 'b' | 'f') => {
+            Home | End | Left | Right => {
                 let pos = match event {
-                    Home | Ctrl('a') => 0,
-                    End | Ctrl('e') => self.text.len(),
-                    Left | Ctrl('b') => {
+                    Home => 0,
+                    End => self.text.len(),
+                    Left => {
                         if a == b {
                             prev()
                         } else {
@@ -158,23 +157,30 @@ impl Snapshot {
                 self.selection = pos..pos;
                 return true;
             }
-            Ctrl('u') => 0..b,
-            Ctrl('k') => a..self.text.len(),
-            Ctrl('w') => {
-                self.text[..a]
-                    .unicode_word_indices()
-                    .next_back()
-                    .map_or(0, |(i, _)| i)..b
-            }
-            Backspace | Delete | Ctrl('h' | 'd') if a != b => a..b,
-            Backspace | Ctrl('h') => prev()..a,
-            Delete | Ctrl('d') => b..next(),
+            Window(Backspace) | Delete if a != b => a..b,
+            Window(Backspace) => prev()..a,
+            Delete => b..next(),
             _ => return false,
         };
-        if !range.is_empty() && matches!(event, Ctrl('u' | 'k' | 'w')) {
-            *killed = self.text[range.clone()].into();
-        }
         self.replace(range, "", false);
+        true
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Composition {
+    replaced: Option<String>,
+}
+impl Composition {
+    fn cancel(&mut self, state: &mut Snapshot) -> bool {
+        let old = self.replaced.take();
+        if state.composition.is_empty() {
+            return false;
+        }
+        let start = state.composition.start;
+        let text = old.as_deref().unwrap_or_default();
+        state.replace(state.composition.clone(), text, false);
+        state.selection = start..start + text.len();
         true
     }
 }
@@ -183,23 +189,25 @@ impl MountedLynxView {
     pub(super) fn handle_input(
         &mut self,
         dylib: &LynxDylib,
-        event: WindowInput,
+        event: Input,
         caret: Option<usize>,
     ) -> bool {
         let handled = self.edit_input(dylib, &event, caret);
-        if let Some(callback) = &self.on_input {
+        if let Window(event) = event
+            && let Some(callback) = &self.on_input
+        {
             callback(event)
         }
         handled
     }
 
-    fn edit_input(&mut self, dylib: &LynxDylib, event: &WindowInput, caret: Option<usize>) -> bool {
-        if matches!(event, Scroll(_) | Up | Down | Enter | Escape) {
+    fn edit_input(&mut self, dylib: &LynxDylib, event: &Input, caret: Option<usize>) -> bool {
+        if matches!(event, Window(Scroll(_) | Up | Down | Enter | Escape)) {
             return false;
         }
         let renderer = self.windowless_renderer;
         let Some(api) = dylib.editing else {
-            if let Text(s) = event {
+            if let Window(Text(s)) = event {
                 dispatch_synthesized_text(dylib, renderer, s);
                 return true;
             }
@@ -208,16 +216,16 @@ impl MountedLynxView {
         let mut state: Option<Snapshot> = None;
         unsafe { (api.get)(renderer, (&raw mut state).cast(), receive) };
         let Some(mut state) = state else { return false };
-        if matches!(event, Ctrl('v')) && state.composition.is_empty() {
+        if matches!(event, Window(Ctrl('v'))) && state.composition.is_empty() {
             let text = read_clipboard_text(&self.shared);
             if text.is_empty() {
                 return true;
             }
             state.replace(state.selection.clone(), &text, false);
-        } else if !state.edit(event, self.emacs_bindings, &mut self.killed) {
+        } else if !state.edit(event, &mut self.composition) {
             return false;
         }
-        if let Preedit(text) = event
+        if let Window(Preedit(text)) = event
             && !text.is_empty()
             && let Some(offset) = caret.filter(|&i| text.is_char_boundary(i))
         {
@@ -244,98 +252,57 @@ impl MountedLynxView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn edits_that_join_graphemes_keep_the_caret_on_a_boundary() {
-        for (input, event, expected) in [
-            ("👩💻", Text("\u{200d}".into()), "👩‍💻"),
-            ("👩💻", Ctrl('y'), "👩‍💻"),
-            ("🇨x🇳", Backspace, "🇨🇳"),
-        ] {
-            let mut s = Snapshot::default();
-            let mut killed = String::new();
-            s.edit(&Text("\u{200d}".into()), true, &mut killed);
-            s.edit(&Ctrl('u'), true, &mut killed);
-            s.edit(&Text(input.into()), true, &mut killed);
-            s.edit(&Ctrl('b'), true, &mut killed);
-            s.edit(&event, true, &mut killed);
-            assert_eq!(s.text, expected);
-            assert_eq!(s.selection.start, expected.len());
-            s.edit(&Backspace, true, &mut killed);
-            assert_eq!(s.text, "");
+    fn cancel_and_blur_restore_selected_text() {
+        for event in [Preedit(String::new()), FocusLost] {
+            let mut state = Snapshot {
+                text: "abc".into(),
+                selection: 1..2,
+                ..Default::default()
+            };
+            let mut ime = Composition::default();
+            for s in ["n", "ni"] {
+                state.edit(&Window(Preedit(s.into())), &mut ime);
+            }
+            assert_eq!(state.text, "anic");
+            state.edit(&Window(event), &mut ime);
+            assert_eq!(state.text, "abc");
+            assert_eq!(state.selection, 1..2);
         }
     }
-
     #[test]
-    fn word_cut_includes_trailing_punctuation_and_spaces() {
-        for (input, remaining) in [("foo bar.", "foo "), ("foo bar...  ", "foo "), ("?!", "")] {
-            let mut s = Snapshot::default();
-            let mut killed = String::new();
-            s.edit(&Text(input.into()), true, &mut killed);
-            s.edit(&Ctrl('w'), true, &mut killed);
-            assert_eq!(s.text, remaining);
-            s.edit(&Ctrl('y'), true, &mut killed);
-            assert_eq!(s.text, input);
-        }
-    }
-
-    #[test]
-    fn edit_in_the_middle_without_splitting_graphemes() {
-        let mut s = Snapshot::default();
-        let mut killed = String::new();
-        s.edit(&Text("终e\u{301}端".into()), true, &mut killed);
-        s.edit(&Ctrl('b'), true, &mut killed);
-        s.edit(&Ctrl('h'), true, &mut killed);
-        assert_eq!(s.text, "终端");
-        assert_eq!(s.selection.start, "终".len());
-        s.edit(&Preedit("wen".into()), true, &mut killed);
-        s.edit(&Ctrl('a'), true, &mut killed);
-        assert_eq!(s.text, "终wen端");
-        assert_eq!(s.selection.start, "终wen".len());
-        s.edit(&Text("文".into()), true, &mut killed);
-        s.edit(&Ctrl('a'), true, &mut killed);
-        s.edit(&Ctrl('f'), true, &mut killed);
-        s.edit(&Ctrl('d'), true, &mut killed);
-        assert_eq!(s.text, "终端");
-        s.edit(&Ctrl('e'), true, &mut killed);
-        s.edit(&Backspace, true, &mut killed);
-        assert_eq!(s.text, "终");
-    }
-
-    #[test]
-    fn cuts_and_yanks_follow_the_caret() {
-        let mut s = Snapshot::default();
-        let mut killed = String::new();
-        s.edit(&Text("one two  三".into()), true, &mut killed);
-        s.edit(&Ctrl('b'), true, &mut killed);
-        s.edit(&Ctrl('w'), true, &mut killed);
-        assert_eq!(s.text, "one 三");
-        assert_eq!(s.selection.start, "one ".len());
-        s.edit(&Ctrl('y'), true, &mut killed);
-        assert_eq!(s.text, "one two  三");
-        s.edit(&Ctrl('u'), true, &mut killed);
-        assert_eq!(s.text, "三");
-        s.edit(&Ctrl('y'), true, &mut killed);
-        s.edit(&Ctrl('k'), true, &mut killed);
-        assert_eq!(s.text, "one two  ");
-        s.edit(&Ctrl('a'), true, &mut killed);
-        s.edit(&Ctrl('y'), true, &mut killed);
-        assert_eq!(s.text, "三one two  ");
-    }
-
-    #[test]
-    fn composition_replaces_preedit_and_cancel_restores_insertion_point() {
-        let mut s = Snapshot {
+    fn commit_replaces_selection_once() {
+        let mut state = Snapshot {
             text: "😀ab".into(),
             selection: 4..5,
             ..Default::default()
         };
-        let mut killed = String::new();
-        for text in ["n", "ni", ""] {
-            s.edit(&Preedit(text.into()), true, &mut killed);
+        let mut ime = Composition::default();
+        for event in [
+            Preedit("ni".into()),
+            Text("你".into()),
+            Preedit(String::new()),
+        ] {
+            state.edit(&Window(event), &mut ime);
         }
-        assert_eq!(s.text, "😀b");
-        assert_eq!(s.selection, 4..4);
-        assert_eq!(byte_offset(&s.text, 1), None);
-        assert_eq!(byte_offset(&s.text, 2), Some(4));
+        assert_eq!(state.text, "😀你b");
+        assert_eq!(state.selection, 7..7);
+        assert_eq!(byte_offset(&state.text, 1), None);
+        assert_eq!(byte_offset(&state.text, 2), Some(4));
+    }
+    #[test]
+    fn deletion_respects_joined_graphemes() {
+        let mut state = Snapshot::default();
+        let mut ime = Composition::default();
+        for event in [
+            Window(Text("👩💻".into())),
+            Left,
+            Window(Text("\u{200d}".into())),
+            Window(Backspace),
+        ] {
+            state.edit(&event, &mut ime);
+        }
+        assert_eq!(state.text, "");
     }
 }
