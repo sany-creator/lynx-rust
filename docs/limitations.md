@@ -81,9 +81,16 @@ Remaining gaps:
   processed internally. They do not add window-level events.
   On older SDKs only committed text is forwarded to overlay fields.
   Keyboard layout and repeat settings come from the Wayland seat. Linux
-  builds link libxkbcommon. Applications migrating from 0.3 must remove
-  `WindowConfig::ime_cursor_area` and focus a native editable for IME.
-  Custom editors relying on window-wide activation need to migrate first.
+  builds link libxkbcommon.
+- **Linux migration from 0.3 to 0.4 (breaking):** `WindowConfig::ime_cursor_area`
+  remains available on 0.3. Its removal targets 0.4 only; do not backport
+  this change to a 0.3 release. Remove the field from struct literals and
+  assignments. Focus a native editor, for example
+  `input { "focus": true, oninput: move |e| update(e.value()) }`.
+  Native focus activates IME and the painted caret positions candidates.
+  `on_input` still observes window events. Custom-drawn editors have no
+  equivalent replacement for static IME activation in 0.4; stay on 0.3
+  until migrated to a native editable.
 - Pointer and touch payloads do not carry coordinates yet, and `MouseData`
   reports the primary button with empty modifier/held-button state.
 - Event names outside the mapping table pass through unchanged and usually
