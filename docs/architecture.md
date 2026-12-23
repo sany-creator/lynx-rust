@@ -148,6 +148,8 @@ All native engine changes are maintained as an ordered Quilt-style patch series 
 16. `0016-Redraw-replaced-GLDirect-surfaces.patch` — Request a frame for a replacement GLDirect surface without changing the viewport
 17. `0017-Prewarm-Linux-font-manager.patch` — Expose an optional hook to initialize the shared Fontconfig font manager during Linux host startup
 18. `0018-Reuse-Linux-system-family-check.patch` — Cache the most recent successful Linux system font family lookup per thread
+19. `0019-Windowless-focused-editing-state.patch` — Read and update the focused windowless editor on the UI thread and report the painted Linux caret position
+20. `0020-Align-single-line-input-placeholder.patch` — Align single-line placeholder text with the caret gutter and shaped line height
 
 The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
 
