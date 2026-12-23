@@ -492,6 +492,11 @@ pub enum WindowInput {
     /// Control plus an ASCII letter, normalized to lower case.
     Ctrl(char),
     Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
     Enter,
     Escape,
     Up,
@@ -510,9 +515,9 @@ pub struct WindowConfig {
     /// Observes input on the event loop thread without consuming renderer events.
     #[cfg(target_os = "linux")]
     pub on_input: Option<Arc<dyn Fn(WindowInput) + Send + Sync>>,
-    /// Enable window-level text composition at (x, y, width, height) in logical pixels.
+    /// Enable Emacs navigation and kill/yank bindings for focused Linux inputs.
     #[cfg(target_os = "linux")]
-    pub ime_cursor_area: Option<(i32, i32, i32, i32)>,
+    pub emacs_bindings: bool,
     pub title: String,
     pub width: f64,
     pub height: f64,
@@ -575,7 +580,7 @@ impl Default for WindowConfig {
             #[cfg(target_os = "linux")]
             on_input: None,
             #[cfg(target_os = "linux")]
-            ime_cursor_area: None,
+            emacs_bindings: false,
             width: 460.0,
             height: 760.0,
             min_size: None,
