@@ -4,6 +4,7 @@
 //! that advertises `zwlr_layer_shell_v1`, the overlay presents via EGL or `wl_shm`.
 
 use crate::WindowInput;
+use crate::linux::Input::{self, Window};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::File;
@@ -158,7 +159,7 @@ impl Dispatch<WlRegistry, ()> for ProbeState {
 pub(crate) enum LayerShellInput {
     Keyboard {
         host_id: u64,
-        event: WindowInput,
+        event: Input,
     },
     Enter {
         host_id: u64,
@@ -212,7 +213,8 @@ impl DispatchOutcome {
 struct SurfaceRecord {
     buffers: Vec<ShmBuffer>,
     waiting_for_buffer: bool,
-    ime_cursor_area: Option<(i32, i32, i32, i32)>,
+    text_requested: bool,
+    caret: Option<(i32, i32, i32, i32)>,
     frame_pending: bool,
     host_id: u64,
     configured: bool,
@@ -243,6 +245,7 @@ struct LayerShellState {
     shm: Option<wl_shm::WlShm>,
     text_manager: Option<(u32, ZwpTextInputManagerV3)>,
     text_input: Option<ZwpTextInputV3>,
+    text_focus: Option<u64>,
     ime: Composition,
     seat_name: Option<u32>,
     keyboard: Option<WlKeyboard>,
@@ -267,6 +270,7 @@ impl LayerShellState {
             seat_name: None,
             text_manager: None,
             text_input: None,
+            text_focus: None,
             ime: Composition::default(),
             keyboard: None,
             keys: Keyboard::default(),
@@ -536,24 +540,42 @@ struct Composition {
     host: Option<u64>,
     commit: Option<String>,
     preedit: Option<String>,
+    preedit_visible: bool,
 }
 
 impl Composition {
+    fn retarget(&mut self, host: Option<u64>) -> Option<(u64, WindowInput)> {
+        if self.host == host {
+            return None;
+        }
+        let old = std::mem::replace(
+            self,
+            Self {
+                host,
+                ..Default::default()
+            },
+        );
+        old.host
+            .filter(|_| old.preedit_visible)
+            .map(|id| (id, WindowInput::Preedit(String::new())))
+    }
+
     fn done(&mut self, outcome: &mut DispatchOutcome) {
         let Some(host_id) = self.host else {
             return;
         };
-        let mut emit = |event| {
-            outcome
-                .inputs
-                .push(LayerShellInput::Keyboard { host_id, event })
-        };
         if let Some(text) = self.commit.take().filter(|s| !s.is_empty()) {
-            emit(WindowInput::Text(text));
+            outcome.inputs.push(LayerShellInput::Keyboard {
+                host_id,
+                event: Window(WindowInput::Text(text)),
+            });
         }
-        emit(WindowInput::Preedit(
-            self.preedit.take().unwrap_or_default(),
-        ));
+        let preedit = self.preedit.take().unwrap_or_default();
+        self.preedit_visible = !preedit.is_empty();
+        outcome.inputs.push(LayerShellInput::Keyboard {
+            host_id,
+            event: Window(WindowInput::Preedit(preedit)),
+        });
     }
 }
 
@@ -568,7 +590,40 @@ impl LayerShellState {
         if let Some(input) = self.text_input.take() {
             input.destroy();
         }
-        self.ime = Composition::default();
+        self.clear_text_focus();
+    }
+
+    fn clear_text_focus(&mut self) {
+        self.text_focus = None;
+        if let Some((host_id, event)) = self.ime.retarget(None) {
+            self.outcome.inputs.push(LayerShellInput::Keyboard {
+                host_id,
+                event: Window(event),
+            });
+        }
+    }
+
+    fn sync_text_input(&mut self) -> Option<(u64, WindowInput)> {
+        let input = self.text_input.as_ref()?;
+        let target = self
+            .text_focus
+            .filter(|id| self.surfaces.get(id).is_some_and(|s| s.text_requested));
+        if target == self.ime.host {
+            return None;
+        }
+        if self.ime.host.is_some() {
+            input.disable();
+            input.commit();
+        }
+        let clear = self.ime.retarget(target);
+        if let Some(id) = target {
+            input.enable();
+            if let Some((x, y, w, h)) = self.surfaces[&id].caret {
+                input.set_cursor_rectangle(x, y, w, h);
+            }
+            input.commit();
+        }
+        clear
     }
 }
 
@@ -587,30 +642,13 @@ impl Dispatch<ZwpTextInputV3, ()> for LayerShellState {
         }
         match event {
             Enter { surface } => {
-                state.ime = Composition::default();
-                let Some(&host) = state.surface_to_host.get(&surface.id()) else {
-                    return;
-                };
-                let Some((x, y, w, h)) = state.surfaces.get(&host).and_then(|s| s.ime_cursor_area)
-                else {
-                    return;
-                };
-                state.ime.host = Some(host);
-                input.enable();
-                input.set_cursor_rectangle(x, y, w.max(1), h.max(1));
-                input.commit();
+                state.clear_text_focus();
+                state.text_focus = state.surface_to_host.get(&surface.id()).copied();
+                let _ = state.sync_text_input();
             }
-            Leave { .. } => {
-                if let Some(host_id) = state.ime.host {
-                    state.outcome.inputs.push(LayerShellInput::Keyboard {
-                        host_id,
-                        event: WindowInput::Preedit(String::new()),
-                    });
-                }
-                state.ime = Composition::default();
-            }
-            PreeditString { text, .. } => state.ime.preedit = text,
-            CommitString { text } => state.ime.commit = text,
+            Leave { .. } => state.clear_text_focus(),
+            PreeditString { text, .. } if state.ime.host.is_some() => state.ime.preedit = text,
+            CommitString { text } if state.ime.host.is_some() => state.ime.commit = text,
             Done { .. } => state.ime.done(&mut state.outcome),
             _ => {}
         }
@@ -626,7 +664,7 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn translate(&self, key: xkb::Keycode) -> Option<WindowInput> {
+    fn translate(&self, key: xkb::Keycode) -> Option<Input> {
         use xkb::Keysym;
         let layout = self.layout.as_ref()?;
         let active = |name| layout.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE);
@@ -640,18 +678,23 @@ impl Keyboard {
             let c = char::from_u32(layout.key_get_one_sym(key).raw())?;
             return c
                 .is_ascii_alphabetic()
-                .then(|| WindowInput::Ctrl(c.to_ascii_lowercase()));
+                .then(|| Window(WindowInput::Ctrl(c.to_ascii_lowercase())));
         }
         match layout.key_get_one_sym(key) {
-            Keysym::Return | Keysym::KP_Enter => Some(WindowInput::Enter),
-            Keysym::Escape => Some(WindowInput::Escape),
-            Keysym::BackSpace => Some(WindowInput::Backspace),
-            Keysym::Up | Keysym::KP_Up => Some(WindowInput::Up),
-            Keysym::Down | Keysym::KP_Down => Some(WindowInput::Down),
+            Keysym::Return | Keysym::KP_Enter => Some(Window(WindowInput::Enter)),
+            Keysym::Escape => Some(Window(WindowInput::Escape)),
+            Keysym::BackSpace => Some(Window(WindowInput::Backspace)),
+            Keysym::Delete | Keysym::KP_Delete => Some(Input::Delete),
+            Keysym::Left | Keysym::KP_Left => Some(Input::Left),
+            Keysym::Right | Keysym::KP_Right => Some(Input::Right),
+            Keysym::Home | Keysym::KP_Home => Some(Input::Home),
+            Keysym::End | Keysym::KP_End => Some(Input::End),
+            Keysym::Up | Keysym::KP_Up => Some(Window(WindowInput::Up)),
+            Keysym::Down | Keysym::KP_Down => Some(Window(WindowInput::Down)),
             _ => {
                 let text = layout.key_get_utf8(key);
                 (!text.is_empty() && !text.contains(char::is_control))
-                    .then_some(WindowInput::Text(text))
+                    .then_some(Window(WindowInput::Text(text)))
             }
         }
     }
@@ -664,7 +707,10 @@ impl Keyboard {
         let host_id = self.host?;
         let event = self.translate(key)?;
         if let Some((delay, _)) = self.timing
-            && !matches!(event, WindowInput::Enter | WindowInput::Escape)
+            && !matches!(
+                event,
+                Window(WindowInput::Enter) | Window(WindowInput::Escape)
+            )
             && self.layout.as_ref()?.get_keymap().key_repeats(key)
         {
             self.repeating = Some((key, now + delay));
@@ -672,7 +718,7 @@ impl Keyboard {
         Some(LayerShellInput::Keyboard { host_id, event })
     }
 
-    fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
+    fn repeat_key(&mut self, now: Instant) -> Option<(u64, Input)> {
         let (key, deadline) = self.repeating?;
         if now < deadline {
             return None;
@@ -688,7 +734,7 @@ impl Keyboard {
         if let Some(host_id) = self.host.take() {
             outcome.inputs.push(LayerShellInput::Keyboard {
                 host_id,
-                event: WindowInput::FocusLost,
+                event: Window(WindowInput::FocusLost),
             });
         }
     }
@@ -1217,11 +1263,36 @@ pub(crate) struct LayerShellSession {
 }
 
 impl LayerShellSession {
+    pub(crate) fn request_text(&mut self, id: u64, enabled: bool) -> Option<(u64, WindowInput)> {
+        let surface = self.state.surfaces.get_mut(&id)?;
+        surface.text_requested = enabled;
+        // Local blur can happen without any further Wayland socket activity.
+        let clear = self.state.sync_text_input();
+        self.flush();
+        clear
+    }
+
+    pub(crate) fn set_caret(&mut self, id: u64, rect: (i32, i32, i32, i32)) {
+        let Some(surface) = self.state.surfaces.get_mut(&id) else {
+            return;
+        };
+        if surface.caret == Some(rect) {
+            return;
+        }
+        surface.caret = Some(rect);
+        if self.state.ime.host == Some(id)
+            && let Some(input) = &self.state.text_input
+        {
+            input.set_cursor_rectangle(rect.0, rect.1, rect.2, rect.3);
+            input.commit();
+            self.flush();
+        }
+    }
     pub(crate) fn repeat_deadline(&self) -> Option<Instant> {
         self.state.keys.repeating.map(|(_, deadline)| deadline)
     }
 
-    pub(crate) fn repeat_key(&mut self, now: Instant) -> Option<(u64, WindowInput)> {
+    pub(crate) fn repeat_key(&mut self, now: Instant) -> Option<(u64, Input)> {
         self.state.keys.repeat_key(now)
     }
     pub(crate) fn connect(proxy: EventLoopProxy<LinuxEvent>) -> Result<Self, String> {
@@ -1265,7 +1336,7 @@ impl LayerShellSession {
         (width, height): (f64, f64),
         anchor: OverlayAnchor,
         focusable: bool,
-        ime_cursor_area: Option<(i32, i32, i32, i32)>,
+        text_requested: bool,
     ) -> Result<LayerSurfaceHandle, String> {
         let compositor = self
             .state
@@ -1326,7 +1397,8 @@ impl LayerShellSession {
             SurfaceRecord {
                 buffers: Vec::new(),
                 waiting_for_buffer: false,
-                ime_cursor_area,
+                text_requested,
+                caret: None,
                 frame_pending: false,
                 host_id,
                 configured: false,
@@ -1509,6 +1581,9 @@ impl LayerShellSession {
     }
 
     pub(crate) fn remove_surface_state(&mut self, host_id: u64, surface_id: &ObjectId) {
+        if self.state.text_focus == Some(host_id) {
+            self.state.text_focus = None;
+        }
         if self.state.ime.host == Some(host_id) {
             if let Some(input) = &self.state.text_input {
                 input.disable();
@@ -1577,6 +1652,7 @@ mod tests {
             host: Some(7),
             commit: Some("你".into()),
             preedit: Some("hao".into()),
+            ..Default::default()
         };
         let mut outcome = DispatchOutcome::default();
         ime.done(&mut outcome);
@@ -1584,11 +1660,42 @@ mod tests {
         assert!(matches!(
             outcome.inputs.as_slice(),
             [
-                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Text(a) },
-                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(b) },
-                LayerShellInput::Keyboard { host_id: 7, event: WindowInput::Preedit(c) },
+                LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Text(a)) },
+                LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Preedit(b)) },
+                LayerShellInput::Keyboard { host_id: 7, event: Window(WindowInput::Preedit(c)) },
             ] if a == "你" && b == "hao" && c.is_empty()
         ));
+    }
+
+    #[test]
+    fn same_surface_blur_clears_preedit_immediately_and_refocus_starts_clean() {
+        let mut ime = Composition::default();
+        let mut outcome = DispatchOutcome::default();
+        assert_eq!(ime.retarget(Some(7)), None);
+        ime.preedit = Some("ni".into());
+        ime.done(&mut outcome);
+        assert!(
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard {
+            host_id: 7, event: Window(WindowInput::Preedit(s))
+        }] if s == "ni")
+        );
+        outcome.inputs.clear();
+        assert_eq!(ime.retarget(Some(7)), None);
+        ime.commit = Some("你".into());
+        ime.preedit = Some("hao".into());
+        assert_eq!(
+            ime.retarget(None),
+            Some((7, WindowInput::Preedit(String::new())))
+        );
+        assert_eq!(ime.retarget(None), None);
+        assert_eq!(ime.retarget(Some(7)), None);
+        ime.done(&mut outcome);
+        assert!(
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard {
+            host_id: 7, event: Window(WindowInput::Preedit(s))
+        }] if s.is_empty())
+        );
+        assert_eq!(ime.retarget(None), None);
     }
 
     #[test]
@@ -1604,11 +1711,11 @@ mod tests {
         outcome.frames.push(1);
         outcome.inputs.push(LayerShellInput::Keyboard {
             host_id: 1,
-            event: WindowInput::Text("你".into()),
+            event: Window(WindowInput::Text("你".into())),
         });
         outcome.consume_initial_configure(2);
         assert!(
-            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard { host_id: 1, event: WindowInput::Text(s) }] if s == "你")
+            matches!(outcome.inputs.as_slice(), [LayerShellInput::Keyboard { host_id: 1, event: Window(WindowInput::Text(s)) }] if s == "你")
         );
         assert_eq!(outcome.frames, [1]);
         assert!(matches!(
@@ -1647,11 +1754,14 @@ mod tests {
         let layout = keys.layout.as_mut().unwrap();
         let shift = 1 << layout.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
         layout.update_mask(shift, 0, 0, 0, 0, 0);
-        assert_eq!(keys.repeat_key(deadline), Some((1, WindowInput::Backspace)));
+        assert_eq!(
+            keys.repeat_key(deadline),
+            Some((1, Window(WindowInput::Backspace)))
+        );
         keys.layout.as_mut().unwrap().update_mask(0, 0, 0, 0, 0, 0);
         assert_eq!(
             keys.repeat_key(deadline + Duration::from_millis(40)),
-            Some((1, WindowInput::Backspace))
+            Some((1, Window(WindowInput::Backspace)))
         );
     }
 
@@ -1669,6 +1779,30 @@ mod tests {
     }
 
     #[test]
+    fn editing_keys_remain_internal_through_repeat() {
+        let mut keys = us_keyboard();
+        keys.host = Some(1);
+        for (code, expected) in [
+            (119u32, Input::Delete),
+            (113, Input::Left),
+            (114, Input::Right),
+            (110, Input::Home),
+            (115, Input::End),
+        ] {
+            let Some(LayerShellInput::Keyboard { event, .. }) =
+                keys.press(code.into(), Instant::now())
+            else {
+                panic!("missing editing key")
+            };
+            assert_eq!(event, expected);
+            assert_eq!(
+                keys.repeat_key(keys.repeating.unwrap().1),
+                Some((1, expected))
+            );
+        }
+    }
+
+    #[test]
     fn keyboard_routes_only_to_focus_and_cancels_repeat_on_leave() {
         let mut keys = us_keyboard();
         let map = keys.layout.as_ref().unwrap().get_keymap();
@@ -1680,20 +1814,26 @@ mod tests {
             .as_mut()
             .unwrap()
             .update_mask(ctrl, 0, 0, 0, 0, 0);
-        assert_eq!(keys.translate(57u32.into()), Some(WindowInput::Ctrl('n')));
-        assert_eq!(keys.translate(33u32.into()), Some(WindowInput::Ctrl('p')));
+        assert_eq!(
+            keys.translate(57u32.into()),
+            Some(Window(WindowInput::Ctrl('n')))
+        );
+        assert_eq!(
+            keys.translate(33u32.into()),
+            Some(Window(WindowInput::Ctrl('p')))
+        );
         keys.layout.as_mut().unwrap().update_mask(0, 0, 0, 0, 0, 0);
         assert_eq!(
             keys.translate(57u32.into()),
-            Some(WindowInput::Text("n".into()))
+            Some(Window(WindowInput::Text("n".into())))
         );
         for (code, expected) in [
-            (38u32, WindowInput::Text("a".into())),
-            (36, WindowInput::Enter),
-            (9, WindowInput::Escape),
-            (111, WindowInput::Up),
-            (116, WindowInput::Down),
-            (22, WindowInput::Backspace),
+            (38u32, Window(WindowInput::Text("a".into()))),
+            (36, Window(WindowInput::Enter)),
+            (9, Window(WindowInput::Escape)),
+            (111, Window(WindowInput::Up)),
+            (116, Window(WindowInput::Down)),
+            (22, Window(WindowInput::Backspace)),
         ] {
             assert!(
                 matches!(keys.press(code.into(), now), Some(LayerShellInput::Keyboard {host_id: 12, event}) if event == expected)
@@ -1707,7 +1847,7 @@ mod tests {
             outcome.inputs.as_slice(),
             [LayerShellInput::Keyboard {
                 host_id: 12,
-                event: WindowInput::FocusLost
+                event: Window(WindowInput::FocusLost)
             }]
         ));
     }

@@ -73,11 +73,25 @@ Remaining gaps:
   empty data.
   Linux applications can separately observe `WindowConfig::on_input` on the
   event loop thread. This window-level callback delivers printable text,
-  Ctrl+letter, Backspace, Up, Down, Enter, Escape, vertical scrolling and
-  focus loss. Set `ime_cursor_area` to opt into IME preedit and committed
-  text. Layer-shell uses `text-input-v3` when available, with a fixed
-  candidate anchor and no surrounding-text editing. Keyboard layout and
-  repeat settings come from the Wayland seat. Linux builds link libxkbcommon.
+  Ctrl+letter, Backspace, Up, Down, Enter, Escape, vertical scrolling, preedit and
+  focus loss. A focused native `input` requests IME activation and reports
+  the caret position. Layer-shell uses `text-input-v3` when available,
+  without surrounding-text editing. Native fields receive committed text
+  through the existing synthesized key path. Preedit remains available to
+  `on_input` observers and is not inserted into the field. Delete, Left,
+  Right, Home and End stay internal. Older SDKs lack single-line Home/End
+  handling and the painted caret and placeholder corrections.
+  Keyboard layout and repeat settings come from the Wayland seat. Linux
+  builds link libxkbcommon.
+- **Linux migration from 0.3 to 0.4 (breaking):** `WindowConfig::ime_cursor_area`
+  remains available on 0.3. Its removal targets 0.4 only; do not backport
+  this change to a 0.3 release. Remove the field from struct literals and
+  assignments. Focus a native editor, for example
+  `input { "focus": true, oninput: move |e| update(e.value()) }`.
+  Native focus activates IME and the painted caret positions candidates.
+  `on_input` still observes window events. Custom-drawn editors have no
+  equivalent replacement for static IME activation in 0.4; stay on 0.3
+  until migrated to a native editable.
 - Pointer and touch payloads do not carry coordinates yet, and `MouseData`
   reports the primary button with empty modifier/held-button state.
 - Event names outside the mapping table pass through unchanged and usually

@@ -1,0 +1,16 @@
+diff --git a/clay/ui/rendering/editable/render_editable.cc b/clay/ui/rendering/editable/render_editable.cc
+index 0b04e19..0bc3e50 100644
+--- a/clay/ui/rendering/editable/render_editable.cc
++++ b/clay/ui/rendering/editable/render_editable.cc
+@@ -322,8 +322,10 @@ void RenderEditable::EnsurePlaceholderCenterInVertical(const FloatRect& content,
+                                                        const FloatRect& caret) {
+   // centering the text and  cursor in the input type
+   if (!is_multiline_) {
++    // Match the leading caret gutter reserved by ClampContent. Use the
++    // shaped paragraph height so fallback fonts share the text baseline.
+     FloatPoint offset_for_placeholder_visible(
+-        0, (content.height() - GetPlaceholderLineHeight()) / 2.0f);
++        caret.width(), (content.height() - painter_->GetParagraph()->GetHeight()) / 2.0f);
+     offset_for_placeholder_visible_.MoveBy(
+         last_offset_for_placeholder_visible_);
+     offset_for_placeholder_visible_.MoveBy(offset_for_placeholder_visible);
