@@ -2,6 +2,8 @@ name: Verify
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -48,7 +50,7 @@ jobs:
 
   macos:
     name: macOS host check
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 30
 
     steps:
@@ -67,8 +69,8 @@ jobs:
         env:
           CI: true
         run: |
-          rustup target add aarch64-apple-darwin
-          cargo check -p lynx-host --all-targets --locked --target aarch64-apple-darwin
+          rustup target add x86_64-apple-darwin
+          cargo check -p lynx-host --all-targets --locked --target x86_64-apple-darwin
           cargo check -p lynx-host --all-targets --locked
           cargo test -p lynx-host --lib --locked
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings

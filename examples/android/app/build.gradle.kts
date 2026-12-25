@@ -147,7 +147,9 @@ val stageAndroidRustArtifacts by tasks.registering {
         soDst.parentFile.mkdirs()
         soSrc.copyTo(soDst, overwrite = true)
 
+        val prebuiltAndroidSdkDir = rootProject.extra["prebuiltAndroidSdkDir"] as File
         val primjsJniDirs = listOf(
+            prebuiltAndroidSdkDir.resolve("jniLibs/arm64-v8a"),
             repositoryRoot.resolve(".deps/lynx-sdk/current/android/jniLibs/arm64-v8a"),
             repositoryRoot.resolve(
                 "third_party/lynx/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"

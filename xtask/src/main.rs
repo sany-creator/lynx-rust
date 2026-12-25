@@ -8,14 +8,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use lynx_build_support::is_truthy_env;
+use lynx_build_support::sdk::{
+    FetchOptions, ensure_android_runtime, ensure_desktop_runtime, ensure_host_cssc,
+};
+
 const USAGE: &str = "\
 Usage: cargo package-macos [options] [-- <extra cargo build args>]
        cargo xtask package-macos [options] [-- <extra cargo build args>]
+       cargo xtask fetch-sdk [--platform <macos|linux|windows|android|all>] [--print-dir]
 
-Builds a self-contained macOS `.app` bundle containing the executable,
-`libLynx.dylib`, and `icudtl.dat`.
+Tasks:
+  package-macos           Builds a self-contained macOS `.app` bundle containing the executable,
+                          `libLynx.dylib`, and `icudtl.dat`.
+  fetch-sdk               Fetches prebuilt Lynx SDK runtime artifacts and host `lynx-cssc` into
+                          the configured SDK cache (`LYNX_CACHE_DIR`, default `.deps` in this repo).
 
-Options:
+package-macos options:
   --package <name>        Cargo package to build (default: lynx-dioxus-calculator)
   --bin <name>            Binary name (default: package name)
   --app-name <name>       Bundle name (default: binary name)
@@ -33,14 +42,18 @@ Options:
   --run                   Launch the packaged executable after building
   -h, --help              Show this help
 
+fetch-sdk options:
+  --platform <name>       macos | linux | windows | android | all (default: host OS)
+  --print-dir             Print the resolved artifact root directory to stdout (single platform)
+
 Environment:
-  LYNX_DYLIB_PATH, LYNX_ICU_DATA_PATH, LYNX_OFFLINE, LYNX_SDK_NO_AUTO_FETCH,
-  LYNX_SDK_REPO, LYNX_SDK_TAG, CARGO_TARGET_DIR.
+  LYNX_CACHE_DIR, LYNX_DYLIB_PATH, LYNX_ICU_DATA_PATH, LYNX_CSSC, LYNX_OFFLINE,
+  LYNX_SDK_NO_AUTO_FETCH, LYNX_SDK_REPO, LYNX_SDK_TAG, CARGO_TARGET_DIR.
 
 Examples:
   cargo package-macos
   cargo package-macos --package lynx-dialect-demo --app-name \"Lynx Dialect Demo\"
-  cargo package-macos --package lynx-window-modal-demo --output-dir dist --run
+  cargo xtask fetch-sdk --platform android --print-dir
 ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,9 +99,16 @@ impl Default for Config {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FetchSdkConfig {
+    platform: String,
+    print_dir: bool,
+}
+
 enum ParsedArgs {
     Help,
     Run(Box<Config>),
+    FetchSdk(FetchSdkConfig),
 }
 
 fn main() {
@@ -100,26 +120,32 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let config = match parse_args(&args)? {
+    match parse_args(&args)? {
         ParsedArgs::Help => {
             print!("{USAGE}");
-            return Ok(());
+            Ok(())
         }
-        ParsedArgs::Run(config) => config,
-    };
-    package_macos(&config)
+        ParsedArgs::Run(config) => package_macos(&config),
+        ParsedArgs::FetchSdk(config) => fetch_sdk(&config),
+    }
 }
 
 fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     let Some(task) = args.first() else {
         return Err(
-            "missing task name (expected `package-macos`; try `cargo xtask --help`)".into(),
+            "missing task name (expected `package-macos` or `fetch-sdk`; try `cargo xtask --help`)"
+                .into(),
         );
     };
     match task.as_str() {
         "-h" | "--help" | "help" => return Ok(ParsedArgs::Help),
         "package-macos" => {}
-        other => return Err(format!("unknown task `{other}` (expected `package-macos`)")),
+        "fetch-sdk" => return parse_fetch_sdk_args(&args[1..]),
+        other => {
+            return Err(format!(
+                "unknown task `{other}` (expected `package-macos` or `fetch-sdk`)"
+            ));
+        }
     }
 
     let mut config = Config::default();
@@ -159,6 +185,103 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
     }
 
     Ok(ParsedArgs::Run(Box::new(config)))
+}
+
+fn parse_fetch_sdk_args(args: &[String]) -> Result<ParsedArgs, String> {
+    let mut platform = match env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    }
+    .to_owned();
+    let mut print_dir = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--platform" => platform = take_value(args, &mut index, arg)?,
+            "--print-dir" => print_dir = true,
+            "-h" | "--help" => return Ok(ParsedArgs::Help),
+            other => {
+                return Err(format!(
+                    "unknown argument for fetch-sdk: {other} (try `cargo xtask fetch-sdk --help`)"
+                ));
+            }
+        }
+        index += 1;
+    }
+    if print_dir && platform == "all" {
+        return Err("--print-dir cannot be used with --platform all".into());
+    }
+    Ok(ParsedArgs::FetchSdk(FetchSdkConfig {
+        platform,
+        print_dir,
+    }))
+}
+
+fn fetch_sdk(config: &FetchSdkConfig) -> Result<(), String> {
+    let root = workspace_root();
+    let opts = FetchOptions::default();
+
+    let resolved_dir: Option<PathBuf> = match config.platform.as_str() {
+        "macos" => {
+            let paths = ensure_desktop_runtime(&root, "macos", env::consts::ARCH, opts)?;
+            let _ = ensure_host_cssc(&root, opts);
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "macos-arm64" => {
+            let paths = ensure_desktop_runtime(&root, "macos", "aarch64", opts)?;
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "macos-x86_64" => {
+            let paths = ensure_desktop_runtime(&root, "macos", "x86_64", opts)?;
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "linux" => {
+            let paths = ensure_desktop_runtime(&root, "linux", env::consts::ARCH, opts)?;
+            let _ = ensure_host_cssc(&root, opts);
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "linux-x86_64" => {
+            let paths = ensure_desktop_runtime(&root, "linux", "x86_64", opts)?;
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "linux-arm64" => {
+            let paths = ensure_desktop_runtime(&root, "linux", "aarch64", opts)?;
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "windows" => {
+            let paths = ensure_desktop_runtime(&root, "windows", "x86_64", opts)?;
+            let _ = ensure_host_cssc(&root, opts);
+            paths.dylib.parent().map(Path::to_path_buf)
+        }
+        "android" => {
+            let paths = ensure_android_runtime(opts)?;
+            Some(paths.root)
+        }
+        "all" => {
+            let _ = ensure_desktop_runtime(&root, "macos", "aarch64", opts)?;
+            let _ = ensure_desktop_runtime(&root, "linux", "x86_64", opts)?;
+            let _ = ensure_desktop_runtime(&root, "windows", "x86_64", opts)?;
+            let _ = ensure_android_runtime(opts)?;
+            let _ = ensure_host_cssc(&root, opts);
+            None
+        }
+        other => {
+            return Err(format!(
+                "invalid --platform `{other}` (expected macos, linux, windows, android, or all)"
+            ));
+        }
+    };
+
+    if config.print_dir {
+        if let Some(dir) = resolved_dir {
+            println!("{}", dir.display());
+        }
+    } else if let Some(dir) = resolved_dir {
+        eprintln!("==> Lynx SDK ready at {}", dir.display());
+    }
+    Ok(())
 }
 
 fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
@@ -433,56 +556,17 @@ fn resolve_dylib(
     if let Some(path) = explicit {
         return ensure_file(path, "libLynx.dylib");
     }
-    if let Some(path) = non_empty_env_path("LYNX_DYLIB_PATH") {
-        return ensure_file(&path, "LYNX_DYLIB_PATH");
+    let opts = FetchOptions {
+        allow_download: !is_truthy_env("CI"),
+    };
+    match ensure_desktop_runtime(root, "macos", env::consts::ARCH, opts) {
+        Ok(paths) if paths.dylib.is_file() => Ok(paths.dylib),
+        Ok(_) | Err(_) => find_out_dir_artifact(target_dir, profile, "libLynx.dylib")
+            .ok_or_else(|| {
+                "no macOS libLynx.dylib found; set LYNX_DYLIB_PATH or run `cargo xtask fetch-sdk --platform macos`"
+                    .to_owned()
+            }),
     }
-
-    let cache_candidates = [
-        root.join(".deps/lynx-sdk/current/macos/libLynx.dylib"),
-        root.join("third_party/lynx/out/clay_macos/libLynx.dylib"),
-    ];
-    if let Some(found) = first_existing(&cache_candidates) {
-        return Ok(found);
-    }
-    if let Some(found) = find_out_dir_artifact(target_dir, profile, "libLynx.dylib") {
-        return Ok(found);
-    }
-
-    if is_truthy_env("LYNX_SDK_NO_AUTO_FETCH") || is_truthy_env("CI") {
-        return Err(
-            "no macOS libLynx.dylib found; set LYNX_DYLIB_PATH or run ./scripts/fetch-lynx-sdk.sh --platform macos"
-                .into(),
-        );
-    }
-    if is_truthy_env("LYNX_OFFLINE") || is_truthy_env("CARGO_NET_OFFLINE") {
-        return Err(
-            "LYNX_OFFLINE is set but no macOS libLynx.dylib is cached; set LYNX_DYLIB_PATH".into(),
-        );
-    }
-
-    let fetch_script = root.join("scripts/fetch-lynx-sdk.sh");
-    if !fetch_script.is_file() {
-        return Err(format!(
-            "no macOS libLynx.dylib found and {} is missing; set LYNX_DYLIB_PATH",
-            fetch_script.display()
-        ));
-    }
-    println!("==> Fetching prebuilt macOS Lynx SDK");
-    let status = Command::new("bash")
-        .arg(&fetch_script)
-        .arg("--platform")
-        .arg("macos")
-        .current_dir(root)
-        .status()
-        .map_err(|err| format!("failed to run {}: {err}", fetch_script.display()))?;
-    if !status.success() {
-        return Err(format!("fetch-lynx-sdk.sh failed with {status}"));
-    }
-
-    first_existing(&cache_candidates).ok_or_else(|| {
-        "macOS Lynx SDK fetch succeeded but libLynx.dylib was not found; set LYNX_DYLIB_PATH"
-            .to_owned()
-    })
 }
 
 fn resolve_icu(
@@ -569,12 +653,6 @@ fn non_empty_env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-}
-
-fn is_truthy_env(name: &str) -> bool {
-    env::var(name)
-        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
-        .unwrap_or(false)
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -748,6 +826,23 @@ mod tests {
             config.extra_cargo_args,
             strings(&["--locked", "--features", "extra"])
         );
+    }
+
+    #[test]
+    fn parses_fetch_sdk_options() {
+        let parsed = parse_args(&strings(&[
+            "fetch-sdk",
+            "--platform",
+            "android",
+            "--print-dir",
+        ]))
+        .unwrap();
+        let ParsedArgs::FetchSdk(cfg) = parsed else {
+            panic!("expected fetch-sdk config");
+        };
+        assert_eq!(cfg.platform, "android");
+        assert!(cfg.print_dir);
+        assert!(parse_args(&strings(&["fetch-sdk", "--platform", "all", "--print-dir"])).is_err());
     }
 
     #[test]

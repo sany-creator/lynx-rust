@@ -53,13 +53,26 @@ verify_submodules_and_locks() {
   bash -c 'set -u; source "$1"; [[ "$HABITAT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$HABITAT_SHA256" =~ ^[0-9a-f]{64}$ && "$HABITAT_WINEXE_SHA256" =~ ^[0-9a-f]{64}$ ]]' \
     bash "$ROOT_DIR/android/hab.lock"
 
-  local sdk_tag
+  local sdk_tag pinned_sdk_tag
   sdk_tag="$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)"
   [[ "$sdk_tag" =~ ^lynx-sdk-[0-9a-f]{8}-[0-9a-f]{8}$ ]] || {
     printf 'verify: invalid SDK tag: %s\n' "$sdk_tag" >&2
     return 1
   }
-  printf 'SDK tag: %s\n' "$sdk_tag"
+  pinned_sdk_tag="$(
+    awk -F'"' '/^pub const DEFAULT_SDK_TAG:/ { print $2; exit }' \
+      "$ROOT_DIR/crates/lynx-build-support/src/sdk.rs"
+  )"
+  [[ "$pinned_sdk_tag" =~ ^lynx-sdk-[0-9a-f]{8}-[0-9a-f]{8}$ ]] || {
+    printf 'verify: invalid DEFAULT_SDK_TAG in crates/lynx-build-support/src/sdk.rs: %s\n' \
+      "$pinned_sdk_tag" >&2
+    return 1
+  }
+  printf 'SDK tag: computed=%s pinned=%s\n' "$sdk_tag" "$pinned_sdk_tag"
+  if [[ "$pinned_sdk_tag" != "$sdk_tag" ]]; then
+    printf 'verify: note: pinned DEFAULT_SDK_TAG (%s) trails patches/lynx (%s); update sdk.rs after build-lynx-sdk.yml publishes %s\n' \
+      "$pinned_sdk_tag" "$sdk_tag" "$sdk_tag"
+  fi
 }
 
 verify_lynx_patches() {

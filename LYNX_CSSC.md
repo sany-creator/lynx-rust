@@ -9,26 +9,28 @@ The prebuilt SDK release publishes the compiler as a host-platform archive:
 
 ```text
 lynx-cssc-macos-arm64.tar.gz
+lynx-cssc-macos-x86_64.tar.gz
 lynx-cssc-linux-x86_64.tar.gz
+lynx-cssc-linux-arm64.tar.gz
 lynx-cssc-windows-x64.tar.gz
 ```
 
-`.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc` (or `lynx-cssc.exe` on
-Windows) is fetched together with the runtime SDK by
-`scripts/fetch-lynx-sdk.sh` (or automatically by the `lynx-host` build script),
-so ordinary applications do not need to initialize `third_party/lynx` or build
-the C++ host tool. `scripts/build-lynx-sdk.sh` builds `lynx-cssc` alongside
-`libLynx` and packages the host archive on macOS, Linux, and Windows.
+`crates/lynx-css-build` delegates compiler discovery and auto-fetching to
+`lynx-build-support::sdk::ensure_host_cssc`, so both workspace crates and
+standalone crates.io consumers download and SHA-256-verify the matching host
+compiler automatically without cloning `third_party/lynx` or building C++.
 
-`crates/lynx-css-build` resolves the compiler in this order:
+Resolution order:
 
 1. `LYNX_CSSC` (explicit absolute path override)
-2. `LYNX_CACHE_DIR/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
-3. Workspace `.deps/lynx-sdk/current/host-<os>-<arch>/lynx-cssc`
-4. Local build outputs: `third_party/lynx/out/clay_macos/lynx-cssc`,
-   `third_party/lynx/out/clay_linux/lynx-cssc`,
-   `third_party/lynx/out/lynx-cssc/lynx-cssc`, or
-   `third_party/lynx/out/lynx-cssc/lynx-cssc.exe`
+2. Local build outputs under `third_party/lynx/out/...` (when present)
+3. Cache directory: `$LYNX_CACHE_DIR/lynx-sdk/<TAG>/host-<os>-<arch>/lynx-cssc`
+   (configured to `.deps` inside this repository via `.cargo/config.toml`;
+   standalone applications default to Cargo's `$OUT_DIR/lynx-sdk/<TAG>/` and
+   can optionally set `LYNX_CACHE_DIR` to share one cache across crates/projects)
+4. Auto-fetch from GitHub Releases into the cache directory on miss (unless
+   `LYNX_OFFLINE`, `CARGO_NET_OFFLINE`, `LYNX_SDK_NO_AUTO_FETCH`, or `DOCS_RS`
+   is set)
 
 ## Building the host tool locally
 

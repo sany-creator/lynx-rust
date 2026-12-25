@@ -11,3 +11,4 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
+lynx-build-support.workspace = true

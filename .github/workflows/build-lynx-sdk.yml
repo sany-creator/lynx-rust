@@ -48,7 +48,9 @@ jobs:
       lynx_sha: ${{ steps.tag.outputs.lynx_sha }}
       patches_hash: ${{ steps.tag.outputs.patches_hash }}
       build_macos: ${{ steps.tag.outputs.build_macos }}
+      build_macos_x86_64: ${{ steps.tag.outputs.build_macos_x86_64 }}
       build_linux: ${{ steps.tag.outputs.build_linux }}
+      build_linux_arm64: ${{ steps.tag.outputs.build_linux_arm64 }}
       build_windows: ${{ steps.tag.outputs.build_windows }}
       build_android: ${{ steps.tag.outputs.build_android }}
     steps:
@@ -74,13 +76,28 @@ jobs:
           echo "patches_hash=$PATCHES_HASH" >> "$GITHUB_OUTPUT"
 
           want_macos=false
+          want_macos_x86_64=false
           want_linux=false
+          want_linux_arm64=false
           want_windows=false
           want_android=false
           case "$INPUT_PLATFORM" in
-            all)     want_macos=true; want_linux=true; want_windows=true; want_android=true ;;
-            macos)   want_macos=true ;;
-            linux)   want_linux=true ;;
+            all)
+              want_macos=true
+              want_macos_x86_64=true
+              want_linux=true
+              want_linux_arm64=true
+              want_windows=true
+              want_android=true
+              ;;
+            macos)
+              want_macos=true
+              want_macos_x86_64=true
+              ;;
+            linux)
+              want_linux=true
+              want_linux_arm64=true
+              ;;
             windows) want_windows=true ;;
             android) want_android=true ;;
           esac
@@ -95,9 +112,17 @@ jobs:
                 grep -qx 'lynx-cssc-macos-arm64.tar.gz' <<<"$existing_assets"; then
               want_macos=false
             fi
+            if grep -qx 'lynx-sdk-macos-x86_64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-cssc-macos-x86_64.tar.gz' <<<"$existing_assets"; then
+              want_macos_x86_64=false
+            fi
             if grep -qx 'lynx-sdk-linux-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-x86_64.tar.gz' <<<"$existing_assets"; then
               want_linux=false
+            fi
+            if grep -qx 'lynx-sdk-linux-arm64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-cssc-linux-arm64.tar.gz' <<<"$existing_assets"; then
+              want_linux_arm64=false
             fi
             if grep -qx 'lynx-sdk-windows-x64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-windows-x64.tar.gz' <<<"$existing_assets"; then
@@ -109,16 +134,18 @@ jobs:
           fi
 
           echo "build_macos=$want_macos" >> "$GITHUB_OUTPUT"
+          echo "build_macos_x86_64=$want_macos_x86_64" >> "$GITHUB_OUTPUT"
           echo "build_linux=$want_linux" >> "$GITHUB_OUTPUT"
+          echo "build_linux_arm64=$want_linux_arm64" >> "$GITHUB_OUTPUT"
           echo "build_windows=$want_windows" >> "$GITHUB_OUTPUT"
           echo "build_android=$want_android" >> "$GITHUB_OUTPUT"
-          echo "SDK tag: $TAG (build_macos=$want_macos, build_linux=$want_linux, build_windows=$want_windows, build_android=$want_android)"
+          echo "SDK tag: $TAG (macos=$want_macos, macos_x86_64=$want_macos_x86_64, linux=$want_linux, linux_arm64=$want_linux_arm64, windows=$want_windows, android=$want_android)"
 
   build-macos:
     name: Build macOS Clay SDK (arm64)
     needs: plan
     if: needs.plan.outputs.build_macos == 'true'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -157,6 +184,51 @@ jobs:
           path: |
             dist/lynx-sdk-macos-arm64.tar.gz
             dist/lynx-cssc-macos-arm64.tar.gz
+          retention-days: 1
+
+  build-macos-x86_64:
+    name: Build macOS Clay SDK (x86_64)
+    needs: plan
+    if: needs.plan.outputs.build_macos_x86_64 == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Initialize third_party/lynx submodule
+        run: git submodule update --init --depth 1 third_party/lynx
+
+      - name: Install Node.js and pnpm
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pnpm
+        run: corepack enable || npm install -g pnpm
+
+      - name: Install Lynx Python dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lynx-venv"
+          "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
+          echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/sdk-cache
+
+      - name: Build and package macOS Clay SDK (x86_64)
+        env:
+          LYNX_MACOS_TARGET_CPU: x64
+        run: ./scripts/build-lynx-sdk.sh --platform macos --package dist
+
+      - name: Upload macOS x86_64 SDK archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lynx-sdk-macos-x86_64
+          path: |
+            dist/lynx-sdk-macos-x86_64.tar.gz
+            dist/lynx-cssc-macos-x86_64.tar.gz
           retention-days: 1
 
   build-linux:
@@ -215,6 +287,52 @@ jobs:
           path: |
             dist/lynx-sdk-linux-x86_64.tar.gz
             dist/lynx-cssc-linux-x86_64.tar.gz
+          retention-days: 1
+
+  build-linux-arm64:
+    name: Build Linux Clay SDK (arm64)
+    needs: plan
+    if: needs.plan.outputs.build_linux_arm64 == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          submodules: false
+
+      - name: Initialize third_party/lynx submodule
+        run: git submodule update --init --depth 1 third_party/lynx
+
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev
+
+      - name: Install Node.js and pnpm
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pnpm
+        run: corepack enable || npm install -g pnpm
+
+      - name: Install Lynx Python dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lynx-venv"
+          "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
+          echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/sdk-cache
+
+      - name: Build and package Linux Clay SDK (arm64)
+        run: ./scripts/build-lynx-sdk.sh --platform linux --package dist
+
+      - name: Upload Linux arm64 SDK archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lynx-sdk-linux-arm64
+          path: |
+            dist/lynx-sdk-linux-arm64.tar.gz
+            dist/lynx-cssc-linux-arm64.tar.gz
           retention-days: 1
 
   build-android:
@@ -321,12 +439,14 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [plan, build-macos, build-linux, build-windows, build-android]
+    needs: [plan, build-macos, build-macos-x86_64, build-linux, build-linux-arm64, build-windows, build-android]
     if: >-
       always() &&
       needs.plan.result == 'success' &&
       (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') &&
+      (needs.build-macos-x86_64.result == 'success' || needs.build-macos-x86_64.result == 'skipped') &&
       (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-linux-arm64.result == 'success' || needs.build-linux-arm64.result == 'skipped') &&
       (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
       (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: ubuntu-24.04
@@ -347,8 +467,12 @@ jobs:
             for asset in \
               lynx-sdk-macos-arm64.tar.gz \
               lynx-cssc-macos-arm64.tar.gz \
+              lynx-sdk-macos-x86_64.tar.gz \
+              lynx-cssc-macos-x86_64.tar.gz \
               lynx-sdk-linux-x86_64.tar.gz \
               lynx-cssc-linux-x86_64.tar.gz \
+              lynx-sdk-linux-arm64.tar.gz \
+              lynx-cssc-linux-arm64.tar.gz \
               lynx-sdk-windows-x64.tar.gz \
               lynx-cssc-windows-x64.tar.gz \
               lynx-sdk-android-arm64.tar.gz; do
