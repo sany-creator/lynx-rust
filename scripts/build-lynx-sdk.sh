@@ -543,6 +543,10 @@ build_linux() {
   if [[ "$arch" == "aarch64" || "$arch" == "arm64" ]]; then
     target_cpu="arm64"
     platform_id="linux-arm64"
+    if [[ ! -x "$LYNX_SOURCE_DIR/buildtools/gperf/bin/gperf" ]] && ! command -v gperf >/dev/null 2>&1; then
+      printf 'Linux arm64 Clay SDK requires gperf on PATH (e.g. apt install gperf).\n' >&2
+      exit 1
+    fi
   fi
 
   apply_lynx_patches

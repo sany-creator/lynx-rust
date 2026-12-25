@@ -1,0 +1,86 @@
+From b420e59664013f0d2273642162de2bbccfc73326 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Fri, 25 Dec 2026 22:18:44 +0800
+Subject: [PATCH] Support Linux arm64 hosts in Habitat DEPS
+
+Normalize platform.machine() == 'aarch64' to 'arm64' in DEPS and DEPS.clay so prebuilt linux-arm64 node, gn, llvm, and doxygen archives resolve properly, select the native linux-aarch64 ninja release, and fetch the Debian sid arm64 sysroot expected by build/config/sysroot.gni.
+---
+ dependencies/DEPS      | 37 ++++++++++++++++++++++++++-----------
+ dependencies/DEPS.clay |  2 +-
+ 2 files changed, 27 insertions(+), 12 deletions(-)
+
+diff --git a/dependencies/DEPS b/dependencies/DEPS
+index cd2ee6b9..cd0abc04 100644
+--- a/dependencies/DEPS
++++ b/dependencies/DEPS
+@@ -9,7 +9,7 @@ import dependencies.revision as revision
+ 
+ system = platform.system().lower()
+ machine = platform.machine().lower()
+-machine = "x86_64" if machine == "amd64" else machine
++machine = "x86_64" if machine == "amd64" else ("arm64" if machine == "aarch64" else machine)
+ 
+ python_path = "python3"
+ if system == "windows":
+@@ -71,16 +71,24 @@ deps = {
+     },
+     'buildtools/ninja': {
+         "type": "http",
+-        "url": {
+-            "linux": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-linux.zip",
+-            "darwin": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-mac.zip",
+-            "windows": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-win.zip"
+-        }.get(system, None),
+-        "sha256": {
+-            "linux": "b901ba96e486dce377f9a070ed4ef3f79deb45f4ffe2938f8e7ddc69cfb3df77",
+-            "darwin": "482ecb23c59ae3d4f158029112de172dd96bb0e97549c4b1ca32d8fad11f873e",
+-            "windows": "524b344a1a9a55005eaf868d991e090ab8ce07fa109f1820d40e74642e289abc"
+-        }.get(system, None),
++        "url": (
++            "https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-linux-aarch64.zip"
++            if system == "linux" and machine == "arm64"
++            else {
++                "linux": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-linux.zip",
++                "darwin": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-mac.zip",
++                "windows": "https://github.com/ninja-build/ninja/releases/download/v1.11.1/ninja-win.zip"
++            }.get(system, None)
++        ),
++        "sha256": (
++            "5c25c6570b0155e95fce5918cb95f1ad9870df5768653afe128db822301a05a1"
++            if system == "linux" and machine == "arm64"
++            else {
++                "linux": "b901ba96e486dce377f9a070ed4ef3f79deb45f4ffe2938f8e7ddc69cfb3df77",
++                "darwin": "482ecb23c59ae3d4f158029112de172dd96bb0e97549c4b1ca32d8fad11f873e",
++                "windows": "524b344a1a9a55005eaf868d991e090ab8ce07fa109f1820d40e74642e289abc"
++            }.get(system, None)
++        ),
+         "ignore_in_git": True,
+         "condition": system in ['linux', 'darwin', 'windows']
+     },
+@@ -192,6 +200,13 @@ deps = {
+         "condition": machine == "x86_64" and system == "linux",
+         "require": ["build"]
+     },
++    "build/linux/debian_sid_arm64-sysroot": {
++        "type": "http",
++        "url": "https://commondatastorage.googleapis.com/chrome-linux-sysroot/toolchain/2cade9ee1ca9186b28ac768c19e1ab7c45ee0600/debian_sid_arm64_sysroot.tar.xz",
++        "ignore_in_git": True,
++        "condition": machine == "arm64" and system == "linux",
++        "require": ["build"]
++    },
+     'third_party/libcxx': {
+         "type": "git",
+         "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx",
+diff --git a/dependencies/DEPS.clay b/dependencies/DEPS.clay
+index 99067987..c9972d54 100644
+--- a/dependencies/DEPS.clay
++++ b/dependencies/DEPS.clay
+@@ -3,7 +3,7 @@ import platform
+ import dependencies.revision as revision
+ 
+ machine = platform.machine().lower()
+-machine = "x86_64" if machine == "amd64" else machine
++machine = "x86_64" if machine == "amd64" else ("arm64" if machine == "aarch64" else machine)
+ system = platform.system().lower()
+ 
+ 
