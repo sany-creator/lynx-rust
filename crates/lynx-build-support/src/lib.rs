@@ -1,10 +1,13 @@
-//! Shared native-artifact build helpers used by `lynx-host` and `lynx-wasm` build scripts.
+//! Shared native-artifact build helpers used by `lynx-host`, `lynx-css-build`, `lynx-wasm`,
+//! and `xtask`.
 //!
-//! Centralizes environment flags (`LYNX_OFFLINE`, `LYNX_CACHE_DIR`), workspace cache discovery,
-//! checksum verification, and GitHub release downloads so both native dependencies follow the
+//! Centralizes environment flags (`LYNX_OFFLINE`, `LYNX_CACHE_DIR`), SDK artifact resolution,
+//! checksum verification, and GitHub release downloads so all native dependencies follow the
 //! same resolution and offline behavior.
 
 #![forbid(unsafe_code)]
+
+pub mod sdk;
 
 use std::env;
 use std::fs;
@@ -40,16 +43,13 @@ pub fn workspace_root(manifest_dir: &Path) -> Option<PathBuf> {
 
 /// Returns the shared native-artifact cache directory.
 ///
-/// Resolution order: `LYNX_CACHE_DIR`, then `<workspace>/.deps`, then `$OUT_DIR/native-deps`
-/// for standalone crate builds.
-pub fn cache_dir(manifest_dir: &Path) -> PathBuf {
+/// Resolution order: `LYNX_CACHE_DIR` (set to `<repo>/.deps` inside the `lynx-rust` repository
+/// via `.cargo/config.toml`), then Cargo's `$OUT_DIR/native-deps` for standalone crate builds.
+pub fn cache_dir(_manifest_dir: &Path) -> PathBuf {
     if let Ok(dir) = env::var("LYNX_CACHE_DIR")
         && !dir.is_empty()
     {
         return PathBuf::from(dir);
-    }
-    if let Some(root) = workspace_root(manifest_dir) {
-        return root.join(".deps");
     }
     env::var_os("OUT_DIR")
         .map(PathBuf::from)

@@ -12,5 +12,6 @@ keywords = ["lynx", "css", "stylist", "build"]
 categories = ["development-tools::build-utils", "gui"]
 
 [dependencies]
+lynx-build-support.workspace = true
 serde_json = "1.0.140"
 lynx-stylist-cssc.workspace = true

@@ -262,6 +262,8 @@ build_macos() {
   fi
   if [[ "${LYNX_MACOS_TARGET_CPU:-}" == arm64 ]]; then
     platform_id="macos-arm64"
+  elif [[ "${LYNX_MACOS_TARGET_CPU:-}" == x64 || "${LYNX_MACOS_TARGET_CPU:-}" == x86_64 ]]; then
+    platform_id="macos-x86_64"
   fi
 
   apply_lynx_patches
@@ -322,6 +324,9 @@ EOF
   if [[ "$platform_id" == macos-arm64 ]]; then
     echo 'target_cpu="arm64"' >>"$out_dir/args.gn"
     cssc_args+=' target_cpu="arm64"'
+  elif [[ "$platform_id" == macos-x86_64 ]]; then
+    echo 'target_cpu="x64"' >>"$out_dir/args.gn"
+    cssc_args+=' target_cpu="x64"'
   fi
   printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
   (

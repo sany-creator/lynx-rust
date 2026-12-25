@@ -1,3 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 package-macos = "run --quiet --package xtask -- package-macos"
+fetch-sdk = "run --quiet --package xtask -- fetch-sdk"
+
+[env]
+LYNX_CACHE_DIR = { value = ".deps", relative = true }

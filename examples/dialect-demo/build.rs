@@ -72,15 +72,8 @@ fn main() {
     let combined_path = out_dir.join("dialect.css");
     fs::write(&combined_path, &combined).expect("failed to write combined dialect.css");
 
-    let prebuilt = manifest_dir.join("themes/dialect.lynx.css");
-    println!("cargo:rerun-if-changed={}", prebuilt.display());
-    if let Err(err) = lynx_css_build::compile_global(&combined_path, "dialect.lynx.css") {
-        println!(
-            "cargo:warning=lynx-cssc compilation failed, using prebuilt dialect.lynx.css: {err}"
-        );
-        let out = out_dir.join("dialect.lynx.css");
-        fs::copy(&prebuilt, &out).expect("copy prebuilt themes/dialect.lynx.css");
-    }
+    lynx_css_build::compile_global(&combined_path, "dialect.lynx.css")
+        .expect("compile dialect.css with lynx-cssc");
 }
 
 fn reset_default_for_key(key: &str) -> &'static str {
