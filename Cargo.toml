@@ -7,10 +7,12 @@ members = [
   "crates/lynx-wasm",
   "crates/lynx-host",
   "crates/lynx-dioxus",
+  "crates/lynx-leptos",
   "crates/lynx-css-build",
   "tools/lynx-stylist-cssc",
   "xtask",
   "examples/native-demo",
+  "examples/leptos-native-demo",
   "examples/dioxus-native-demo",
   "examples/dioxus-calculator",
   "examples/dioxus-examples",
@@ -41,6 +43,7 @@ lynx-dom = { version = "0.3.0", path = "crates/lynx-dom" }
 lynx-wasm = { version = "0.3.0", path = "crates/lynx-wasm" }
 lynx-host = { version = "0.3.0", path = "crates/lynx-host" }
 lynx-dioxus = { version = "0.3.0", path = "crates/lynx-dioxus" }
+lynx-leptos = { version = "0.3.0", path = "crates/lynx-leptos" }
 lynx-css-build = { version = "0.3.0", path = "crates/lynx-css-build" }
 lynx-stylist-cssc = { version = "0.3.0", path = "tools/lynx-stylist-cssc" }
 dioxus-core = "=0.7.10"
