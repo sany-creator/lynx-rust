@@ -92,6 +92,7 @@ jobs:
             lynx-renderer \
             lynx-dom \
             lynx-dioxus \
+            lynx-leptos \
             lynx-wasm \
             lynx-host
           do

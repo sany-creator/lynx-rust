@@ -23,11 +23,14 @@ def require(cond, message):
 
 UI_FRAMEWORKS = {
     "lynx-dioxus",
+    "lynx-leptos",
     "dioxus",
     "dioxus-core",
     "dioxus-html",
     "dioxus-hooks",
     "dioxus-signals",
+    "leptos",
+    "reactive_graph",
     "yew",
 }
 OS_WINDOWING = {
@@ -74,9 +77,21 @@ require(
     "lynx-dom" in deps("lynx-dioxus"),
     "lynx-dioxus must reuse the framework-agnostic lynx-dom bridge",
 )
+if "lynx-leptos" in pkgs:
+    require(
+        "lynx-dom" in deps("lynx-leptos"),
+        "lynx-leptos must reuse the framework-agnostic lynx-dom bridge",
+    )
+    for peer in ("lynx-dioxus", "lynx-wasm"):
+        require(
+            peer not in deps("lynx-leptos") and "lynx-leptos" not in deps(peer),
+            f"lynx-leptos and {peer} must remain peer page runtimes without cross-dependencies",
+        )
 
 # Only the host layer may own platform windowing dependencies.
-for name in ("lynx-renderer-sys", "lynx-renderer", "lynx-dom", "lynx-dioxus", "lynx-wasm"):
+for name in ("lynx-renderer-sys", "lynx-renderer", "lynx-dom", "lynx-dioxus", "lynx-leptos", "lynx-wasm"):
+    if name not in pkgs:
+        continue
     require(
         not (deps(name) & OS_WINDOWING),
         f"{name} must not depend on OS windowing crates: {sorted(deps(name) & OS_WINDOWING)}",

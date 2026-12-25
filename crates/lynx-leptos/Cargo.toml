@@ -1,0 +1,27 @@
+[package]
+name = "lynx-leptos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Fine-grained Leptos reactive_graph renderer backend for LynxEngine"
+keywords = ["lynx", "leptos", "gui", "ui", "renderer"]
+categories = ["gui", "rendering"]
+
+[features]
+default = ["host"]
+host = ["dep:lynx-host"]
+
+[dependencies]
+any_spawner = { version = "0.3", features = ["futures-executor"] }
+either_of = "0.1"
+lynx-dom.workspace = true
+lynx-renderer.workspace = true
+reactive_graph = { version = "0.2", default-features = false, features = ["effects"] }
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lynx-host = { workspace = true, optional = true }

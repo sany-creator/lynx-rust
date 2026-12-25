@@ -44,9 +44,11 @@ jobs:
         run: |
           # Non-default feature combinations and wasm32 guest builds must stay green.
           cargo check -p lynx-dioxus --no-default-features --locked
+          cargo check -p lynx-leptos --no-default-features --locked
           cargo check -p lynx-renderer --target wasm32-unknown-unknown --locked
           cargo check -p lynx-dom --target wasm32-unknown-unknown --locked
           cargo check -p lynx-dioxus --target wasm32-unknown-unknown --locked
+          cargo check -p lynx-leptos --no-default-features --target wasm32-unknown-unknown --locked
 
   macos:
     name: macOS host check
