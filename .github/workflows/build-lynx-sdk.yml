@@ -145,7 +145,7 @@ jobs:
     name: Build macOS Clay SDK (arm64)
     needs: plan
     if: needs.plan.outputs.build_macos == 'true'
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, lynx-rust-macos-arm64]
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -190,7 +190,7 @@ jobs:
     name: Build macOS Clay SDK (x86_64)
     needs: plan
     if: needs.plan.outputs.build_macos_x86_64 == 'true'
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, lynx-rust-macos-arm64]
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -294,7 +294,6 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build_linux_arm64 == 'true'
     runs-on: ubuntu-24.04-arm
-    continue-on-error: true
     timeout-minutes: 90
     steps:
       - name: Check out repository
