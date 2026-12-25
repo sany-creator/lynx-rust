@@ -4,3 +4,4 @@
 0004-Link-system-Fontconfig-on-Linux.patch
 0005-Read-Fontconfig-bindings-directly.patch
 0006-Check-family-before-file-access.patch
+0007-Support-macOS-Command-Line-Tools-without-Xcode.patch
