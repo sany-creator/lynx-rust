@@ -158,7 +158,7 @@ jobs:
           git submodule update --init --force --depth 1 third_party/lynx
           git -C third_party/lynx reset --hard
           git -C third_party/lynx clean -fd
-          rm -rf third_party/lynx/out/clay_macos
+          rm -rf third_party/lynx/out/clay_macos third_party/lynx/out/lynx-cssc
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -208,7 +208,7 @@ jobs:
           git submodule update --init --force --depth 1 third_party/lynx
           git -C third_party/lynx reset --hard
           git -C third_party/lynx clean -fd
-          rm -rf third_party/lynx/out/clay_macos
+          rm -rf third_party/lynx/out/clay_macos third_party/lynx/out/lynx-cssc
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

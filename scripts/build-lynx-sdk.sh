@@ -328,6 +328,12 @@ EOF
     echo 'target_cpu="x64"' >>"$out_dir/args.gn"
     cssc_args+=' target_cpu="x64"'
   fi
+  if ! xcodebuild -showsdks >/dev/null 2>&1; then
+    local clt_sdk_path
+    clt_sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+    echo "mac_sdk_path=\"$clt_sdk_path\"" >>"$out_dir/args.gn"
+    cssc_args+=" mac_sdk_path=\"$clt_sdk_path\""
+  fi
   printf '==> Building macOS Clay libLynx.dylib (%s)\n' "$platform_id"
   (
     cd -- "$LYNX_SOURCE_DIR"
