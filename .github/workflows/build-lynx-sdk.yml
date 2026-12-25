@@ -168,15 +168,10 @@ jobs:
       - name: Enable pnpm
         run: corepack enable || npm install -g pnpm
 
-      - name: Install Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install Lynx Python dependencies
         run: |
           rm -rf "$RUNNER_TEMP/lynx-venv"
-          python3 -m venv "$RUNNER_TEMP/lynx-venv"
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/lynx-venv"
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
 
@@ -223,15 +218,10 @@ jobs:
       - name: Enable pnpm
         run: corepack enable || npm install -g pnpm
 
-      - name: Install Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install Lynx Python dependencies
         run: |
           rm -rf "$RUNNER_TEMP/lynx-venv"
-          python3 -m venv "$RUNNER_TEMP/lynx-venv"
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/lynx-venv"
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
 
