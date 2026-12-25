@@ -21,7 +21,7 @@ use wayland_client::backend::{ObjectId, WaylandError};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_output::{self, WlOutput};
-use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
+use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
@@ -183,6 +183,7 @@ pub(crate) enum LayerShellInput {
         host_id: u64,
         dx: f64,
         dy: f64,
+        precise: bool,
     },
 }
 
@@ -240,6 +241,86 @@ impl OutputInfo {
     }
 }
 
+/// Standard Wayland / libinput logical scroll units per discrete wheel detent.
+pub(crate) const WAYLAND_WHEEL_DETENT_UNITS: f64 = 15.0;
+
+#[derive(Default)]
+struct PendingScroll {
+    dx: f64,
+    dy: f64,
+    discrete_x: i32,
+    discrete_y: i32,
+    source: Option<AxisSource>,
+    has_axis: bool,
+}
+
+impl PendingScroll {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn record_axis(&mut self, axis: Axis, value: f64) {
+        match axis {
+            Axis::VerticalScroll => self.dy += value,
+            Axis::HorizontalScroll => self.dx += value,
+            _ => return,
+        }
+        self.has_axis = true;
+    }
+
+    fn record_source(&mut self, source: AxisSource) {
+        self.source = Some(source);
+    }
+
+    fn record_discrete(&mut self, axis: Axis, discrete: i32) {
+        match axis {
+            Axis::VerticalScroll => self.discrete_y += discrete,
+            Axis::HorizontalScroll => self.discrete_x += discrete,
+            _ => {}
+        }
+    }
+
+    /// Drains the accumulated frame into a `LayerShellInput::Scroll` in Wayland
+    /// logical units (positive = down/right).
+    ///
+    /// Wayland guarantees `axis_discrete` is paired with `axis` in the same frame,
+    /// so prefer `dx`/`dy` even for discrete wheels (preserving high-res wheel
+    /// micro-steps and compositor `scroll_factor` settings) and fall back to
+    /// `discrete * WAYLAND_WHEEL_DETENT_UNITS` only when `axis` is zero.
+    fn take_scroll(&mut self, host_id: u64) -> Option<LayerShellInput> {
+        let pending = std::mem::take(self);
+        if !pending.has_axis && pending.discrete_x == 0 && pending.discrete_y == 0 {
+            return None;
+        }
+        let is_wheel = matches!(
+            pending.source,
+            Some(AxisSource::Wheel | AxisSource::WheelTilt)
+        ) || pending.discrete_x != 0
+            || pending.discrete_y != 0;
+        let precise = !is_wheel;
+        let dx = if pending.dx != 0.0 {
+            pending.dx
+        } else if pending.discrete_x != 0 {
+            f64::from(pending.discrete_x) * WAYLAND_WHEEL_DETENT_UNITS
+        } else {
+            0.0
+        };
+        let dy = if pending.dy != 0.0 {
+            pending.dy
+        } else if pending.discrete_y != 0 {
+            f64::from(pending.discrete_y) * WAYLAND_WHEEL_DETENT_UNITS
+        } else {
+            0.0
+        };
+        (dx != 0.0 || dy != 0.0).then_some(LayerShellInput::Scroll {
+            host_id,
+            dx,
+            dy,
+            precise,
+        })
+    }
+}
+
 struct LayerShellState {
     proxy: EventLoopProxy<LinuxEvent>,
     shm: Option<wl_shm::WlShm>,
@@ -259,6 +340,7 @@ struct LayerShellState {
     surface_to_host: HashMap<ObjectId, u64>,
     surfaces: HashMap<u64, SurfaceRecord>,
     pointer_host: Option<u64>,
+    pending_scroll: PendingScroll,
     outcome: DispatchOutcome,
 }
 
@@ -283,12 +365,23 @@ impl LayerShellState {
             surface_to_host: HashMap::new(),
             surfaces: HashMap::new(),
             pointer_host: None,
+            pending_scroll: PendingScroll::default(),
             outcome: DispatchOutcome::default(),
         }
     }
 
     fn take_outcome(&mut self) -> DispatchOutcome {
         std::mem::take(&mut self.outcome)
+    }
+
+    fn flush_scroll(&mut self) {
+        let Some(host_id) = self.pointer_host else {
+            self.pending_scroll.reset();
+            return;
+        };
+        if let Some(scroll) = self.pending_scroll.take_scroll(host_id) {
+            self.outcome.inputs.push(scroll);
+        }
     }
 
     fn recompute_surface_scale(&mut self, host_id: u64) {
@@ -752,6 +845,7 @@ impl LayerShellState {
     }
 
     fn release_pointer(&mut self) {
+        self.pending_scroll.reset();
         if let Some(host_id) = self.pointer_host.take() {
             self.outcome.inputs.push(LayerShellInput::Leave { host_id });
         }
@@ -865,7 +959,7 @@ impl Dispatch<WlKeyboard, ()> for LayerShellState {
 impl Dispatch<WlPointer, ()> for LayerShellState {
     fn event(
         state: &mut Self,
-        _pointer: &WlPointer,
+        pointer: &WlPointer,
         event: wl_pointer::Event,
         _data: &(),
         _conn: &Connection,
@@ -880,6 +974,7 @@ impl Dispatch<WlPointer, ()> for LayerShellState {
             } => {
                 if let Some(&host_id) = state.surface_to_host.get(&surface.id()) {
                     state.pointer_host = Some(host_id);
+                    state.pending_scroll.reset();
                     state.outcome.inputs.push(LayerShellInput::Enter {
                         host_id,
                         x: surface_x,
@@ -892,6 +987,7 @@ impl Dispatch<WlPointer, ()> for LayerShellState {
                     && state.pointer_host == Some(host_id)
                 {
                     state.pointer_host = None;
+                    state.pending_scroll.reset();
                     state
                         .outcome
                         .inputs
@@ -930,21 +1026,34 @@ impl Dispatch<WlPointer, ()> for LayerShellState {
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
-                if let Some(host_id) = state.pointer_host
+                if state.pointer_host.is_some()
                     && let WEnum::Value(axis) = axis
                 {
-                    let (dx, dy) = match axis {
-                        Axis::VerticalScroll => (0.0, value),
-                        Axis::HorizontalScroll => (value, 0.0),
-                        _ => (0.0, 0.0),
-                    };
-                    if dx != 0.0 || dy != 0.0 {
-                        state
-                            .outcome
-                            .inputs
-                            .push(LayerShellInput::Scroll { host_id, dx, dy });
+                    state.pending_scroll.record_axis(axis, value);
+                    if pointer.version() < 5 {
+                        state.flush_scroll();
                     }
                 }
+            }
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(source),
+            } => {
+                if state.pointer_host.is_some() {
+                    state.pending_scroll.record_source(source);
+                }
+            }
+            // Note: `wl_seat` is currently bound at v5 max; bumping it to v8+
+            // requires handling `wl_pointer::Event::AxisValue120` here as well.
+            wl_pointer::Event::AxisDiscrete {
+                axis: WEnum::Value(axis),
+                discrete,
+            } => {
+                if state.pointer_host.is_some() {
+                    state.pending_scroll.record_discrete(axis, discrete);
+                }
+            }
+            wl_pointer::Event::Frame => {
+                state.flush_scroll();
             }
             _ => {}
         }
@@ -1599,6 +1708,7 @@ impl LayerShellSession {
         self.state.surface_to_host.remove(surface_id);
         if self.state.pointer_host == Some(host_id) {
             self.state.pointer_host = None;
+            self.state.pending_scroll.reset();
         }
     }
 
@@ -1954,5 +2064,130 @@ mod tests {
             )),
             (Anchor::Bottom | Anchor::Right, (0, 0, 0, 0))
         );
+    }
+
+    #[test]
+    fn pending_scroll_discrete_wheel_preserves_axis_units_and_scroll_factor() {
+        let mut pending = PendingScroll::default();
+        pending.record_source(AxisSource::Wheel);
+        pending.record_axis(Axis::VerticalScroll, 15.0);
+        pending.record_discrete(Axis::VerticalScroll, 1);
+        assert!(matches!(
+            pending.take_scroll(7),
+            Some(LayerShellInput::Scroll {
+                host_id: 7,
+                dx,
+                dy,
+                precise: false,
+            }) if dx == 0.0 && dy == 15.0
+        ));
+        assert!(pending.take_scroll(7).is_none());
+
+        // Compositor-configured scroll_factor (e.g. 2x -> 30.0 per detent) is preserved.
+        pending.record_source(AxisSource::Wheel);
+        pending.record_axis(Axis::VerticalScroll, 30.0);
+        pending.record_discrete(Axis::VerticalScroll, 1);
+        assert!(matches!(
+            pending.take_scroll(7),
+            Some(LayerShellInput::Scroll {
+                host_id: 7,
+                dx,
+                dy,
+                precise: false,
+            }) if dx == 0.0 && dy == 30.0
+        ));
+
+        // Fallback when axis value is zero but discrete step is reported.
+        pending.record_discrete(Axis::VerticalScroll, -1);
+        assert!(matches!(
+            pending.take_scroll(7),
+            Some(LayerShellInput::Scroll {
+                host_id: 7,
+                dx,
+                dy,
+                precise: false,
+            }) if dx == 0.0 && dy == -WAYLAND_WHEEL_DETENT_UNITS
+        ));
+    }
+
+    #[test]
+    fn pending_scroll_high_res_wheel_does_not_double_count_on_detent_frame() {
+        let mut pending = PendingScroll::default();
+        let mut total = 0.0;
+        for step in 0..4 {
+            pending.record_source(AxisSource::Wheel);
+            pending.record_axis(Axis::VerticalScroll, 3.75);
+            if step == 3 {
+                pending.record_discrete(Axis::VerticalScroll, 1);
+            }
+            let Some(LayerShellInput::Scroll { dy, precise, .. }) = pending.take_scroll(1) else {
+                panic!("expected scroll event on micro-step {step}");
+            };
+            assert!(!precise);
+            assert_eq!(dy, 3.75);
+            total += dy;
+        }
+        assert_eq!(total, WAYLAND_WHEEL_DETENT_UNITS);
+    }
+
+    #[test]
+    fn pending_scroll_touchpad_combined_axes_and_v4_fallback() {
+        let mut pending = PendingScroll::default();
+        pending.record_source(AxisSource::Finger);
+        pending.record_axis(Axis::HorizontalScroll, -4.5);
+        pending.record_axis(Axis::VerticalScroll, 12.25);
+        assert!(matches!(
+            pending.take_scroll(3),
+            Some(LayerShellInput::Scroll {
+                host_id: 3,
+                dx,
+                dy,
+                precise: true,
+            }) if dx == -4.5 && dy == 12.25
+        ));
+
+        // Continuous source is also precise.
+        pending.record_source(AxisSource::Continuous);
+        pending.record_axis(Axis::VerticalScroll, 6.0);
+        assert!(matches!(
+            pending.take_scroll(3),
+            Some(LayerShellInput::Scroll {
+                dy,
+                precise: true,
+                ..
+            }) if dy == 6.0
+        ));
+
+        // v1-v4 servers emit Axis without AxisSource or Frame; immediate flush stays precise.
+        pending.record_axis(Axis::VerticalScroll, 10.0);
+        assert!(matches!(
+            pending.take_scroll(3),
+            Some(LayerShellInput::Scroll {
+                dy,
+                precise: true,
+                ..
+            }) if dy == 10.0
+        ));
+    }
+
+    #[test]
+    fn pending_scroll_reset_clears_partial_frame_state() {
+        let mut pending = PendingScroll::default();
+        pending.record_source(AxisSource::Wheel);
+        pending.record_discrete(Axis::VerticalScroll, 1);
+        pending.reset();
+        assert!(pending.take_scroll(5).is_none());
+
+        // Subsequent touchpad scroll must not inherit stale wheel source/discrete state.
+        pending.record_source(AxisSource::Finger);
+        pending.record_axis(Axis::VerticalScroll, 2.5);
+        assert!(matches!(
+            pending.take_scroll(5),
+            Some(LayerShellInput::Scroll {
+                dy,
+                precise: true,
+                ..
+            }) if dy == 2.5
+        ));
     }
 }
