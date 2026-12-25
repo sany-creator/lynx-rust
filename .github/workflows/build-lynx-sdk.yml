@@ -154,7 +154,11 @@ jobs:
           submodules: false
 
       - name: Initialize third_party/lynx submodule
-        run: git submodule update --init --depth 1 third_party/lynx
+        run: |
+          git submodule update --init --force --depth 1 third_party/lynx
+          git -C third_party/lynx reset --hard
+          git -C third_party/lynx clean -fd
+          rm -rf third_party/lynx/out/clay_macos
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -164,8 +168,14 @@ jobs:
       - name: Enable pnpm
         run: corepack enable || npm install -g pnpm
 
+      - name: Install Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Install Lynx Python dependencies
         run: |
+          rm -rf "$RUNNER_TEMP/lynx-venv"
           python3 -m venv "$RUNNER_TEMP/lynx-venv"
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
@@ -199,7 +209,11 @@ jobs:
           submodules: false
 
       - name: Initialize third_party/lynx submodule
-        run: git submodule update --init --depth 1 third_party/lynx
+        run: |
+          git submodule update --init --force --depth 1 third_party/lynx
+          git -C third_party/lynx reset --hard
+          git -C third_party/lynx clean -fd
+          rm -rf third_party/lynx/out/clay_macos
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -209,8 +223,14 @@ jobs:
       - name: Enable pnpm
         run: corepack enable || npm install -g pnpm
 
+      - name: Install Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Install Lynx Python dependencies
         run: |
+          rm -rf "$RUNNER_TEMP/lynx-venv"
           python3 -m venv "$RUNNER_TEMP/lynx-venv"
           "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
           echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
