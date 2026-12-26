@@ -1,20 +1,15 @@
 # Android Example (`arm64-v8a`)
 
-Standalone Android demo APK hosting both static Dioxus apps (`lynx-dioxus-calculator`, `lynx-window-modal-demo`) and dynamic WAMR `.wasm` modules through `lynx-host` and `lynx-android-bridge`.
+Standalone Android demo APK hosting both static Dioxus apps (`lynx-dioxus-calculator`, `lynx-window-modal-demo`) and dynamic `.wasm` modules through `lynx-host`, `lynx-wasm` (`wasmi`), and `lynx-android-bridge`.
 
 ## Prerequisites
 
 - JDK 11
 - Android SDK platform 33 & Build-Tools `33.0.1`
 - Android NDK r23+ (`25.2.9519653` recommended; set `ANDROID_NDK_HOME` or install under `$ANDROID_HOME/ndk/`)
-- CMake 3.22+
 - Rust targets:
   ```bash
   rustup target add wasm32-unknown-unknown aarch64-linux-android
-  ```
-- Lightweight WAMR submodule (no need to initialize `third_party/lynx`):
-  ```bash
-  git submodule update --init --depth 1 third_party/wasm-micro-runtime
   ```
 
 ## Build APK

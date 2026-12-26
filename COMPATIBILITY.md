@@ -45,8 +45,8 @@ The stock and native products are separate at the same pinned revision:
 
 The native product excludes the stock JavaScript runtime, Quick/PrimJS, NAPI,
 V8, LynxJSSDK, and a standalone Wasm runtime. The example APK packages the
-native renderer, the WAMR bridge, and the Rust bridge library; no guest `.wasm`
-is bundled. `examples/android` is `arm64-v8a` only.
+native renderer and the Rust bridge library (including the embedded pure-Rust
+`wasmi` runtime). `examples/android` is `arm64-v8a` only.
 
 ## Platform artifacts
 

@@ -106,7 +106,7 @@ pub mod desktop {
         let started = Instant::now();
         let bytes = fetch_wasm(source)?;
         let byte_len = bytes.len();
-        // open() may just enqueue the request. Report success only after WAMR mounts the guest.
+        // open() may just enqueue the request. Report success only after the Wasm guest mounts.
         let (tx, rx) = std::sync::mpsc::channel();
         host.open(
             crate::guest_window_config(source),

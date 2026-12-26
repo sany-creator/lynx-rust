@@ -59,7 +59,7 @@ class LauncherActivity : Activity() {
                 setOnClickListener { nativeOpenCalculator() }
             }, buttonLayout(padding / 2))
             addView(Button(this@LauncherActivity).apply {
-                text = "Open Dynamic Calculator (WAMR Wasm)"
+                text = "Open Dynamic Calculator (Wasm)"
                 setOnClickListener {
                     val bytes = assets.open("calculator.wasm").use { it.readBytes() }
                     nativeOpenWasm(bytes)

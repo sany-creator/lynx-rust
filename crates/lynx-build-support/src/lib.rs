@@ -1,4 +1,4 @@
-//! Shared native-artifact build helpers used by `lynx-host`, `lynx-css-build`, `lynx-wasm`,
+//! Shared native-artifact build helpers used by `lynx-host`, `lynx-css-build`,
 //! and `xtask`.
 //!
 //! Centralizes environment flags (`LYNX_OFFLINE`, `LYNX_CACHE_DIR`), SDK artifact resolution,

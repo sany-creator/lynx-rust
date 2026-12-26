@@ -20,14 +20,18 @@ use lynx_renderer::{
 };
 use wasmi::{
     Caller, Config, Engine, ExternType, Func, Linker, Memory, Module, Store, TypedFunc, Val,
+    ValType,
 };
 
 /// Runtime sizing options for a Wasm guest instance.
+///
+/// Kept as advisory hints for API compatibility; the pure-Rust `wasmi` backend uses its own
+/// managed stack and linear memory growth.
 #[derive(Clone, Copy, Debug)]
 pub struct WasmOptions {
-    /// Wasm operand stack size in bytes (default: 256 KiB).
+    /// Advisory Wasm operand stack size hint in bytes (default: 256 KiB).
     pub stack_size: u32,
-    /// Auxiliary heap size hint in bytes (default: 1 MiB).
+    /// Advisory auxiliary heap size hint in bytes (default: 1 MiB).
     pub heap_size: u32,
 }
 
@@ -131,6 +135,7 @@ impl HostState {
 pub struct WasmHandler {
     store: Store<HostState>,
     memory: Option<Memory>,
+    mounted: bool,
     fn_alloc: TypedFunc<u32, u32>,
     fn_dealloc: TypedFunc<(u32, u32), ()>,
     fn_on_dom_event: Func,
@@ -259,6 +264,33 @@ impl WasmHandler {
         let fn_on_dom_event = instance
             .get_func(&store, wasm_abi::EXPORT_ON_DOM_EVENT)
             .ok_or_else(|| missing_export(wasm_abi::EXPORT_ON_DOM_EVENT))?;
+        const EXPECTED_DOM_EVENT_PARAMS: &[ValType] = &[
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+        ];
+        let dom_event_ty = fn_on_dom_event.ty(&store);
+        if dom_event_ty.params() != EXPECTED_DOM_EVENT_PARAMS
+            || dom_event_ty.results() != [ValType::I32]
+        {
+            return Err(Error::new(
+                Status::Unsupported,
+                format!(
+                    "wasm guest export `{}` has an incompatible signature",
+                    wasm_abi::EXPORT_ON_DOM_EVENT
+                ),
+            ));
+        }
         let fn_on_invoke_result = instance
             .get_typed_func::<(u64, u32, u32, u32, u32, u32), u32>(
                 &store,
@@ -275,6 +307,7 @@ impl WasmHandler {
         let mut handler = Self {
             store,
             memory,
+            mounted: false,
             fn_alloc,
             fn_dealloc,
             fn_on_dom_event,
@@ -299,6 +332,7 @@ impl WasmHandler {
                 format!("wasm guest mount failed with status {status}"),
             ));
         }
+        handler.mounted = true;
 
         Ok(handler)
     }
@@ -376,14 +410,13 @@ impl WasmHandler {
         if len == 0 {
             return Ok((0, 0));
         }
-        let ptr = self.guest_alloc(len)?;
         let Some(memory) = self.memory else {
-            self.guest_dealloc(ptr, len);
             return Err(Error::new(
                 Status::HostError,
                 "wasm guest does not export linear memory",
             ));
         };
+        let ptr = self.guest_alloc(len)?;
         if memory.write(&mut self.store, ptr as usize, bytes).is_err() {
             self.guest_dealloc(ptr, len);
             return Err(Error::new(
@@ -564,7 +597,9 @@ impl Handler for WasmHandler {
 
 impl Drop for WasmHandler {
     fn drop(&mut self) {
-        let _ = self.fn_unmount.call(&mut self.store, ());
+        if self.mounted {
+            let _ = self.fn_unmount.call(&mut self.store, ());
+        }
     }
 }
 
@@ -609,6 +644,20 @@ fn read_bytes(mem: &[u8], ptr: u32, len: u32) -> Result<&[u8], u32> {
 fn read_str(mem: &[u8], ptr: u32, len: u32) -> Result<&str, u32> {
     let bytes = read_bytes(mem, ptr, len)?;
     std::str::from_utf8(bytes).map_err(|_| sys::LYNX_STATUS_INVALID_ARGUMENT)
+}
+
+fn check_out_range(mem: &[u8], ptr: u32, len: usize) -> Result<(), u32> {
+    if ptr == 0 {
+        return Err(sys::LYNX_STATUS_INVALID_ARGUMENT);
+    }
+    let start = ptr as usize;
+    let end = start
+        .checked_add(len)
+        .ok_or(sys::LYNX_STATUS_INVALID_ARGUMENT)?;
+    if end > mem.len() {
+        return Err(sys::LYNX_STATUS_INVALID_ARGUMENT);
+    }
+    Ok(())
 }
 
 fn write_bytes(mem: &mut [u8], ptr: u32, bytes: &[u8]) -> Result<(), u32> {
@@ -698,6 +747,9 @@ fn register_host_imports(linker: &mut Linker<HostState>) -> Result<(), Error> {
                     return sys::LYNX_STATUS_INVALID_ARGUMENT;
                 };
                 let (mem, host) = memory.data_and_store_mut(&mut caller);
+                if let Err(code) = check_out_range(mem, out_sign, 4) {
+                    return code;
+                }
                 let tag = match read_str(mem, tag_ptr, tag_len) {
                     Ok(s) => s,
                     Err(code) => return code,
@@ -729,6 +781,9 @@ fn register_host_imports(linker: &mut Linker<HostState>) -> Result<(), Error> {
                     return sys::LYNX_STATUS_INVALID_ARGUMENT;
                 };
                 let (mem, host) = memory.data_and_store_mut(&mut caller);
+                if let Err(code) = check_out_range(mem, out_sign, 4) {
+                    return code;
+                }
                 let text = match read_str(mem, text_ptr, text_len) {
                     Ok(s) => s,
                     Err(code) => return code,
@@ -956,6 +1011,9 @@ fn register_host_imports(linker: &mut Linker<HostState>) -> Result<(), Error> {
                     return sys::LYNX_STATUS_INVALID_ARGUMENT;
                 };
                 let (mem, host) = memory.data_and_store_mut(&mut caller);
+                if let Err(code) = check_out_range(mem, out_id, 4) {
+                    return code;
+                }
                 let ct = match read_str(mem, ct_ptr, ct_len) {
                     Ok(s) => s,
                     Err(code) => return code,
@@ -1013,6 +1071,9 @@ fn register_host_imports(linker: &mut Linker<HostState>) -> Result<(), Error> {
                     return sys::LYNX_STATUS_INVALID_ARGUMENT;
                 };
                 let (mem, host) = memory.data_and_store_mut(&mut caller);
+                if let Err(code) = check_out_range(mem, out_id, 4) {
+                    return code;
+                }
                 let name = match read_str(mem, name_ptr, name_len) {
                     Ok(s) => s,
                     Err(code) => return code,
@@ -1196,7 +1257,6 @@ fn register_host_imports(linker: &mut Linker<HostState>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmi::ValType;
 
     fn val_type_code(ty: ValType) -> char {
         match ty {

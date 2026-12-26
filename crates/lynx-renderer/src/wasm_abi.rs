@@ -39,7 +39,7 @@ pub const IMPORT_MODULE: &str = "lynx_renderer";
 /// Sentinel `val_tag` instructing `set_attribute` / `set_style` to remove / reset the key.
 pub const VALUE_TAG_REMOVE: u32 = u32::MAX;
 
-/// Required host imports: `(import_name, WAMR signature)` in registration order.
+/// Required host imports: `(import_name, Wasm signature)` in registration order.
 ///
 /// Both the host symbol registration table and guest-side `extern "C"` declarations must be
 /// kept in sync with this contract table (verified by tests). Within an `ABI_VERSION_MAJOR`

@@ -47,7 +47,7 @@ fn main() {
 /// - `view` / `layout` / `text` / `scroll` / `css` / `animation` / `image` → opens Explorer on
 ///   that showcase page; `image` also accepts an optional second argument as the initial image URL.
 /// - Any other argument → treated as a `.wasm` file path or `http(s)://` / `file://` URL and
-///   launched directly in a standalone WAMR window.
+///   launched directly in a standalone Wasm window.
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_cli_args(args: &[String]) -> CliAction {
     let Some(first) = args.first() else {
