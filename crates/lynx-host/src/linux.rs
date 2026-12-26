@@ -141,7 +141,8 @@ const LYNX_LOG_WARNING: c_int = 3;
 const LYNX_LOG_ERROR: c_int = 4;
 const LYNX_LOG_FATAL: c_int = 5;
 
-const SCROLL_LINE_PIXELS: f64 = 40.0;
+/// Logical pixels per discrete mouse wheel detent (aligned with Chromium / Clay desktop defaults).
+const SCROLL_LINE_PIXELS: f64 = 100.0;
 const MAX_TASKS_PER_TICK: usize = 1024;
 
 type ViewBuilderCreateFn = unsafe extern "C" fn() -> *mut LynxViewBuilderOpaque;
@@ -1675,12 +1676,13 @@ impl MountedLynxView {
         self.send_pointer(dylib, self.make_pointer_event(phase));
     }
 
+    /// Dispatches a Clay scroll pointer event using Clay's positive-down/right convention.
     fn scroll(&mut self, dylib: &LynxDylib, dx: f64, dy: f64, precise: bool) {
         self.ensure_pointer_added(dylib);
         let mut ev = self.make_pointer_event(self.motion_phase());
         ev.signal_kind = K_POINTER_SIGNAL_KIND_SCROLL;
-        ev.scroll_delta_x = -dx;
-        ev.scroll_delta_y = -dy;
+        ev.scroll_delta_x = dx;
+        ev.scroll_delta_y = dy;
         ev.is_precise_scroll = usize::from(precise);
         self.send_pointer(dylib, ev);
     }
@@ -1741,13 +1743,22 @@ impl MountedLynxView {
                 pressed,
                 ..
             } => self.pointer_button(dylib, button_mask, pressed),
-            LayerShellInput::Scroll { dx, dy, .. } => {
+            LayerShellInput::Scroll {
+                dx, dy, precise, ..
+            } => {
                 if dy != 0.0
                     && let Some(callback) = &self.on_input
                 {
                     callback(crate::WindowInput::Scroll(dy));
                 }
-                self.scroll(dylib, dx * self.scale, dy * self.scale, true)
+                let clay_scale = if precise {
+                    self.scale
+                } else {
+                    self.scale
+                        * (SCROLL_LINE_PIXELS
+                            / crate::linux_layer_shell::WAYLAND_WHEEL_DETENT_UNITS)
+                };
+                self.scroll(dylib, dx * clay_scale, dy * clay_scale, precise)
             }
         }
     }
@@ -2930,11 +2941,11 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 MouseScrollDelta::LineDelta(x, y) => view.scroll(
                     &dylib,
-                    x as f64 * SCROLL_LINE_PIXELS * view.scale,
-                    y as f64 * SCROLL_LINE_PIXELS * view.scale,
+                    -(x as f64) * SCROLL_LINE_PIXELS * view.scale,
+                    -(y as f64) * SCROLL_LINE_PIXELS * view.scale,
                     false,
                 ),
-                MouseScrollDelta::PixelDelta(pos) => view.scroll(&dylib, pos.x, pos.y, true),
+                MouseScrollDelta::PixelDelta(pos) => view.scroll(&dylib, -pos.x, -pos.y, true),
             },
             WindowEvent::KeyboardInput { event, .. } => {
                 let consumed = consume_editor_key(
