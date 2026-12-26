@@ -156,9 +156,9 @@ that would shape any extension to this contract.
 | **Core (Safe)** | [`crates/lynx-renderer`](../crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](../crates/lynx-renderer/README.md) |
 | **DOM Bridge** | [`crates/lynx-dom`](../crates/lynx-dom) | Framework-agnostic tag/event/UA mappings and `DomBridge` consolidated `NodeState` bookkeeping | — |
 | **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`); desktop backends guarantee first-frame-direct window reveal | [Host README](../crates/lynx-host/README.md) |
-| **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy, WAMR cache support | — |
+| **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy | — |
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
-| **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | WAMR Fast-Interp runtime (`WasmApp`, `WasmHandler`) | — |
+| **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | Pure-Rust `wasmi` runtime (`WasmApp`, `WasmHandler`) | — |
 | **CSS Tooling** | [`crates/lynx-css-build`](../crates/lynx-css-build), [`tools/lynx-stylist-cssc`](../tools/lynx-stylist-cssc) | Build-time compiler for Lynx binary CSS fragments | [LYNX_CSSC.md](../LYNX_CSSC.md) |
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux, Windows & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
 | **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `dialect-demo`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
@@ -197,7 +197,7 @@ The canonical list is always [`patches/lynx/series`](../patches/lynx/series); up
 
 - On changes to `third_party/lynx`, `patches/lynx/`, or `patches/lynx-buildroot/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
 - `crates/lynx-build-support/src/sdk.rs` is the single source of truth for the pinned `DEFAULT_SDK_TAG` and release SHA-256 checksums for all desktop runtimes, `lynx-cssc` host compilers, and the Android runtime. `lynx-host`, `lynx-css-build`, `xtask`, and `examples/android` (via `cargo xtask fetch-sdk`) all resolve and fetch through it.
-- Inside this repository, `.cargo/config.toml` sets `LYNX_CACHE_DIR` to `.deps` so all build scripts share one `.deps/lynx-sdk/<TAG>/` cache. Standalone crates.io applications default to Cargo's `$OUT_DIR/lynx-sdk/<TAG>/` and can optionally set `LYNX_CACHE_DIR` to share one cache across multiple crates or projects. Set `LYNX_SDK_NO_AUTO_FETCH=1` or `LYNX_OFFLINE=1` / `CARGO_NET_OFFLINE=1` to disable network access, or override individual artifacts with `LYNX_DYLIB_PATH`, `LYNX_ICU_DATA_PATH`, and `LYNX_CSSC`. `lynx-wasm` caches built `libiwasm.a` per WAMR revision/target under `$LYNX_CACHE_DIR/wamr/` (or `$OUT_DIR/native-deps/wamr/`) and accepts a prebuilt `LYNX_WAMR_LIB_DIR` / `LYNX_WAMR_CACHE_DIR` override.
+- Inside this repository, `.cargo/config.toml` sets `LYNX_CACHE_DIR` to `.deps` so all build scripts share one `.deps/lynx-sdk/<TAG>/` cache. Standalone crates.io applications default to Cargo's `$OUT_DIR/lynx-sdk/<TAG>/` and can optionally set `LYNX_CACHE_DIR` to share one cache across multiple crates or projects. Set `LYNX_SDK_NO_AUTO_FETCH=1` or `LYNX_OFFLINE=1` / `CARGO_NET_OFFLINE=1` to disable network access, or override individual artifacts with `LYNX_DYLIB_PATH`, `LYNX_ICU_DATA_PATH`, and `LYNX_CSSC`.
 - `scripts/check-architecture.sh` enforces crate dependency boundaries (run as part of `scripts/verify.sh`), and `crates/lynx-renderer-sys/tests/header_layout.rs` compiles a C probe against `include/lynx_renderer.h` to catch Rust FFI layout/constant drift.
 - The `xtask` crate plus `.cargo/config.toml` aliases (`cargo package-macos` / `cargo xtask package-macos`) assemble a self-contained macOS `.app` bundle (`Contents/MacOS/<binary>`, `Contents/Frameworks/libLynx.dylib`, `Contents/Resources/icudtl.dat`, ad-hoc signed by default). The macOS loader already prefers `Contents/Frameworks/libLynx.dylib` and `Contents/Resources/icudtl.dat`, so bundled apps run without the repository or `.deps` cache.
 - To build the SDK locally:
@@ -210,13 +210,7 @@ Windows SDK builds are assembled into `.deps/lynx-sdk/<TAG>/windows/{lynx.dll,ic
 
 ## Contributing & Running Tests
 
-If you cloned without `--recursive`, initialize only the lightweight WAMR submodule (no need to initialize `third_party/lynx`):
-
-```bash
-git submodule update --init --depth 1 third_party/wasm-micro-runtime
-```
-
-All Core, DSL, CSS, and WAMR integration tests run against the pure-Rust in-memory `MockHost` without requiring a local LynxEngine build:
+All Core, DSL, CSS, and Wasm integration tests run against the pure-Rust in-memory `MockHost` without requiring any submodules or local LynxEngine build:
 
 ```bash
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release

@@ -15,7 +15,7 @@ English | [简体中文](README.zh-CN.md)
 - **Write UI in idiomatic Rust (`rsx!` + hooks)** — Powered by Dioxus 0.7 (`use_signal`, `use_memo`, `use_effect`, standard HTML elements, CSS inline styles & compiled stylesheets).
 - **Native performance, zero JS overhead** — Drives LynxEngine's native Fiber element tree and Clay / Android native rendering pipeline directly, with no JS engine and no shadow DOM.
 - **Zero local engine setup** — Prebuilt LynxEngine SDKs are downloaded automatically on your first `cargo run`.
-- **Static native + Dynamic Wasm** — Compile your UI directly into the binary, or compile the exact same Dioxus code to `wasm32` and hot-load it via embedded WAMR.
+- **Static native + Dynamic Wasm** — Compile your UI directly into the binary, or compile the exact same Dioxus code to `wasm32` and hot-load it via embedded `wasmi`.
 - **Cross-platform windows & modals** — Open windows, floating dialogs, and attached sheets across macOS, Linux, Windows, and Android through one unified API (`lynx-host`).
 
 ## Quick Start
@@ -136,12 +136,11 @@ fn main() {
 
 ## Try the Examples
 
-Clone the repo (no need to initialize `third_party/lynx`):
+Clone the repo (no submodules required):
 
 ```bash
 git clone https://github.com/sany-creator/lynx-rust.git
 cd lynx-rust
-git submodule update --init --depth 1 third_party/wasm-micro-runtime
 ```
 
 Linux applications using `lynx-host` link against libxkbcommon for Wayland
@@ -157,7 +156,7 @@ cargo run -p lynx-window-modal-demo
 # Static Dioxus calculator
 cargo run -p lynx-dioxus-calculator
 
-# Dynamic Wasm calculator via WAMR (local path or http(s):// URL)
+# Dynamic Wasm calculator via wasmi (local path or http(s):// URL)
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-explorer -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
@@ -197,7 +196,7 @@ cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" -
 Rather than embedding a JS engine or serializing a virtual DOM over a bridge, `lynx-rust` connects Rust directly to LynxEngine's Fiber element tree through a minimal 20-primitive C ABI:
 
 - **Direct mutations**: Dioxus `WriteMutations` calls LynxEngine element primitives (`create_element`, `set_style`, `add_event_listener`, `flush`, …) directly using LynxEngine's native `SignId` — no shadow DOM and no intermediate command batch.
-- **Unified hosting**: Both static `DioxusApp` and dynamic `WasmApp` (running inside WAMR Fast-Interp) implement the same `Mountable` trait, so `lynx-host` mounts and hot-replaces them identically across platforms.
+- **Unified hosting**: Both static `DioxusApp` and dynamic `WasmApp` (running inside pure-Rust `wasmi`) implement the same `Mountable` trait, so `lynx-host` mounts and hot-replaces them identically across platforms.
 
 For the full layer diagram, crate boundaries, C ABI spec, and LynxEngine patch workflow, see:
 

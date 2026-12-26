@@ -134,7 +134,7 @@ pub fn Settings() -> Element {
                     InfoRow { label: "Target".to_owned(), value: target.to_owned() }
                     InfoRow { label: "Renderer".to_owned(), value: "LynxEngine Clay".to_owned() }
                     InfoRow { label: "UI DSL".to_owned(), value: "Dioxus 0.7".to_owned() }
-                    InfoRow { label: "Wasm Engine".to_owned(), value: "WAMR Fast-Interp".to_owned() }
+                    InfoRow { label: "Wasm Engine".to_owned(), value: "wasmi".to_owned() }
                     InfoRow { label: "JS Runtime".to_owned(), value: "Disabled (Zero JS)".to_owned() }
                 }
 

@@ -30,9 +30,6 @@ jobs:
         with:
           submodules: false
 
-      - name: Check out WAMR submodule for lynx-wasm
-        run: git submodule update --init --depth 1 third_party/wasm-micro-runtime
-
       - name: Install Linux host dependencies
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
 

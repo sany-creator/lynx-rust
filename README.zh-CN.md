@@ -15,7 +15,7 @@
 - **纯 Rust 声明式开发（`rsx!` + Hooks）** — 基于 Dioxus 0.7，直接编写 `use_signal` / `use_memo` / `use_effect`、标准元素标签、内联样式与编译期 CSS。
 - **原生性能、无 JS 运行时** — 直接驱动 LynxEngine 原生 Fiber 节点引擎与 Clay / Android 原生渲染管线，无 Shadow DOM、无中间指令序列化。
 - **开箱即用，无需本地编译引擎** — 首次执行 `cargo run` 自动从 GitHub Releases 拉取匹配的预编译 LynxEngine SDK。
-- **静态原生 + 动态 Wasm 双模式** — 同一份 Dioxus 页面代码既可静态编进二进制，也可编译为 `wasm32` 通过内置 WAMR 动态加载与热替换。
+- **静态原生 + 动态 Wasm 双模式** — 同一份 Dioxus 页面代码既可静态编进二进制，也可编译为 `wasm32` 通过内置纯 Rust `wasmi` 动态加载与热替换。
 - **跨平台多窗口与弹窗** — 通过统一的 `lynx-host` 接口，在 macOS、Linux、Windows 与 Android 上打开多窗口、Dialog 与 Sheet。
 
 ## 快速开始
@@ -136,12 +136,11 @@ fn main() {
 
 ## 运行仓库示例
 
-克隆仓库（无需初始化 `third_party/lynx`）：
+克隆仓库（无需初始化任何子模块）：
 
 ```bash
 git clone https://github.com/sany-creator/lynx-rust.git
 cd lynx-rust
-git submodule update --init --depth 1 third_party/wasm-micro-runtime
 ```
 
 运行桌面端示例（macOS / Linux / Windows）：
@@ -156,7 +155,7 @@ cargo run -p lynx-dialect-demo
 # 静态编译 Dioxus 计算器
 cargo run -p lynx-dioxus-calculator
 
-# WAMR 动态加载 Wasm 计算器（支持本地路径或 http(s):// URL）
+# wasmi 动态加载 Wasm 计算器（支持本地路径或 http(s):// URL）
 cargo build -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release
 cargo run -p lynx-explorer -- target/wasm32-unknown-unknown/release/lynx_dioxus_calculator.wasm
 
@@ -196,7 +195,7 @@ cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" -
 `lynx-rust` 不嵌入 JS 引擎，也不在跨语言边界上做虚拟 DOM 批处理序列化，而是通过极简的 20 原语 C ABI 将 Rust 直接接到 LynxEngine 的 Fiber 节点引擎上：
 
 - **直连操作**：Dioxus 的 `WriteMutations` 直接调用 LynxEngine 节点原语（`create_element`、`set_style`、`add_event_listener`、`flush` 等），以 LynxEngine 原生 `SignId` 作为唯一数据源，无 Shadow DOM 副本。
-- **静/动统一挂载**：静态编译的 `DioxusApp` 与运行在 WAMR Fast-Interp 中的动态 `WasmApp` 实现同一个 `Mountable` trait，由 `lynx-host` 在各端以完全一致的方式挂载和热替换。
+- **静/动统一挂载**：静态编译的 `DioxusApp` 与运行在纯 Rust `wasmi` 中的动态 `WasmApp` 实现同一个 `Mountable` trait，由 `lynx-host` 在各端以完全一致的方式挂载和热替换。
 
 如需了解完整分层架构、Crate 边界、20 原语 C ABI 规范、LynxEngine 补丁维护与本地测试方式，请参阅：
 

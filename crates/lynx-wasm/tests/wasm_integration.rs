@@ -158,7 +158,7 @@ fn repeated_mount_and_destroy_cycles_are_stable() {
     let api = MockHost::api();
 
     for cycle in 0..4 {
-        // Alternate hosts to exercise WAMR thread environment reuse and teardown.
+        // Alternate hosts to exercise Wasm instance creation and teardown.
         let host = if cycle % 2 == 0 {
             &first_host
         } else {

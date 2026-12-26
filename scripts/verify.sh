@@ -7,7 +7,6 @@ readonly ROOT_DIR
 readonly LYNX_SHA="fb3beae2f0d2f7e536b686fb551f1d4723d14eef"
 readonly LYNX_PATCH_DIR="$ROOT_DIR/patches/lynx"
 readonly BUILDROOT_PATCH_DIR="$ROOT_DIR/patches/lynx-buildroot"
-readonly WAMR_SHA="25bd7eb63e828e4bd242cc9b38d260b4b31c6605"
 readonly SCRIPTS=(
   "$ROOT_DIR/scripts/android-build-utils.sh"
   "$ROOT_DIR/scripts/build-lynx-sdk.sh"
@@ -22,7 +21,7 @@ readonly SCRIPTS=(
 )
 
 verify_submodules_and_locks() {
-  local gitlink lynx_url wamr_gitlink wamr_url
+  local gitlink lynx_url
 
   gitlink="$(git -C "$ROOT_DIR" ls-files --stage -- third_party/lynx)"
   [[ "$gitlink" == "160000 $LYNX_SHA 0"$'\t'"third_party/lynx" ]] || {
@@ -32,17 +31,6 @@ verify_submodules_and_locks() {
   lynx_url="$(git config -f "$ROOT_DIR/.gitmodules" --get submodule.third_party/lynx.url)"
   [[ "$lynx_url" == "https://github.com/lynx-family/lynx.git" ]] || {
     printf 'verify: unexpected Lynx submodule URL: %s\n' "$lynx_url" >&2
-    return 1
-  }
-
-  wamr_gitlink="$(git -C "$ROOT_DIR" ls-files --stage -- third_party/wasm-micro-runtime)"
-  [[ "$wamr_gitlink" == "160000 $WAMR_SHA 0"$'\t'"third_party/wasm-micro-runtime" ]] || {
-    printf 'verify: WAMR gitlink does not match %s (got: %s)\n' "$WAMR_SHA" "$wamr_gitlink" >&2
-    return 1
-  }
-  wamr_url="$(git config -f "$ROOT_DIR/.gitmodules" --get submodule.third_party/wasm-micro-runtime.url)"
-  [[ "$wamr_url" == "https://github.com/bytecodealliance/wasm-micro-runtime.git" ]] || {
-    printf 'verify: unexpected WAMR submodule URL: %s\n' "$wamr_url" >&2
     return 1
   }
 
@@ -208,7 +196,7 @@ cargo build --manifest-path "$ROOT_DIR/Cargo.toml" \
 printf '==> Checking Rust workspace\n'
 cargo check --manifest-path "$ROOT_DIR/Cargo.toml" --workspace --all-targets --locked
 
-printf '==> Testing Rust workspace (including real WAMR integration tests)\n'
+printf '==> Testing Rust workspace (including real Wasm integration tests)\n'
 cargo test --manifest-path "$ROOT_DIR/Cargo.toml" --workspace --all-targets --locked
 
 printf '==> Linting Rust workspace\n'
