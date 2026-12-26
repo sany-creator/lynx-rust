@@ -20,3 +20,5 @@
 0020-Align-single-line-input-placeholder.patch
 0021-Linux-single-line-Home-End.patch
 0022-Support-Linux-arm64-hosts-in-Habitat-DEPS.patch
+0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch
+0024-Add-native-renderer-only-build-option-without-QuickJ.patch

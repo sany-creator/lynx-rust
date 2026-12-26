@@ -46,15 +46,26 @@
   - `lynx-native-renderer` AAR：5.30 MB → **4.31 MB（-18.7%）**（剩余主要由 `classes.jar` 2.59 MB 构成）。
   - Android native 运行时产物（`liblynx.so` + `libquick.so`，移除 `libnapi.so`）：9.98 MB → **6.85 MB（-31.4%）**。
 
-## 3. 后续可选：彻底剥离 QuickJS / PrimJS / LepusNG
+## 3. 深度裁剪：零 BoringSSL、`-fno-exceptions` 与纯原生渲染（零 QuickJS）
 
-Lynx 上游目前不支持完全“无 JS 引擎”的构建配置（`Lynx.gni` 会在 Android 强制 `jsengine_type = "quickjs"`，iOS 强制为 `"jsc"`），且 `TemplateAssembler`、`ElementManager` 与 `lepus::Value` 对 PrimJS 存在编译期耦合。对 LTO 后的 macOS 符号级分析显示 QuickJS + Lepus + JS Runtime + Radon 合计约 1.5 MB，且 `core/renderer/` 与 `core/shell/` 有约 40 个文件直接耦合相关类型，补丁维护成本高于收益，因此暂不实施。
+在配置级裁剪之上，桌面端预编译产物（macOS / Linux / Windows）进一步落地以下三组深度裁剪补丁：
 
-如后续确需进一步压缩，可单独新增 `patches/lynx/` patch：
+1. **桌面端关闭 C++ 异常**：[`patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch`](../patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch) 新增默认关闭的 `disable_cpp_exceptions` GN 开关（不影响需要异常处理的 `lynx-cssc`），为 macOS / Linux 运行时库启用 `//build/config/gcc:no_exceptions`（`-fno-exceptions`），消除约 0.55 MB 异常表与大量 landing pad 代码。
+2. **彻底移除 Clay 的 BoringSSL 依赖与无用系统框架**：[`patches/lynx/0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch`](../patches/lynx/0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch) 将桌面端 `LynxWebSocketModule` 门控在 `use_net_loader` 下，并在 `use_net_loader = false` 时改用 `clay/common/sha1.cc` 内置 RFC 3174 SHA-1 实现（`lynx-host` 已通过 `lynx_generic_resource_fetcher` 承接 HTTP/HTTPS 资源加载），同时在 macOS 裁剪未使用的 `napi_binding_jsc`、`CoreData`、`WebKit` 与 `JavaScriptCore` 框架。配合关闭 `enable_clay_map`、`enable_clay_bounce`、`enable_clay_nested_scroll`、`enable_non_builtin_views`、`skia_use_perfetto`、`skia_use_piex` 与开启 `-fvisibility=hidden`。
+3. **纯原生渲染构建开关（零 QuickJS / BTSRuntime / Radon）**：[`patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch`](../patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch) 引入 `enable_native_renderer_only` GN 开关：
+   - 移除 `third_party/quickjs:quickjs_source` 与 JSI QuickJS / LepusNG VM 编译单元。
+   - 复用上游内置的无 JS shim（`base/src/value/lynx_value_extended_empty.cc` 与 `core/runtime/lepus/bindings/empty_renderer_functions.cc`），并在 `MTSContextFactory`、`LynxShell`、`BTSRuntime`、`TemplateAssembler`、`TemplateBinaryReader`、`jsvalue_helper`、`lepus_error_helper`、`js_cache_manager` 中提供最小 no-op 路径，使所有 2,710 个链接目标文件对 `LEPUS_*` / `SSL_*` 零未定义引用（同时兼容开启与关闭 LTO 的平台）。
+   - macOS 与 Linux 切换至 `exported_symbols_native_renderer.sym`，仅导出原生渲染宿主所需 C API，配合 ThinLTO 与 dead-strip 清除模板与 JS 子树。
 
-1. 在 `Lynx.gni` / `core/BUILD.gn` / Android Gradle 引入纯原生渲染构建开关，跳过 `core/runtime/js`、`quickjs`、`napi`、`radon` 依赖与编译。
-2. 为 `LynxShell`、`TemplateAssembler` 的 JS/Lepus 调用路径提供最小 no-op stub，确保 `native_renderer.cc` 仅使用纯 C++ 变体的 `lepus::Value`。
-3. Android 侧移除 `libquick.so` 打包与加载依赖，macOS 侧从 `libLynx.dylib` 去除静态编入的 QuickJS/LepusNG 代码段。
+本地 macOS (`arm64`) 实测结果：
+
+- `libLynx.dylib`：15.52 MB（CI 基线，本地 Apple `ld64` 基线 13.43 MB）→ **9.49 MB（`9,955,144 B`）**，单文件 `.gz` 降至 **4.54 MB**。
+- `examples/dialect-demo` 6 张 1520×1520 无头渲染图与基线逐字节一致，`lynx-host` / `lynx-dioxus` / `lynx-wasm` 测试全部通过，`lynx-cssc` 构建不受影响。
+
+### 后续可选优化方向
+
+- **Android 零 `libquick.so`**：将 `enable_native_renderer_only` 接入 Android Gradle / `platform/android/lynx_android/BUILD.gn` 与 `LynxEnv` 加载逻辑，可移除 2.59 MB 的 `libquick.so` 并进一步压缩 `liblynx.so`（预计 Android 原生 `.so` 总计从 6.85 MB 降至 ~2.8–3.0 MB）。
+- **macOS OpenGL 裁剪、unwind/stack-protector 与 Skia 精简**：进一步关闭 macOS 无头/桌面 OpenGL 后端（`shell_enable_gl` / `skia_use_gl`）、精简 Skia（precompile / SkSL / tracing / SDF）及评估 Skity + tttext 替换 Skia + ICU + HarfBuzz。
 
 ## 4. 验证与回归门禁
 

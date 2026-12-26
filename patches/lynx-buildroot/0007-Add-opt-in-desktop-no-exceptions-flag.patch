@@ -1,0 +1,44 @@
+From 2cbdef84cff4e3868b296a2602eb322c8f20d708 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sat, 26 Dec 2026 23:31:17 +0800
+Subject: [PATCH] Add opt-in desktop no-exceptions flag
+
+Android and HarmonyOS already enable //build/config/gcc:no_exceptions in
+BUILDCONFIG.gn, while macOS and Linux leave C++ exceptions enabled. Add an
+opt-in disable_cpp_exceptions GN arg for desktop release libraries while
+keeping host tools (such as lynx-cssc) unaffected by default.
+---
+ config/BUILDCONFIG.gn | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+index f85ec1c..cc44cfb 100644
+--- a/build/config/BUILDCONFIG.gn
++++ b/build/config/BUILDCONFIG.gn
+@@ -219,6 +219,11 @@ declare_args() {
+ 
+   # Whether to set -fvisibility=hidden
+   disable_visibility_hidden = false
++
++  # Whether to pass -fno-exceptions on desktop (macOS/Linux) builds.
++  # Kept false by default so host tools such as lynx-cssc that link parser
++  # targets using throw continue to compile unchanged.
++  disable_cpp_exceptions = false
+ }
+ 
+ declare_args() {
+@@ -469,8 +474,14 @@ if (is_posix || is_wasm) {
+ 
+ if (is_linux) {
+   _native_compiler_configs += [ "//build/config/linux:sdk" ]
++  if (disable_cpp_exceptions) {
++    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++  }
+ } else if (is_mac) {
+   _native_compiler_configs += [ "//build/config/mac:sdk" ]
++  if (disable_cpp_exceptions) {
++    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++  }
+ } else if (is_ios) {
+   _native_compiler_configs += [ "//build/config/ios:sdk" ]
+ } else if (is_tvos) {
