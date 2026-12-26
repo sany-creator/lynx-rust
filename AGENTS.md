@@ -52,7 +52,7 @@ All changes to `third_party/lynx` are maintained as an ordered Quilt-style patch
 - **One feature or fix per patch**: Add a new sequentially numbered `.patch` file (`0005-...`, `0006-...`, etc.) and append it to `patches/lynx/series`. Do **not** fold unrelated fixes or features into existing patches (`0001`–`0004`).
 - **Keep patches upstreamable**: Generate patches as clean `git format-patch` / unified diffs scoped to a single concern (e.g., a standalone bugfix, a build flag, or an embedder API) so each file maps cleanly to one upstream PR.
 - **Drop merged patches on submodule bumps**: When an upstream PR lands and `third_party/lynx` is updated past that commit, delete the corresponding `.patch` file and remove it from `patches/lynx/series`.
-- **Prebuilt SDK rebuilds**: `scripts/lynx-sdk-tag.sh` hashes `third_party/lynx` HEAD together with `patches/lynx/series` and all listed patches. Modifying any patch requires rebuilding and publishing the prebuilt SDK via `.github/workflows/build-lynx-sdk.yml` and updating the pinned tag/checksum in `crates/lynx-host/build.rs`.
+- **Prebuilt SDK rebuilds**: `scripts/lynx-sdk-tag.sh` hashes `third_party/lynx` HEAD together with `patches/lynx/series` and all listed patches. Modifying any patch requires rebuilding and publishing the prebuilt SDK via `.github/workflows/build-lynx-sdk.yml` and updating the pinned tag/checksum in `crates/lynx-build-support/src/sdk.rs`.
 
 ## Documentation & Release Conventions
 

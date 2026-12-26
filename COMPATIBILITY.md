@@ -53,20 +53,22 @@ native renderer and the Rust bridge library (including the embedded pure-Rust
 | Target | Prebuilt SDK contents |
 | --- | --- |
 | macOS `arm64` | `libLynx.dylib`, `icudtl.dat`, `host-macos-arm64/lynx-cssc` |
+| macOS `x86_64` | `libLynx.dylib`, `icudtl.dat`, `host-macos-x86_64/lynx-cssc` |
 | Linux `x86_64` | `liblynx.so`, `icudtl.dat`, `host-linux-x86_64/lynx-cssc` |
+| Linux `arm64` | `liblynx.so`, `icudtl.dat`, `host-linux-arm64/lynx-cssc` |
 | Windows `x86_64` | `lynx.dll`, `icudtl.dat`, `host-windows-x64/lynx-cssc.exe` |
 | Android `arm64-v8a` | Maven `lynx-native-renderer` AAR |
 
-Prebuilt artifacts cover only the targets above. Intel macOS, ARM Linux,
-Windows ARM64, and other Android ABIs require a local engine build; the scripts
-in this repository only assemble the four listed targets. `lynx-host` warns and
-leaves the engine unloaded when no matching prebuilt artifact exists.
+Prebuilt artifacts cover only the targets above. Windows ARM64 and other Android
+ABIs require a local engine build; the scripts in this repository assemble the
+six listed targets. `lynx-host` warns and leaves the engine unloaded when no
+matching prebuilt artifact exists.
 
 ## Limits
 
-No claim is made for other Lynx or Dioxus revisions; Intel macOS, ARM Linux,
-Windows ARM64, or other Android ABIs; iOS, Harmony, or web; accessibility;
-performance; asynchronous Dioxus scheduling; or production use. See
+No claim is made for other Lynx or Dioxus revisions; Windows ARM64 or other
+Android ABIs; iOS, Harmony, or web; accessibility; performance; asynchronous
+Dioxus scheduling; or production use. See
 [Known Limitations & Integration Gaps](docs/limitations.md) for the current
 integration gaps.
 

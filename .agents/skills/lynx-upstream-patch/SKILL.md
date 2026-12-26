@@ -107,7 +107,7 @@ Fetch the release asset checksums from the published release (e.g. `gh release v
 
 Validate by running `cargo check -p lynx-host` (with no local `LYNX_DYLIB_PATH` override if testing auto-fetch) and commit the `crates/lynx-host/build.rs` update.
 
-**Done when**: the GitHub Release for `./scripts/lynx-sdk-tag.sh` contains the rebuilt platform archives, `crates/lynx-host/build.rs` pins the matching tag and SHA-256s, and `cargo check --workspace` passes.
+**Done when**: the GitHub Release for `./scripts/lynx-sdk-tag.sh` contains the rebuilt platform archives, `crates/lynx-build-support/src/sdk.rs` pins the matching tag and SHA-256s, and `cargo check --workspace` passes.
 
 ---
 
