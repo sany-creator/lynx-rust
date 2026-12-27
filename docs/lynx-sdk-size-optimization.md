@@ -65,12 +65,51 @@
 - `libLynx.dylib`：15.52 MB（CI 基线，本地 Apple `ld64` 基线 13.43 MB）→ **7.43 MB（`7,788,480 B`，`-52.1%`）**，其中 `__text` 降至 `6.07 MB`，单文件 `.gz` 降至 **3.62 MB**。
 - `examples/dialect-demo` 6 张 1520×1520 无头渲染图与 15.52 MB 基线逐字节一致，`lynx-host` / `lynx-dioxus` / `lynx-wasm` 测试全部通过，`lynx-cssc` 构建不受影响。
 
-### 后续可选优化方向
+## 4. 图形后端选型：桌面端保留 Skia，暂不切换 Skity
 
-- **Android 零 `libquick.so`**：将 `enable_native_renderer_only` 接入 Android Gradle / `platform/android/lynx_android/BUILD.gn` 与 `LynxEnv` 加载逻辑，可移除 2.59 MB 的 `libquick.so` 并进一步压缩 `liblynx.so`（预计 Android 原生 `.so` 总计从 6.85 MB 降至 ~2.8–3.0 MB）。
-- **评估 Skity + tttext 替换 Skia + ICU + HarfBuzz**：有望进一步将桌面动态库压至 ~5–6 MB 并省去 `761 KB` 的 `icudtl.dat`，但需权衡功能与桌面软件渲染兼容性。
+在保留 Skia 的前提下，macOS `libLynx.dylib` 已降至 **7.43 MB**（`.gz` **3.62 MB**），其中 Skia 自身仅占 `1.60 MB`（外加 ICU + HarfBuzz `0.66 MB` 与 `icudtl.dat` `761 KB`）。尽管上游 Clay 支持 `enable_skity = true`（Skity + `tttext`），但经源码级核查，现阶段**桌面端（macOS / Linux / Windows）保持 Skia，暂不切换 Skity**，原因如下：
 
-## 4. 验证与回归门禁
+1. **桌面软件渲染与无头渲染路径严重受限**：
+   - `lynx-rust` 依赖 Linux / Windows 的软件回退渲染（`softbuffer`）以及 macOS / Windows 的无头渲染（`render_headless`）。
+   - Skity 自带 CPU 软渲染器（`third_party/skity/src/render/sw/sw_canvas.cc`）功能尚不完整；上游桌面无头渲染在开启 `enable_skity && enable_software_rendering` 时（`clay/shell/platform/headless/BUILD.gn`）直接断言要求启用 **ANGLE + Vulkan + SwiftShader**，会额外引入 10 MB 以上运行时产物，反而显著增大交付体积。
+2. **Linux 桌面字体系统退化**：
+   - `clay/third_party/txt/BUILD.gn` 在 `is_linux && enable_skity` 时会跳过 `platform_linux.cc`（Fontconfig 字体发现、多字体回退及已有的 Linux 字体预热缓存补丁），回退到通用桩文件 `platform.cc`。
+3. **2D 渲染能力存在明确缺口**：
+   - `clay/gfx/skity/skity_canvas.cc` 中 `DrawImageNine` 与 `DrawPicture` 尚未实现（直接 `FML_DCHECK(false)`）。
+   - `clay/gfx/skity/rendering_material.cc` 中 `ImageFilter` 的 `Matrix`、`ComposeFilter`、`ColorFilter` 均未实现（返回 `nullptr`），`BlendMode` 仅覆盖部分模式，其余回退为 `kSrcOut`。
+   - `clay/gfx/style/runtime_effect.cc` 不支持 `RuntimeEffect`，`image_painter.cc` 不支持渐变抖动（`setDither`）。
+4. **文本排版引擎被迫切换至 `tttext`**：
+   - `clay/common/config.gni` 在 `enable_skity = true` 时强制开启 `clay_enable_tttext = true` 并关闭 `clay_enable_skshaper`。`third_party/textlayout` 默认使用简易断行（`boundary_analyst = "simple"`），在复杂多语言（RTL、Emoji ZWJ、CJK 避头尾、连字与字距）一致性与成熟度上弱于 Skia + SkParagraph + HarfBuzz + ICU，且会打破现有像素级回归基线。
+5. **上游定位与构建维护成本**：
+   - 上游将 Skity 主要定位于移动端与轻量嵌入式（`enable_skity = is_android || is_ios || enable_clay_lite`），桌面 Clay 主力验证后端仍为 Skia；同时 `third_party/textlayout/config.gni` 存在重复 `declare_args` 冲突，且 `skity_build_gni.py` 在 GN 阶段依赖外部 CMake 工具链。
+
+**重新评估条件**：仅当上游 Skity 同时补齐纯 CPU 软渲染（无需 SwiftShader）、Linux Fontconfig 字体集成、完整 `ImageFilter`/`BlendMode` 支持，且 `tttext` 通过 `dialect-demo` 与多语言文本回归验收后，再考虑作为桌面可选后端。
+
+## 5. 下一阶段优化目标（Linux 与 Android）
+
+### Linux（`x86_64` / `arm64`）
+
+`a9377b8` 与 `8c3f4d5` 已把 `-fno-exceptions` + `no_unwind_tables`、零 BoringSSL、零 QuickJS/Radon 与 Skia 精简接入 `build_linux`，待 CI 重建后预计 `liblynx.so` 可从 `15.81 MB`（`.tar.gz` `6.6 MB`）先行降至 **~8.5–9.5 MB**（`.tar.gz` **~3.8–4.2 MB**）。在此基础上，Linux 专属下一阶段目标为压进 **~7.8–8.5 MB**（`.tar.gz` **~3.5–3.8 MB**）：
+
+| 优先级 | 优化项 | 落点 | 预计收益 | 风险 / 权衡 |
+| --- | --- | --- | ---: | --- |
+| **P0** | 精简静态 FreeType2 或改为动态链接系统 `libfreetype.so.6` | `scripts/build-lynx-sdk.sh`（`skialite_use_freetype_lite = true`）或 `third_party/skia/BUILD.gn` | **-400 ~ -650 KB** | 方案 A（`freetypelite`）零外部依赖变化，保留 TrueType/OpenType/SFNT 与可变字体；方案 B（链接系统 `libfreetype.so.6`）体积最优，且运行期 `libfontconfig.so.1` 本身已依赖 `libfreetype.so.6` |
+| **P1** | 开启 `-fomit-frame-pointer` 与清理 ELF 元数据节 | `patches/lynx-buildroot/`（Linux release `optimize`）与 `scripts/build-lynx-sdk.sh`（`strip --strip-unneeded -R .comment`） | **-150 ~ -250 KB** | 需保持 `-Wl,--hash-style=gnu` 与现有 `GLIBC_2.18` 兼容，**不启用**依赖 glibc ≥ 2.36 的 `--pack-dyn-relocs=relr` |
+| **P2** | 在 `enable_native_renderer_only` 下移除 Linux 独有冗余 `../embedder/lynx_service` 依赖 | `platform/linux/BUILD.gn` | **-50 ~ -120 KB** | macOS / Windows 未依赖该目标，仅需确认所需导出符号不缺失 |
+
+> 保留项：`use_flutter_cxx = true` 静态链入约 `350–450 KB` 的 `third_party/libcxx`，但换取了跨发行版不依赖宿主 `libstdc++` ABI 的兼容性（仅要求 `GLIBC_2.18`），不建议为这部分体积牺牲便携性；Linux GPU 渲染依赖 OpenGL/EGL（`libepoxy.so.0`），故保持 `skia_use_gl = true`。
+
+### Android（`arm64-v8a`）
+
+Android `liblynx.so` 不含 Clay / Skia / BoringSSL，且本轮桌面补丁尚未接入 Gradle 构建，因此**Android 是下一阶段收益最大、确定性最高的平台**，目标将原生 `.so` 总计从 **`6.85 MB`** 压至 **`~2.5–3.0 MB`（-56% ~ -63%）**：
+
+| 优先级 | 优化项 | 落点 | 预计收益 | 风险 / 权衡 |
+| --- | --- | --- | ---: | --- |
+| **P0** | 接入 `enable_native_renderer_only = true`，彻底移除 `libquick.so` 与 JS/Radon 代码 | `platform/android/lynx_android/build.gradle`（透传 GN 参数）、`platform/android/lynx_android/BUILD.gn`（仅在 `!enable_native_renderer_only` 时 `libs += [ "quick" ]`）、`scripts/build-lynx-sdk.sh`（`-Penable_native_renderer_only=true` 且不再拷贝 `libquick.so`）、`examples/android/app/build.gradle.kts` | **`libquick.so` 2.59 MB → 0 MB**，叠加 `liblynx.so` 4.26 MB → **~2.7–3.0 MB**（原生总计 **-3.8 ~ -4.1 MB**） | `LynxLiteConfigs.requireQuickSharedLibrary()` 在 `enable_lite = true` 时已返回 `false`，Java 层不会调用 `loadLibrary("quick")`；需用真机/模拟器实测 Static Native + Dynamic Wasm + Dialog/Sheet 全流程 |
+| **P1** | 开启 `enable_packrel = true`（Android RELR 动态重定位压缩）并精简 Android 导出表 | `scripts/build-lynx-sdk.sh`（`-Penable_packrel=true`）与 `platform/android/lynx_android/lynx_lite_export.map` | **-150 ~ -350 KB** | 需确认目标 `minSdk`（当前 demo 为 API 24，RELR 需 API 28+ 或 `android` packed relocs 兼容 API 23+）及 16 KB 页对齐兼容 |
+| **P2** | 应用侧启用 R8 裁剪 `classes.jar`（当前占 AAR `2.59 MB / 4.31 MB`） | `examples/android/app/build.gradle.kts`（`isMinifyEnabled = true`、`isShrinkResources = true`）及 `consumerProguardFiles` 规则 | **最终 APK DEX 缩减 ~1.5–2.0 MB** | 属于应用打包期优化（AAR 本身保留完整字节码供下游裁剪），需验证 JNI 回调类与 `LynxView` / `LynxNativeRenderer` 的 keep 规则完整 |
+
+## 6. 验证与回归门禁
 
 每次体积优化改动完成后，通过以下流程验证正确性与体积收益：
 
