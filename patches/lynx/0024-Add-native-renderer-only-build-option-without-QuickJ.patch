@@ -1,6 +1,6 @@
-From 37a9682629bd378d630397543d006dacec234437 Mon Sep 17 00:00:00 2001
+From 6e8b01760ca4319b7f0856ed2dd0ff1835f89af3 Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
-Date: Sat, 26 Dec 2026 23:48:49 +0800
+Date: Sun, 27 Dec 2026 10:27:28 +0800
 Subject: [PATCH] Add native-renderer-only build option without QuickJS
 
 Introduce an opt-in enable_native_renderer_only GN argument (default false)
@@ -35,11 +35,11 @@ When enabled:
  core/template_bundle/lynx_template_bundle.cc  |  27 ++++
  .../binary_decoder/template_binary_reader.cc  |   6 +
  platform/darwin/macos/BUILD.gn                |   8 +-
- .../exported_symbols_native_renderer.sym      |  76 +++++++++
+ .../exported_symbols_native_renderer.sym      |  77 +++++++++
  platform/linux/BUILD.gn                       |   8 +-
- .../exported_symbols_native_renderer.sym      |  82 ++++++++++
+ .../exported_symbols_native_renderer.sym      |  83 ++++++++++
  third_party/quickjs/BUILD.gn                  |  11 +-
- 24 files changed, 655 insertions(+), 15 deletions(-)
+ 24 files changed, 657 insertions(+), 15 deletions(-)
  create mode 100644 platform/darwin/macos/exported_symbols_native_renderer.sym
  create mode 100644 platform/linux/exported_symbols_native_renderer.sym
 
@@ -956,10 +956,10 @@ index 9e3c19e..6280b05 100644
    frameworks = [ "QuartzCore.framework" ]
 diff --git a/platform/darwin/macos/exported_symbols_native_renderer.sym b/platform/darwin/macos/exported_symbols_native_renderer.sym
 new file mode 100644
-index 0000000..975822f
+index 0000000..77c3587
 --- /dev/null
 +++ b/platform/darwin/macos/exported_symbols_native_renderer.sym
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,77 @@
 +# Minimal C API symbols required by pure native-renderer hosts (macOS).
 +_lynx_env_get_icu_data_path
 +_lynx_env_get_sdk_version
@@ -982,6 +982,7 @@ index 0000000..975822f
 +_lynx_resource_response_release
 +_lynx_resource_response_set_code
 +_lynx_resource_response_set_data
++_lynx_resource_response_set_error_message
 +_lynx_strdup*
 +_lynx_view_add_client
 +_lynx_view_builder_create
@@ -1059,10 +1060,10 @@ index de39bfc..a194309 100644
  
 diff --git a/platform/linux/exported_symbols_native_renderer.sym b/platform/linux/exported_symbols_native_renderer.sym
 new file mode 100644
-index 0000000..e5b0dca
+index 0000000..807e064
 --- /dev/null
 +++ b/platform/linux/exported_symbols_native_renderer.sym
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +# Minimal C API symbols required by pure native-renderer hosts (Linux).
 +{
 +  global:
@@ -1087,6 +1088,7 @@ index 0000000..e5b0dca
 +    lynx_resource_response_release;
 +    lynx_resource_response_set_code;
 +    lynx_resource_response_set_data;
++    lynx_resource_response_set_error_message;
 +    lynx_strdup*;
 +    lynx_view_add_client;
 +    lynx_view_builder_create;

@@ -1,0 +1,76 @@
+Subject: [PATCH] Allow linking system FreeType2 on Linux
+
+Add an opt-in use_system_freetype GN arg (default false) to
+third_party/freetype2/BUILD.gn so Linux builds can dynamically link
+libfreetype.so.6 from the Debian sysroot (or host system) instead of
+embedding static FreeType2 into liblynx.so. Drop the redundant hardcoded
+include_dirs override in third_party/skia/BUILD.gn so Skia inherits the
+public_configs include path from //third_party/freetype2 in both modes.
+
+diff --git a/third_party/freetype2/BUILD.gn b/third_party/freetype2/BUILD.gn
+index ca426efc1..7cd813489 100644
+--- a/third_party/freetype2/BUILD.gn
++++ b/third_party/freetype2/BUILD.gn
+@@ -26,12 +26,27 @@
+ # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
++import("//build/config/sysroot.gni")
+ import("//config.gni")
+ 
++declare_args() {
++  # Link Linux sysroot/system libfreetype.so.6 instead of compiling static FreeType2.
++  use_system_freetype = false
++}
++
+ config("freetype_config") {
+-  include_dirs = [
+-    "include",
+-  ]
++  if (use_system_freetype) {
++    if (sysroot != "") {
++      include_dirs = [ "$sysroot/usr/include/freetype2" ]
++    } else {
++      include_dirs = [ "/usr/include/freetype2" ]
++    }
++    libs = [ "freetype" ]
++  } else {
++    include_dirs = [
++      "include",
++    ]
++  }
+ 
+   cflags = []
+ 
+@@ -50,6 +65,11 @@ group("freetype") {
+   ]
+ }
+ 
++if (use_system_freetype) {
++  group("freetype2") {
++    public_configs = [ ":freetype_config" ]
++  }
++} else {
+ target(default_library_type, "freetype2") {
+   sources = [
+     "src/autofit/autofit.c",
+@@ -110,6 +130,7 @@ target(default_library_type, "freetype2") {
+     "//third_party/libpng",
+   ]
+ }
++}
+ 
+ config("freetypelite_config") {
+   include_dirs = [
+diff --git a/third_party/skia/BUILD.gn b/third_party/skia/BUILD.gn
+index 0fd1ea385a..5ee83bf64c 100644
+--- a/third_party/skia/BUILD.gn
++++ b/third_party/skia/BUILD.gn
+@@ -1502,7 +1502,6 @@ optional("typeface_freetype") {
+     include_dirs = [ "//third_party/freetypelite/include" ]
+   } else {
+     deps = [ "//third_party/freetype2" ]
+-    include_dirs = [ "//third_party/freetype2/include" ]
+   }
+   sources = [
+     "src/ports/SkFontHost_FreeType.cpp",

@@ -46,24 +46,30 @@
   - `lynx-native-renderer` AAR：5.30 MB → **4.31 MB（-18.7%）**（剩余主要由 `classes.jar` 2.59 MB 构成）。
   - Android native 运行时产物（`liblynx.so` + `libquick.so`，移除 `libnapi.so`）：9.98 MB → **6.85 MB（-31.4%）**。
 
-## 3. 深度裁剪：零 BoringSSL、`-fno-exceptions`、纯原生渲染（零 QuickJS）与 Skia/OpenGL 精简
+## 3. 深度裁剪：零 BoringSSL、`-fno-exceptions`、纯原生渲染（零 QuickJS）、系统 FreeType2 与 Skia/OpenGL 精简
 
-在配置级裁剪之上，桌面端预编译产物（macOS / Linux / Windows）进一步落地以下五组深度裁剪补丁：
+在配置级裁剪之上，桌面端与 Android 预编译产物进一步落地以下深度裁剪补丁：
 
 1. **桌面端关闭 C++ 异常、unwind 表与过量栈保护**：
-   - [`patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch`](../patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch) 新增默认关闭的 `disable_cpp_exceptions` GN 开关（不影响需要异常处理的 `lynx-cssc`），为 macOS / Linux 运行时库启用 `//build/config/gcc:no_exceptions`（`-fno-exceptions`）。
+   - [`patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch`](../patches/lynx-buildroot/0007-Add-opt-in-desktop-no-exceptions-flag.patch) 新增默认关闭的 `disable_cpp_exceptions` GN 开关（不影响需要异常处理的 `lynx-cssc`），为 macOS / Linux 运行时库启用 `//build/config/gcc:no_exceptions`（`-fno-exceptions`）；并在 Linux `use_flutter_cxx = true` 下将 `libcxxabi` 切换为 `cxa_noexception.cpp` + `cxa_thread_atexit.cpp`，同步移除 `cxa_personality.cpp` 与 `libunwind` 依赖。
    - [`patches/lynx-buildroot/0009-Use-standard-stack-protector-and-disable-unwind-tabl.patch`](../patches/lynx-buildroot/0009-Use-standard-stack-protector-and-disable-unwind-tabl.patch) 在 `disable_cpp_exceptions` 下启用独立的 `//build/config/gcc:no_unwind_tables`（`-fno-unwind-tables -fno-asynchronous-unwind-tables`，不影响 Android / HarmonyOS），并将 macOS 栈保护由 `-fstack-protector-all` 对齐 Linux 的 `-fstack-protector --param=ssp-buffer-size=4`。
 2. **彻底移除 Clay 的 BoringSSL 依赖与无用系统框架**：[`patches/lynx/0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch`](../patches/lynx/0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch) 将桌面端 `LynxWebSocketModule` 门控在 `use_net_loader` 下，并在 `use_net_loader = false` 时改用 `clay/common/sha1.cc` 内置 RFC 3174 SHA-1 实现（`lynx-host` 已通过 `lynx_generic_resource_fetcher` 承接 HTTP/HTTPS 资源加载），同时在 macOS 裁剪未使用的 `napi_binding_jsc`、`CoreData`、`WebKit` 与 `JavaScriptCore` 框架。配合关闭 `enable_clay_map`、`enable_clay_bounce`、`enable_clay_nested_scroll`、`enable_non_builtin_views`、`skia_use_perfetto`、`skia_use_piex` 与开启 `-fvisibility=hidden`。
-3. **纯原生渲染构建开关（零 QuickJS / BTSRuntime / Radon）**：
-   - [`patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch`](../patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch) 引入 `enable_native_renderer_only` GN 开关，移除 `third_party/quickjs:quickjs_source` 与 JSI QuickJS / LepusNG VM 编译单元，复用上游内置的无 JS shim（`lynx_value_extended_empty.cc` 与 `empty_renderer_functions.cc`），并在入口处提供最小 no-op 路径，使所有链接目标文件对 `LEPUS_*` / `SSL_*` 零未定义引用（同时兼容开启与关闭 LTO 的平台）；macOS 与 Linux 切换至 `exported_symbols_native_renderer.sym` 最小导出表。
+3. **纯原生渲染构建开关（零 QuickJS / BTSRuntime / Radon，覆盖桌面端与 Android）**：
+   - [`patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch`](../patches/lynx/0024-Add-native-renderer-only-build-option-without-QuickJ.patch) 引入 `enable_native_renderer_only` GN 开关，移除 `third_party/quickjs:quickjs_source` 与 JSI QuickJS / LepusNG VM 编译单元，复用上游内置的无 JS shim（`lynx_value_extended_empty.cc` 与 `empty_renderer_functions.cc`），并在入口处提供最小 no-op 路径；macOS 与 Linux 切换至 `exported_symbols_native_renderer.sym` 最小导出表（完整覆盖 `lynx-host` 全部 C API）。
    - [`patches/lynx/0026-Skip-Clay-JS-native-module-registration-when-native-.patch`](../patches/lynx/0026-Skip-Clay-JS-native-module-registration-when-native-.patch) 在 `ENABLE_NATIVE_RENDERER_ONLY` 下跳过无 JS 运行时调用的 `LynxModuleFactory` 原生模块注册。
+   - [`patches/lynx/0027-Support-native-renderer-only-builds-without-libquick.patch`](../patches/lynx/0027-Support-native-renderer-only-builds-without-libquick.patch) 将 `enable_native_renderer_only` 扩展到 Android 与非 LTO 目标（Windows）：在 `js_realm_manager.cc`、`core/runtime/js/BUILD.gn` 与 `webassembly_bridge.cc` 中门控剩余 QuickJS 引用，在 `platform/android/lynx_android/` 透传 GN 参数并在启用时跳过 `-lquick` 链接。`scripts/build-lynx-sdk.sh` 同步为 Android 开启 `-Penable_native_renderer_only=true` 与 `-Penable_packrel=true`，停止打包 `libquick.so` 并通过 `readelf -d` 断言 `liblynx.so` 不含 `DT_NEEDED libquick.so`。
 4. **macOS 移除 OpenGL 后端**：[`patches/lynx/0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch`](../patches/lynx/0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch) 允许 macOS Metal 构建关闭 `shell_enable_gl` 与 `skia_use_gl`（窗口走 Metal、无头走 Software），移除 Ganesh-GL、`CGLImageRepresentation` 与 `OpenGL.framework`。
-5. **Skia 深度精简**：[`patches/lynx-buildroot/0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch`](../patches/lynx-buildroot/0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch) 按 `skia_use_gl` 门控 macOS `OpenGL.framework`、在 `enable_trace == "none"` 时为桌面端定义 `SK_DISABLE_TRACING`、修复 `SkTypes.h` 宏重定义以启用 `skia_enable_optimize_size = true`（`SK_DISABLE_SDF_TEXT`）；并在桌面端关闭 `skia_enable_precompile`、`skia_enable_sksl_in_raster_pipeline` 以及未使用的 WebP/JPEG 编码器（使用 Skia 内置 `skia_use_no_webp_encode` / `skia_use_no_jpeg_encode`，保留全部图片解码与 PNG 截图编码）。
+5. **Skia 深度精简与 Linux 动态链接系统 FreeType2**：
+   - [`patches/lynx-buildroot/0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch`](../patches/lynx-buildroot/0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch) 按 `skia_use_gl` 门控 macOS `OpenGL.framework`、在 `enable_trace == "none"` 时为桌面端定义 `SK_DISABLE_TRACING`、修复 `SkTypes.h` 宏重定义以启用 `skia_enable_optimize_size = true`（`SK_DISABLE_SDF_TEXT`）；并在桌面端关闭 `skia_enable_precompile`、`skia_enable_sksl_in_raster_pipeline` 以及未使用的 WebP/JPEG 编码器（使用 Skia 内置 `skia_use_no_webp_encode` / `skia_use_no_jpeg_encode`，保留全部图片解码与 PNG 截图编码）。
+   - [`patches/lynx-buildroot/0010-Allow-linking-system-FreeType2-on-Linux.patch`](../patches/lynx-buildroot/0010-Allow-linking-system-FreeType2-on-Linux.patch) 在 `third_party/freetype2/BUILD.gn` 新增默认关闭的 `use_system_freetype` 开关；Linux 构建启用后，Skia 与 HarfBuzz 共同动态链接 Debian sysroot 中的 `libfreetype.so.6`（`libfontconfig.so.1` 运行期本就依赖它，保持 `GLIBC_2.18` 兼容），避免静链 790 KB 的 `libfreetype2.a`；打包时使用 `strip --strip-unneeded -R .comment -R .note.gnu.gold-version` 清理额外元数据节。
 
-本地 macOS (`arm64`) 实测结果：
+### 实测与预期汇总
 
-- `libLynx.dylib`：15.52 MB（CI 基线，本地 Apple `ld64` 基线 13.43 MB）→ **7.43 MB（`7,788,480 B`，`-52.1%`）**，其中 `__text` 降至 `6.07 MB`，单文件 `.gz` 降至 **3.62 MB**。
-- `examples/dialect-demo` 6 张 1520×1520 无头渲染图与 15.52 MB 基线逐字节一致，`lynx-host` / `lynx-dioxus` / `lynx-wasm` 测试全部通过，`lynx-cssc` 构建不受影响。
+| 平台 | 优化前基线 | 配置级裁剪后 | 深度裁剪后（本轮） | 验证状态 |
+| --- | --- | --- | --- | --- |
+| **macOS (`arm64`)** | `libLynx.dylib` 45.4 MB | 15.52 MB（CI） | **`7.43 MB`**（`7,788,480 B`，`.gz` **`3.62 MB`**，`-52.1%` vs 15.52 MB） | 本地实测：`dialect-demo` 6 张 1520×1520 渲染图逐字节一致，工作区测试与 `lynx-cssc` 全通过 |
+| **Linux (`arm64`)** | `liblynx.so` 37.64 MB（`x86_64`） | 15.81 MB（`x86_64`） | **`7.00 MB`**（`7,343,752 B`，`.gz` **`3.40 MB`**；`.text` `5.26 MB`，`.eh_frame` `716 B`，`104` 个动态导出，`GLIBC_2.18`） | OrbStack `ubuntu:24.04` `arm64` 实测：`dlopen`、`lynx-host` 全量 69 个导出符号、`lynx_windowless_preload_fonts`（Fontconfig + 系统 `libfreetype.so.6`）、`lynx_renderer_get_api()` 与 `lynx-cssc` 全通过 |
+| **Android (`arm64-v8a`)** | 原生 9.98 MB（`liblynx` 6.98 + `libquick` 2.59 + `libnapi` 0.41） | 原生 6.85 MB（`liblynx` 4.26 + `libquick` 2.59） | `libquick.so` **0 MB** + `liblynx.so` 预计 **`~2.5–3.0 MB`**（原生总计预计 **-56% ~ -63%**） | 补丁与脚本已落地，待 CI `build-lynx-sdk.yml` 构建出包后实测精确字节数并 pin |
 
 ## 4. 图形后端选型：桌面端保留 Skia，暂不切换 Skity
 
@@ -85,29 +91,18 @@
 
 **重新评估条件**：仅当上游 Skity 同时补齐纯 CPU 软渲染（无需 SwiftShader）、Linux Fontconfig 字体集成、完整 `ImageFilter`/`BlendMode` 支持，且 `tttext` 通过 `dialect-demo` 与多语言文本回归验收后，再考虑作为桌面可选后端。
 
-## 5. 下一阶段优化目标（Linux 与 Android）
+## 5. 剩余可选优化方向
 
-### Linux（`x86_64` / `arm64`）
+经过第 3 节的深度裁剪后，macOS（`7.43 MB`）与 Linux（`7.00 MB`）已进入收益递减区间（剩余体积主要为 Skia 核心 1.35 MB + Clay/Lynx 渲染核心 2.02 MB + `libc++` 0.77 MB + ICU/HarfBuzz 0.72 MB + ELF `.rela.dyn` 0.75 MB）：
 
-`a9377b8` 与 `8c3f4d5` 已把 `-fno-exceptions` + `no_unwind_tables`、零 BoringSSL、零 QuickJS/Radon 与 Skia 精简接入 `build_linux`，待 CI 重建后预计 `liblynx.so` 可从 `15.81 MB`（`.tar.gz` `6.6 MB`）先行降至 **~8.5–9.5 MB**（`.tar.gz` **~3.8–4.2 MB**）。在此基础上，Linux 专属下一阶段目标为压进 **~7.8–8.5 MB**（`.tar.gz` **~3.5–3.8 MB**）：
-
-| 优先级 | 优化项 | 落点 | 预计收益 | 风险 / 权衡 |
-| --- | --- | --- | ---: | --- |
-| **P0** | 精简静态 FreeType2 或改为动态链接系统 `libfreetype.so.6` | `scripts/build-lynx-sdk.sh`（`skialite_use_freetype_lite = true`）或 `third_party/skia/BUILD.gn` | **-400 ~ -650 KB** | 方案 A（`freetypelite`）零外部依赖变化，保留 TrueType/OpenType/SFNT 与可变字体；方案 B（链接系统 `libfreetype.so.6`）体积最优，且运行期 `libfontconfig.so.1` 本身已依赖 `libfreetype.so.6` |
-| **P1** | 开启 `-fomit-frame-pointer` 与清理 ELF 元数据节 | `patches/lynx-buildroot/`（Linux release `optimize`）与 `scripts/build-lynx-sdk.sh`（`strip --strip-unneeded -R .comment`） | **-150 ~ -250 KB** | 需保持 `-Wl,--hash-style=gnu` 与现有 `GLIBC_2.18` 兼容，**不启用**依赖 glibc ≥ 2.36 的 `--pack-dyn-relocs=relr` |
-| **P2** | 在 `enable_native_renderer_only` 下移除 Linux 独有冗余 `../embedder/lynx_service` 依赖 | `platform/linux/BUILD.gn` | **-50 ~ -120 KB** | macOS / Windows 未依赖该目标，仅需确认所需导出符号不缺失 |
-
-> 保留项：`use_flutter_cxx = true` 静态链入约 `350–450 KB` 的 `third_party/libcxx`，但换取了跨发行版不依赖宿主 `libstdc++` ABI 的兼容性（仅要求 `GLIBC_2.18`），不建议为这部分体积牺牲便携性；Linux GPU 渲染依赖 OpenGL/EGL（`libepoxy.so.0`），故保持 `skia_use_gl = true`。
-
-### Android（`arm64-v8a`）
-
-Android `liblynx.so` 不含 Clay / Skia / BoringSSL，且本轮桌面补丁尚未接入 Gradle 构建，因此**Android 是下一阶段收益最大、确定性最高的平台**，目标将原生 `.so` 总计从 **`6.85 MB`** 压至 **`~2.5–3.0 MB`（-56% ~ -63%）**：
-
-| 优先级 | 优化项 | 落点 | 预计收益 | 风险 / 权衡 |
-| --- | --- | --- | ---: | --- |
-| **P0** | 接入 `enable_native_renderer_only = true`，彻底移除 `libquick.so` 与 JS/Radon 代码 | `platform/android/lynx_android/build.gradle`（透传 GN 参数）、`platform/android/lynx_android/BUILD.gn`（仅在 `!enable_native_renderer_only` 时 `libs += [ "quick" ]`）、`scripts/build-lynx-sdk.sh`（`-Penable_native_renderer_only=true` 且不再拷贝 `libquick.so`）、`examples/android/app/build.gradle.kts` | **`libquick.so` 2.59 MB → 0 MB**，叠加 `liblynx.so` 4.26 MB → **~2.7–3.0 MB**（原生总计 **-3.8 ~ -4.1 MB**） | `LynxLiteConfigs.requireQuickSharedLibrary()` 在 `enable_lite = true` 时已返回 `false`，Java 层不会调用 `loadLibrary("quick")`；需用真机/模拟器实测 Static Native + Dynamic Wasm + Dialog/Sheet 全流程 |
-| **P1** | 开启 `enable_packrel = true`（Android RELR 动态重定位压缩）并精简 Android 导出表 | `scripts/build-lynx-sdk.sh`（`-Penable_packrel=true`）与 `platform/android/lynx_android/lynx_lite_export.map` | **-150 ~ -350 KB** | 需确认目标 `minSdk`（当前 demo 为 API 24，RELR 需 API 28+ 或 `android` packed relocs 兼容 API 23+）及 16 KB 页对齐兼容 |
-| **P2** | 应用侧启用 R8 裁剪 `classes.jar`（当前占 AAR `2.59 MB / 4.31 MB`） | `examples/android/app/build.gradle.kts`（`isMinifyEnabled = true`、`isShrinkResources = true`）及 `consumerProguardFiles` 规则 | **最终 APK DEX 缩减 ~1.5–2.0 MB** | 属于应用打包期优化（AAR 本身保留完整字节码供下游裁剪），需验证 JNI 回调类与 `LynxView` / `LynxNativeRenderer` 的 keep 规则完整 |
+- **Linux 保留项说明**：
+  - `use_flutter_cxx = true` 静态链入 `libc++` 换取了跨发行版便携性（仅依赖 `GLIBC_2.18`，不绑定宿主 `GLIBCXX` ABI），保留现状。
+  - Linux 桌面 GPU 渲染依赖 OpenGL/EGL（`libepoxy.so.0`），保持 `skia_use_gl = true`；不启用依赖 glibc ≥ 2.36 的 `--pack-dyn-relocs=relr`。
+  - Clang 在 Linux `-Oz` 下已默认省略帧指针；`../embedder/lynx_service` 在开启 `--gc-sections` 后仅残留不足 1 KB 且被 `platform/embedder` 内部引用，无需改动。
+- **Android 应用侧后续可选优化**：
+  - `lynx-native-renderer` AAR 剩余体积主要由 `classes.jar`（`2.59 MB`）构成；下游 Android 应用可在自身 `build.gradle.kts` 中启用 R8（`isMinifyEnabled = true`、`isShrinkResources = true`）并配合 `consumerProguardFiles` 裁剪未使用的 Java 类，预计可在最终 APK 中再减少约 `1.5–2.0 MB` DEX 体积。
+- **Windows (`x64`)**：
+  - 已同步接入零 BoringSSL、零 QuickJS/Radon 与 Skia 精简；若后续需进一步压小 `lynx.dll`，可评估在 CI 中验证 `enable_lto = true`（ThinLTO）与导出表收窄（当前为 `disable_visibility_hidden = true`）。
 
 ## 6. 验证与回归门禁
 

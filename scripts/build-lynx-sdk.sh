@@ -8,7 +8,7 @@
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/libquick.so,manifest.json}
+#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/,manifest.json}
 #   .deps/lynx-sdk/<TAG>/host-<os>-<arch>/{lynx-cssc[.exe],manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
@@ -460,7 +460,8 @@ build_android() {
       -Penable_napi_binding=false \
       -Penable_lepusng_worklet=false \
       -Penable_v8=false \
-      -Penable_native_renderer_only=false \
+      -Penable_native_renderer_only=true \
+      -Penable_packrel=true \
       -Penable_trace=none \
       -PbuildLynxDebugSo=true \
       -Pcompiler_optimization_level=Oz \
@@ -522,15 +523,27 @@ build_android() {
       exit 1
     fi
   fi
+  local readelf_bin=""
+  if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+    readelf_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$readelf_bin" ]] && command -v llvm-readelf >/dev/null 2>&1; then
+    readelf_bin="llvm-readelf"
+  elif [[ -z "$readelf_bin" ]] && command -v readelf >/dev/null 2>&1; then
+    readelf_bin="readelf"
+  fi
+  if [[ -n "$readelf_bin" ]]; then
+    if "$readelf_bin" -d "$tmp_so" | grep -q "libquick\.so"; then
+      rm -f -- "$tmp_so"
+      printf 'ERROR: liblynx.so in %s unexpectedly depends on libquick.so\n' "$android_aar" >&2
+      exit 1
+    fi
+  fi
   rm -f -- "$tmp_so"
 
   publish_android_aar "$maven_dir" lynx-native-renderer \
     "$android_aar" \
     "$native_deps"
-
-  local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
-  [[ -f "$primjs_src/libquick.so" ]] || { printf 'Missing %s\n' "$primjs_src/libquick.so" >&2; exit 1; }
-  cp -- "$primjs_src/libquick.so" "$jni_dir/libquick.so"
 
   write_manifest "$dst" "android-arm64"
   update_current_symlink
@@ -596,6 +609,7 @@ skia_use_wuffs = true
 skia_use_expat = false
 skia_use_fontconfig = true
 flutter_use_fontconfig = true
+use_system_freetype = true
 skia_use_perfetto = false
 skia_use_piex = false
 skia_use_libwebp_encode = false
@@ -668,7 +682,7 @@ EOF
   mkdir -p -- "$dst"
   cp -- "$lib_src" "$dst/liblynx.so"
   if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded "$dst/liblynx.so"
+    strip --strip-unneeded -R .comment -R .note.gnu.gold-version "$dst/liblynx.so"
   fi
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"

@@ -24,3 +24,4 @@
 0024-Add-native-renderer-only-build-option-without-QuickJ.patch
 0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch
 0026-Skip-Clay-JS-native-module-registration-when-native-.patch
+0027-Support-native-renderer-only-builds-without-libquick.patch

@@ -1,15 +1,14 @@
-From 2cbdef84cff4e3868b296a2602eb322c8f20d708 Mon Sep 17 00:00:00 2001
-From: ykai <me@ykai.cc>
-Date: Sat, 26 Dec 2026 23:31:17 +0800
 Subject: [PATCH] Add opt-in desktop no-exceptions flag
 
 Android and HarmonyOS already enable //build/config/gcc:no_exceptions in
 BUILDCONFIG.gn, while macOS and Linux leave C++ exceptions enabled. Add an
 opt-in disable_cpp_exceptions GN arg for desktop release libraries while
 keeping host tools (such as lynx-cssc) unaffected by default.
----
- config/BUILDCONFIG.gn | 11 +++++++++++
- 1 file changed, 11 insertions(+)
+
+On Linux with use_flutter_cxx = true and disable_cpp_exceptions = true,
+compile libcxxabi with cxa_noexception.cpp and cxa_thread_atexit.cpp instead
+of cxa_exception.cpp and cxa_personality.cpp so libcxxabi builds without
+C++ exceptions and drops libunwind from liblynx.so.
 
 diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
 index f85ec1c..cc44cfb 100644
@@ -42,3 +41,26 @@ index f85ec1c..cc44cfb 100644
  } else if (is_ios) {
    _native_compiler_configs += [ "//build/config/ios:sdk" ]
  } else if (is_tvos) {
+diff --git a/build/secondary/third_party/libcxxabi/BUILD.gn b/build/secondary/third_party/libcxxabi/BUILD.gn
+index be23efb..969578c 100644
+--- a/build/secondary/third_party/libcxxabi/BUILD.gn
++++ b/build/secondary/third_party/libcxxabi/BUILD.gn
+@@ -49,7 +49,7 @@ source_set("libcxxabi") {
+   # No translation units in the engine are built with exceptions. But, using
+   # Objective-C exceptions requires some infrastructure setup for exceptions.
+   # Build support for the same in cxxabi on Darwin.
+-  if (is_apple || is_android || is_linux) {
++  if (is_apple || is_android || (is_linux && !disable_cpp_exceptions)) {
+     sources += [
+       "src/cxa_exception.cpp",
+       "src/cxa_personality.cpp",
+@@ -58,6 +58,9 @@ source_set("libcxxabi") {
+     if (!is_tsan) {
+       sources += [ "src/cxa_noexception.cpp" ]
+     }
++    if (is_linux) {
++      sources += [ "src/cxa_thread_atexit.cpp" ]
++    }
+   }
+ 
+   # Third party dependencies may depend on RTTI. Add support for the same in
