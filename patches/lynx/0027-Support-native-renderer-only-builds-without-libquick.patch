@@ -1,51 +1,27 @@
-From 8c070fa04f8c7038f21db206b3c669789a1e6c9a Mon Sep 17 00:00:00 2001
+From 07840bc20e4127aae54a467184803f86cd0ca80e Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
-Date: Sun, 27 Dec 2026 09:57:21 +0800
+Date: Sun, 27 Dec 2026 11:03:11 +0800
 Subject: [PATCH] Support native-renderer-only builds without libquick on
  Android
 
-Extend enable_native_renderer_only to Android and non-LTO builds so
-liblynx.so can be linked without libquick.so or QuickJS symbols:
+Wire enable_native_renderer_only into the Android build so liblynx.so can
+be built and loaded without libquick.so:
 
-- Guard QuickJS runtime/VM/profiler references in js_realm_manager.cc
-  and gate quickjs_profile in core/runtime/js/BUILD.gn so non-LTO and
-  Android builds never pull QuickJS symbols through JSExecutor.
-- Guard QuickjsContextWrapper::register_wasm_func_ in Android's
+- Guard QuickjsContextWrapper::register_wasm_func_ in Android'\''s
   webassembly_bridge.cc.
-- Expose enable_native_renderer_only in platform/android/lynx_android's
-  gradle.properties and build.gradle, and skip linking -lquick in
-  platform/android/lynx_android/BUILD.gn when enabled.
+- Expose enable_native_renderer_only in platform/android/lynx_android'\''s
+  gradle.properties, BuildConfig, and GN build args.
+- Skip linking -lquick in platform/android/lynx_android/BUILD.gn and skip
+  loading libquick.so in LynxLiteConfigs.requireQuickSharedLibrary() when
+  enable_native_renderer_only is enabled.
 ---
- core/runtime/js/BUILD.gn                      |  5 +++-
- .../modules/android/webassembly_bridge.cc     |  6 +++++
- core/runtime/js/js_realm_manager.cc           | 27 ++++++++++++++++---
- platform/android/lynx_android/BUILD.gn        |  6 +++--
- platform/android/lynx_android/build.gradle    |  1 +
- .../android/lynx_android/gradle.properties    |  1 +
- 6 files changed, 40 insertions(+), 6 deletions(-)
+ .../js/bindings/modules/android/webassembly_bridge.cc       | 6 ++++++
+ platform/android/lynx_android/BUILD.gn                      | 6 ++++--
+ platform/android/lynx_android/build.gradle                  | 2 ++
+ platform/android/lynx_android/gradle.properties             | 1 +
+ .../src/main/java/com/lynx/config/LynxLiteConfigs.java      | 2 +-
+ 5 files changed, 14 insertions(+), 3 deletions(-)
 
-diff --git a/core/runtime/js/BUILD.gn b/core/runtime/js/BUILD.gn
-index e13ba9e..9eb53ad 100644
---- a/core/runtime/js/BUILD.gn
-+++ b/core/runtime/js/BUILD.gn
-@@ -103,13 +103,16 @@ lynx_core_source_set("js") {
-     "../common/bindings/modules:native_modules",
-     "../profile",
-     "../profile/lepusng:lepusng_profile",
--    "../profile/quickjs:quickjs_profile",
-     "bindings",
-     "bindings/interceptor:interceptor_factory",
-     "jsi",
-     "//third_party/modp_b64",
-   ]
- 
-+  if (!enable_native_renderer_only) {
-+    deps += [ "../profile/quickjs:quickjs_profile" ]
-+  }
-+
-   if (is_android || is_ios || is_win || is_mac || enable_unittests) {
-     deps += [ "../profile/v8:v8_profile" ]
-   }
 diff --git a/core/runtime/js/bindings/modules/android/webassembly_bridge.cc b/core/runtime/js/bindings/modules/android/webassembly_bridge.cc
 index 31f78c0..36526a5 100644
 --- a/core/runtime/js/bindings/modules/android/webassembly_bridge.cc
@@ -74,112 +50,6 @@ index 31f78c0..36526a5 100644
  }
  
  }  // namespace js
-diff --git a/core/runtime/js/js_realm_manager.cc b/core/runtime/js/js_realm_manager.cc
-index 89ab598..64e3b50 100644
---- a/core/runtime/js/js_realm_manager.cc
-+++ b/core/runtime/js/js_realm_manager.cc
-@@ -73,7 +73,7 @@ namespace runtime {
- 
- namespace {
- 
--#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
-+#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
- 
- static constexpr int kMaxVMSize = 1;
- 
-@@ -211,6 +211,7 @@ void AlignRuntimeEngineWithVM(
- 
- void AllocateSlotForTrackableVM(
-     const std::shared_ptr<runtime::js::VMInstance>& vm, int32_t instance_id) {
-+#if !ENABLE_NATIVE_RENDERER_ONLY
-   if (vm->GetRuntimeType() == runtime::js::JSRuntimeType::quickjs) {
-     // Allocate a memory value statistics slot for the page that is
-     // about to be loaded in the virtual machine.
-@@ -221,6 +222,10 @@ void AllocateSlotForTrackableVM(
-     tasm::performance::GlobalMemoryMonitor::GetInstance().WithInstance(
-         instance_id, [slot](auto& state) { state.slot = slot; });
-   }
-+#else
-+  (void)vm;
-+  (void)instance_id;
-+#endif
- }
- 
- void RegisterVMForTraceAndMonitor(
-@@ -669,7 +674,7 @@ std::shared_ptr<runtime::js::JSIContext> JSRealmManager::CreateJSIContext(
-   bool need_create_vm = false;
-   if (!IsVMSharedAcrossGroups(rt.type())) {
-     need_create_vm = true;
--#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
-+#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
-     auto vm_instance = VMInstancePool::Instance().TakeVMInstance(rt.type());
-     if (!vm_instance) {
-       vm_instance = rt.createVM(nullptr);
-@@ -702,11 +707,13 @@ std::shared_ptr<runtime::js::JSIContext> JSRealmManager::CreateJSIContext(
- #else
-     auto vm_instance = rt.createVM(nullptr);
-     if (!IsSingleJSContext(create_params.group_id)) {
-+#if !ENABLE_NATIVE_RENDERER_ONLY
-       if (rt.type() == runtime::js::JSRuntimeType::quickjs) {
-         std::static_pointer_cast<js::QuickjsRuntimeInstance>(vm_instance)
-             ->SetReportingName(create_params.group_id,
-                                create_params.monitoring_group_label);
-       }
-+#endif
-       tasm::performance::GlobalMemoryMonitor::GetInstance().OnBtsVMCreate(
-           create_params.group_id, create_params.monitoring_group_label,
-           vm_instance);
-@@ -767,6 +774,12 @@ void JSRealmManager::EnsureConsolePostMan(
- std::unique_ptr<runtime::js::Runtime> JSRealmManager::MakeRuntime(
-     bool force_use_lightweight_js_engine, bool use_shared_context,
-     const tasm::PageOptions& page_options) {
-+#if ENABLE_NATIVE_RENDERER_ONLY
-+  (void)force_use_lightweight_js_engine;
-+  (void)use_shared_context;
-+  (void)page_options;
-+  return nullptr;
-+#else
-   TRACE_EVENT(LYNX_TRACE_CATEGORY_VITALS, JS_REALM_MANAGER_MAKE_RUNTIME);
-   if (IsInspectEnabled(force_use_lightweight_js_engine, page_options)) {
-     return js_realm_manager_delegate_->MakeRuntime(
-@@ -859,6 +872,7 @@ std::unique_ptr<runtime::js::Runtime> JSRealmManager::MakeRuntime(
- 
-   LOGW("No runtime made");
-   return nullptr;
-+#endif  // ENABLE_NATIVE_RENDERER_ONLY
- }
- 
- #if ENABLE_TRACE_PERFETTO
-@@ -866,6 +880,12 @@ std::shared_ptr<profile::RuntimeProfiler> JSRealmManager::MakeRuntimeProfiler(
-     std::shared_ptr<runtime::js::JSIContext> js_context,
-     bool force_use_lightweight_js_engine,
-     const tasm::PageOptions& page_options) {
-+#if ENABLE_NATIVE_RENDERER_ONLY
-+  (void)js_context;
-+  (void)force_use_lightweight_js_engine;
-+  (void)page_options;
-+  return nullptr;
-+#else
-   if (js_realm_manager_delegate_) {
-     return js_realm_manager_delegate_->MakeRuntimeProfiler(
-         js_context, force_use_lightweight_js_engine, page_options);
-@@ -885,6 +905,7 @@ std::shared_ptr<profile::RuntimeProfiler> JSRealmManager::MakeRuntimeProfiler(
-   }
- #endif  // defined(OS_IOS)
-   return nullptr;
-+#endif  // ENABLE_NATIVE_RENDERER_ONLY
- }
- #endif  // ENABLE_TRACE_PERFETTO
- 
-@@ -933,7 +954,7 @@ void JSRealmManager::PageOutJSRuntimeMemory(const std::string& group_id,
-     LOGW("JS page-out: not found VM, group=" << group_id);
-     return;
-   }
--#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
-+#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
-   auto* quickjs_runtime =
-       static_cast<runtime::js::QuickjsRuntimeInstance*>(vm.get());
-   int result = quickjs_runtime->PageOutGCMemory();
 diff --git a/platform/android/lynx_android/BUILD.gn b/platform/android/lynx_android/BUILD.gn
 index 11ad24d..78fd8e5 100644
 --- a/platform/android/lynx_android/BUILD.gn
@@ -198,10 +68,18 @@ index 11ad24d..78fd8e5 100644
      lib_dirs += [ "${primjs_native_lib_dir}" ]
      libs += [ "napi" ]
 diff --git a/platform/android/lynx_android/build.gradle b/platform/android/lynx_android/build.gradle
-index 0b6db84..49ecc2b 100644
+index 0b6db84..d99e01e 100644
 --- a/platform/android/lynx_android/build.gradle
 +++ b/platform/android/lynx_android/build.gradle
-@@ -286,6 +286,7 @@ task configGnCompileParas {
+@@ -29,6 +29,7 @@ android {
+         buildConfigField("Boolean","enable_packrel",enable_packrel)
+         buildConfigField("Boolean","enable_lepusng_worklet",enable_lepusng_worklet)
+         buildConfigField("Boolean","enable_napi_binding",enable_napi_binding)
++        buildConfigField("Boolean","enable_native_renderer_only",enable_native_renderer_only)
+ 
+         multiDexEnabled true
+ 
+@@ -286,6 +287,7 @@ task configGnCompileParas {
              gnBuildArgs_list.put("enable_packrel", "\"$enable_packrel\"")
              gnBuildArgs_list.put("enable_lepusng_worklet", "\"$enable_lepusng_worklet\"")
              gnBuildArgs_list.put("enable_napi_binding", "\"$enable_napi_binding\"")
@@ -221,3 +99,16 @@ index 9381195..ec9c9d4 100644
  # whether to link static library libc++_static.so
  use_cpp_static=true
  
+diff --git a/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java b/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
+index f04dbf4..30baf63 100644
+--- a/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
++++ b/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
+@@ -31,7 +31,7 @@ public class LynxLiteConfigs {
+ 
+   // LynxLite statically compiles certain libraries into the liblynx.so
+   public static boolean requireQuickSharedLibrary() {
+-    return !BuildConfig.enable_lite;
++    return !BuildConfig.enable_lite && !BuildConfig.enable_native_renderer_only;
+   }
+ 
+   // Many APIs in Fresco 2.x are not compatible with 1.x.

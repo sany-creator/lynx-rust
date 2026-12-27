@@ -1,15 +1,16 @@
-From d3bf81bb7f0263d2ac45a2515477eba17c8aa406 Mon Sep 17 00:00:00 2001
+From 1cf4db3792037986ae5df4124fc2654b087624f6 Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
-Date: Sat, 26 Dec 2026 23:32:34 +0800
+Date: Sun, 27 Dec 2026 11:02:30 +0800
 Subject: [PATCH] Decouple Clay from BoringSSL and unused Darwin frameworks
 
-When use_net_loader is disabled on desktop targets, Clay no longer needs
-the built-in HTTP stack or BoringSSL TLS. Gate LynxWebSocketModule on
-use_net_loader and provide a self-contained RFC 3174 SHA-1 fallback in
-clay/common/sha1.cc so desktop builds drop BoringSSL completely.
+When use_net_loader is disabled on desktop builds, Clay no longer needs
+BoringSSL: gate LynxWebSocketModule and BoringSSL deps on use_net_loader
+and replace the BoringSSL SHA-1 call in clay/common/sha1.cc with a
+self-contained RFC 3174 SHA-1 implementation.
 
-Also gate napi_binding_jsc and unused macOS frameworks (CoreData, WebKit,
-JavaScriptCore) behind enable_napi_binding and enable_lite_production.
+On macOS desktop embedder builds, also gate napi_binding_jsc on
+enable_napi_binding and avoid linking unused CoreData, WebKit, and
+JavaScriptCore frameworks.
 ---
  clay/common/BUILD.gn                          |   7 +-
  clay/common/sha1.cc                           | 107 ++++++++++++++++++
@@ -40,14 +41,14 @@ index 9f22b65..bee7a32 100644
      sources += [
        "//third_party/boringssl/src/crypto/cpu_aarch64_linux.cc",
 diff --git a/clay/common/sha1.cc b/clay/common/sha1.cc
-index 5364513..01ed7d6 100644
+index 5364513..6bcba40 100644
 --- a/clay/common/sha1.cc
 +++ b/clay/common/sha1.cc
 @@ -4,10 +4,14 @@
  
  #include "clay/common/sha1.h"
  
-+#include <array>
++#include <string_view>
 +#include <cstdint>
 +#include <cstring>
  #include <string>

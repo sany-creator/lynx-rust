@@ -1,0 +1,39 @@
+Subject: [PATCH] Add opt-in standard stack protector on macOS
+
+Add an opt-in use_standard_stack_protector GN arg (default false) to
+build/config/compiler/BUILD.gn so macOS size-optimized builds can switch
+from -fstack-protector-all to -fstack-protector --param=ssp-buffer-size=4
+(matching Linux) without conflating stack hardening with exception or
+unwind-table flags.
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index c856c0f..4d485b1 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -25,6 +25,10 @@ import("//build/toolchain/clang.gni")
+ import("//build/toolchain/wasm.gni")
+ 
+ declare_args() {
++  # On macOS, switch from -fstack-protector-all to the standard buffer-size=4
++  # stack protector used on Linux to reduce binary size in leaf functions.
++  use_standard_stack_protector = false
++
+   # Normally, Android builds are lightly optimized, even for debug builds, to
+   # keep binary size down. Setting this flag to true disables such optimization
+   android_full_debug = false
+@@ -118,7 +122,14 @@ config("compiler") {
+ 
+     # Stack protection.
+     if (is_mac) {
+-      cflags += [ "-fstack-protector-all" ]
++      if (use_standard_stack_protector) {
++        cflags += [
++          "-fstack-protector",
++          "--param=ssp-buffer-size=4",
++        ]
++      } else {
++        cflags += [ "-fstack-protector-all" ]
++      }
+     } else if (is_linux) {
+       cflags += [
+         "-fstack-protector",

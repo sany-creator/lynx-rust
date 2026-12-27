@@ -40,3 +40,29 @@ and are applied at the same stage as the buildroot changes:
 
 6. `0006-Check-family-before-file-access.patch`
    - Checks file accessibility only for fonts matching the requested family.
+
+7. `0007-Add-opt-in-desktop-no-exceptions-flag.patch`
+   - Adds an opt-in `disable_cpp_exceptions` GN arg (default `false`) for macOS
+     and Linux runtime libraries while leaving host tools such as `lynx-cssc`
+     unaffected. On Linux with `use_flutter_cxx = true`, switches bundled
+     `libcxxabi` to `cxa_noexception.cpp` and `cxa_thread_atexit.cpp`, removing
+     `libunwind` from `liblynx.so`.
+
+8. `0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch`
+   - Gates macOS `OpenGL.framework` on `skia_use_gl`, defines
+     `SK_DISABLE_TRACING` on non-Android builds when `enable_trace == "none"`,
+     and guards `SK_ENABLE_OPTIMIZE_SIZE` macros in `SkTypes.h` with `#ifndef`
+     so `skia_enable_optimize_size = true` works alongside
+     `skia_enable_flutter_defines`.
+
+9. `0009-Add-opt-in-standard-stack-protector-on-macOS.patch`
+   - Adds an opt-in `use_standard_stack_protector` GN arg (default `false`) to
+     switch macOS builds from `-fstack-protector-all` to
+     `-fstack-protector --param=ssp-buffer-size=4` (matching Linux) while
+     preserving unwind tables for crash backtraces.
+
+10. `0010-Allow-linking-system-FreeType2-on-Linux.patch`
+    - Adds an opt-in `use_system_freetype` GN arg (default `false`, Linux-only)
+      to `third_party/freetype2/BUILD.gn` so Skia and HarfBuzz dynamically link
+      `libfreetype.so.6` from the Debian sysroot (or host system) instead of
+      embedding static FreeType2.

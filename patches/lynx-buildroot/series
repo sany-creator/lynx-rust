@@ -6,5 +6,5 @@
 0006-Check-family-before-file-access.patch
 0007-Add-opt-in-desktop-no-exceptions-flag.patch
 0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch
-0009-Use-standard-stack-protector-and-disable-unwind-tabl.patch
+0009-Add-opt-in-standard-stack-protector-on-macOS.patch
 0010-Allow-linking-system-FreeType2-on-Linux.patch

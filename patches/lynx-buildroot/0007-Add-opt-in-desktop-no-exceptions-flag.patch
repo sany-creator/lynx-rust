@@ -42,25 +42,20 @@ index f85ec1c..cc44cfb 100644
    _native_compiler_configs += [ "//build/config/ios:sdk" ]
  } else if (is_tvos) {
 diff --git a/build/secondary/third_party/libcxxabi/BUILD.gn b/build/secondary/third_party/libcxxabi/BUILD.gn
-index be23efb..969578c 100644
+index be23efb..c12aa02 100644
 --- a/build/secondary/third_party/libcxxabi/BUILD.gn
 +++ b/build/secondary/third_party/libcxxabi/BUILD.gn
-@@ -49,7 +49,7 @@ source_set("libcxxabi") {
+@@ -49,7 +49,12 @@ source_set("libcxxabi") {
    # No translation units in the engine are built with exceptions. But, using
    # Objective-C exceptions requires some infrastructure setup for exceptions.
    # Build support for the same in cxxabi on Darwin.
 -  if (is_apple || is_android || is_linux) {
-+  if (is_apple || is_android || (is_linux && !disable_cpp_exceptions)) {
++  if (is_linux && disable_cpp_exceptions) {
++    sources += [
++      "src/cxa_noexception.cpp",
++      "src/cxa_thread_atexit.cpp",
++    ]
++  } else if (is_apple || is_android || is_linux) {
      sources += [
        "src/cxa_exception.cpp",
        "src/cxa_personality.cpp",
-@@ -58,6 +58,9 @@ source_set("libcxxabi") {
-     if (!is_tsan) {
-       sources += [ "src/cxa_noexception.cpp" ]
-     }
-+    if (is_linux) {
-+      sources += [ "src/cxa_thread_atexit.cpp" ]
-+    }
-   }
- 
-   # Third party dependencies may depend on RTTI. Add support for the same in

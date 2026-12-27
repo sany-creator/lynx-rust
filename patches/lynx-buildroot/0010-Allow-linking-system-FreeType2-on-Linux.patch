@@ -8,10 +8,10 @@ include_dirs override in third_party/skia/BUILD.gn so Skia inherits the
 public_configs include path from //third_party/freetype2 in both modes.
 
 diff --git a/third_party/freetype2/BUILD.gn b/third_party/freetype2/BUILD.gn
-index ca426efc1..7cd813489 100644
+index ca426efc1..9c5ba48ab 100644
 --- a/third_party/freetype2/BUILD.gn
 +++ b/third_party/freetype2/BUILD.gn
-@@ -26,12 +26,27 @@
+@@ -26,12 +26,28 @@
  # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  
@@ -28,6 +28,7 @@ index ca426efc1..7cd813489 100644
 -    "include",
 -  ]
 +  if (use_system_freetype) {
++    assert(is_linux, "use_system_freetype is only supported on Linux")
 +    if (sysroot != "") {
 +      include_dirs = [ "$sysroot/usr/include/freetype2" ]
 +    } else {
@@ -42,7 +43,7 @@ index ca426efc1..7cd813489 100644
  
    cflags = []
  
-@@ -50,6 +65,11 @@ group("freetype") {
+@@ -50,6 +66,11 @@ group("freetype") {
    ]
  }
  
@@ -54,7 +55,7 @@ index ca426efc1..7cd813489 100644
  target(default_library_type, "freetype2") {
    sources = [
      "src/autofit/autofit.c",
-@@ -110,6 +130,7 @@ target(default_library_type, "freetype2") {
+@@ -110,6 +131,7 @@ target(default_library_type, "freetype2") {
      "//third_party/libpng",
    ]
  }

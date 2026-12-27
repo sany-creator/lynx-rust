@@ -277,6 +277,7 @@ desktop_enable_embedder_layer = true
 enable_clay_standalone = true
 disable_visibility_hidden = false
 disable_cpp_exceptions = true
+use_standard_stack_protector = true
 use_ndk_static_cxx = false
 enable_linker_map = false
 enable_clay = true
@@ -532,12 +533,17 @@ build_android() {
   elif [[ -z "$readelf_bin" ]] && command -v readelf >/dev/null 2>&1; then
     readelf_bin="readelf"
   fi
-  if [[ -n "$readelf_bin" ]]; then
-    if "$readelf_bin" -d "$tmp_so" | grep -q "libquick\.so"; then
-      rm -f -- "$tmp_so"
-      printf 'ERROR: liblynx.so in %s unexpectedly depends on libquick.so\n' "$android_aar" >&2
-      exit 1
-    fi
+  if [[ -z "$readelf_bin" ]]; then
+    rm -f -- "$tmp_so"
+    printf 'ERROR: neither llvm-readelf nor readelf is available to verify %s\n' "$android_aar" >&2
+    exit 1
+  fi
+  local dynamic_section
+  dynamic_section="$("$readelf_bin" -d "$tmp_so")"
+  if grep -q "libquick\.so" <<<"$dynamic_section"; then
+    rm -f -- "$tmp_so"
+    printf 'ERROR: liblynx.so in %s unexpectedly depends on libquick.so\n' "$android_aar" >&2
+    exit 1
   fi
   rm -f -- "$tmp_so"
 

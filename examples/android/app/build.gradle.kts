@@ -151,14 +151,14 @@ val stageAndroidRustArtifacts by tasks.registering {
         val primjsJniDirs = listOf(
             prebuiltAndroidSdkDir.resolve("jniLibs/arm64-v8a"),
             repositoryRoot.resolve(".deps/lynx-sdk/current/android/jniLibs/arm64-v8a"),
-            repositoryRoot.resolve(
-                "third_party/lynx/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
-            ),
         )
         val libName = "libquick.so"
+        val quickDst = stagedJniDir.resolve("arm64-v8a/$libName")
         val src = primjsJniDirs.map { it.resolve(libName) }.firstOrNull { it.isFile }
         if (src != null) {
-            src.copyTo(stagedJniDir.resolve("arm64-v8a/$libName"), overwrite = true)
+            src.copyTo(quickDst, overwrite = true)
+        } else if (quickDst.exists()) {
+            quickDst.delete()
         }
 
         val wasmSrc = repositoryRoot.resolve(
