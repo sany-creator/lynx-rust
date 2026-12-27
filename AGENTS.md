@@ -42,17 +42,22 @@ its own `AGENTS.md`.
 | `scripts/` | Build, verification, and release scripts shared by local workflows and CI. |
 | `include/` | Public C headers for the rendering ABI. |
 | `android/` | Android build dependency locks. The demo app lives in `examples/android/`. |
-| `third_party/` and `patches/` | Pinned upstream sources and the patch series applied to them, respectively. |
+| `third_party/` and [`patches/`](patches/AGENTS.md) | Pinned upstream sources and per-repo Quilt patch series applied to them, respectively. |
 | `docs/` | Architecture, design decisions, limitations, and operational guides. |
 
-## LynxEngine Patch Series (`patches/lynx/`)
+## Upstream Patch Series (`patches/`)
 
-All changes to `third_party/lynx` are maintained as an ordered Quilt-style patch series in `patches/lynx/series` so each change can be upstreamed independently:
+All native engine and Habitat dependency changes are maintained as per-repository
+Quilt patch series under `patches/` (`patches/lynx/`, `patches/lynx-buildroot/`,
+`patches/skia/`, `patches/freetype2/`). Follow [`patches/AGENTS.md`](patches/AGENTS.md)
+for directory placement, split/merge boundaries, stable numbering, `git format-patch`
+formatting, and README upstream-status tracking.
 
-- **One feature or fix per patch**: Add a new sequentially numbered `.patch` file (`0005-...`, `0006-...`, etc.) and append it to `patches/lynx/series`. Do **not** fold unrelated fixes or features into existing patches (`0001`–`0004`).
-- **Keep patches upstreamable**: Generate patches as clean `git format-patch` / unified diffs scoped to a single concern (e.g., a standalone bugfix, a build flag, or an embedder API) so each file maps cleanly to one upstream PR.
-- **Drop merged patches on submodule bumps**: When an upstream PR lands and `third_party/lynx` is updated past that commit, delete the corresponding `.patch` file and remove it from `patches/lynx/series`.
-- **Prebuilt SDK rebuilds**: `scripts/lynx-sdk-tag.sh` hashes `third_party/lynx` HEAD together with `patches/lynx/series` and all listed patches. Modifying any patch requires rebuilding and publishing the prebuilt SDK via `.github/workflows/build-lynx-sdk.yml` and updating the pinned tag/checksum in `crates/lynx-build-support/src/sdk.rs`.
+- `series` in each directory is the single source of truth for active patches.
+- Modifying any patch changes the content-addressed tag computed by
+  `scripts/lynx-sdk-tag.sh` and requires rebuilding/publishing the prebuilt SDK
+  via `.github/workflows/build-lynx-sdk.yml` and updating
+  `crates/lynx-build-support/src/sdk.rs`.
 
 ## Documentation & Release Conventions
 
