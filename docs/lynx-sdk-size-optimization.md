@@ -4,7 +4,7 @@
 
 ## 1. 当前体积基线
 
-以下为最初优化前基线（`lynx-sdk-fb3beae2-8e4372a2`）实测；当前 `crates/lynx-build-support/src/sdk.rs` 默认 pin 为 `lynx-sdk-fb3beae2-78cae6b4`，待本轮深度裁剪由 CI 发布后再更新 pin：
+以下为最初优化前基线（`lynx-sdk-fb3beae2-8e4372a2`）实测；当前 `crates/lynx-build-support/src/sdk.rs` 已 pin 至完成本轮深度裁剪后的 CI 预构建版本 `lynx-sdk-fb3beae2-6602d17b`：
 
 | 平台 | 核心产物（未压缩） | 主要体积来源 |
 | --- | --- | --- |
@@ -64,17 +64,20 @@
    - Skia 补丁拆分为独立关注点维护在 [`patches/skia/`](../patches/skia/README.md)：[`0003-Gate-macOS-OpenGL-framework-on-skia_use_gl.patch`](../patches/skia/0003-Gate-macOS-OpenGL-framework-on-skia_use_gl.patch)（按 `skia_use_gl` 门控 macOS `OpenGL.framework`）、[`0004-Disable-Skia-tracing-when-enable_trace-is-none.patch`](../patches/skia/0004-Disable-Skia-tracing-when-enable_trace-is-none.patch)（`enable_trace == "none"` 时为桌面端定义 `SK_DISABLE_TRACING`）、[`0005-Guard-SK_ENABLE_OPTIMIZE_SIZE-macros-with-ifndef.patch`](../patches/skia/0005-Guard-SK_ENABLE_OPTIMIZE_SIZE-macros-with-ifndef.patch)（修复 `SkTypes.h` 宏重定义以启用 `skia_enable_optimize_size = true` / `SK_DISABLE_SDF_TEXT`）；并在桌面端关闭 `skia_enable_precompile`、`skia_enable_sksl_in_raster_pipeline` 以及未使用的 WebP/JPEG 编码器（使用 Skia 内置 `skia_use_no_webp_encode` / `skia_use_no_jpeg_encode`，保留全部图片解码与 PNG 截图编码；注意 `lynx_view_take_snapshot` 因此仅支持 PNG 格式，JPEG 快照请求会返回失败）。
    - [`patches/freetype2/0001-Allow-linking-system-FreeType2-on-Linux.patch`](../patches/freetype2/0001-Allow-linking-system-FreeType2-on-Linux.patch) 与 [`patches/skia/0006-Inherit-FreeType2-include-dirs-from-public-config.patch`](../patches/skia/0006-Inherit-FreeType2-include-dirs-from-public-config.patch) 新增默认关闭的 Linux 专属 `use_system_freetype` 开关并移除 Skia 中的硬编码头文件目录；Linux 构建启用后，Skia 与 HarfBuzz 共同动态链接 Debian sysroot 中的 `libfreetype.so.6`（`libfontconfig.so.1` 运行期本就依赖它，保持 `GLIBC_2.18` 兼容），避免静链 790 KB 的 `libfreetype2.a`；打包时使用 `strip --strip-unneeded -R .comment -R .note.gnu.gold-version` 清理额外元数据节。
 
-### 实测与预期汇总
+### CI 最终实测汇总（`lynx-sdk-fb3beae2-6602d17b`，保留 unwind tables）
 
-| 平台 | 优化前基线 | 配置级裁剪后 | 深度裁剪后（本轮，保留 unwind tables） | 验证状态 |
-| --- | --- | --- | --- | --- |
-| **macOS (`arm64`)** | `libLynx.dylib` 45.4 MB | 15.52 MB（CI） | **`~7.4–7.5 MB`**（`.gz` **`~3.6 MB`**，`-52%` vs 15.52 MB） | 本地实测：`dialect-demo` 6 张 1520×1520 渲染图逐字节一致，工作区测试与 `lynx-cssc` 全通过 |
-| **Linux (`arm64`)** | `liblynx.so` 37.64 MB（`x86_64`） | 15.81 MB（`x86_64`） | **`~7.8–8.0 MB`**（无 `.eh_frame` 时实测 `7.00 MB` / `.gz` `3.40 MB`；保留 `.eh_frame` 约增加 `0.8–1.0 MB`，`.gz` 约 `3.7 MB`；`104` 导出，`GLIBC_2.18`） | OrbStack `ubuntu:24.04` `arm64` 端到端实测通过 `dlopen`、全量 69 个 `lynx-host` 导出、`lynx_windowless_preload_fonts` 与 `lynx-cssc`；待 CI 产出精确最终字节数 |
-| **Android (`arm64-v8a`)** | 原生 9.98 MB（`liblynx` 6.98 + `libquick` 2.59 + `libnapi` 0.41） | 原生 6.85 MB（`liblynx` 4.26 + `libquick` 2.59） | **`2.72 MB`**（`liblynx.so` `2,847,240 B`，`.gz` **`1.27 MB`**，`libquick.so` **`0 MB`**；原生总计 **`-72.8%`** vs 初始 / **`-60.3%`** vs 6.85 MB；AAR `3.59 MB`） | OrbStack `ubuntu:24.04`（`linux/amd64`）端到端实测通过：零 `DT_NEEDED libquick.so`、`DT_ANDROID_RELA` `34 KB`、16 KB `LOAD` 页对齐（`0x4000`）、仅 3 个导出符号（含 `lynx_renderer_get_api`）；要求 Android API 23+，待 CI 出包后 pin |
+| 平台 | 优化前基线 | 配置级裁剪后（`78cae6b4`） | 深度裁剪后（`6602d17b`） | 归档变化（`78cae6b4` → `6602d17b`） | 验证状态 |
+| --- | --- | --- | --- | --- | --- |
+| **macOS (`arm64`)** | `libLynx.dylib` 45.4 MiB | `libLynx.dylib` 15.52 MiB（`.tar.gz` 6.86 MiB） | **`libLynx.dylib` 7.35 MiB**（`7,705,264 B`，`103` 导出，保留 `__unwind_info`） | 6.86 MiB → **3.95 MiB（-42.3%）** | 线上产物实测：`dialect-demo` 6 张 1520×1520 无头渲染、工作区测试与 `lynx-cssc` 全通过 |
+| **macOS (`x86_64`)** | — | `.tar.gz` 7.28 MiB | **`libLynx.dylib` 7.92 MiB**（`8,306,200 B`，`103` 导出，保留 `__unwind_info`） | 7.28 MiB → **4.16 MiB（-42.9%）** | 线上产物导出表、框架依赖与 SHA-256 校验通过 |
+| **Linux (`x86_64`)** | `liblynx.so` 37.64 MiB | `liblynx.so` 15.81 MiB（`.tar.gz` 7.03 MiB） | **`liblynx.so` 8.94 MiB**（`9,372,928 B`，`104` 导出，`GLIBC_2.18`，保留 `.eh_frame`） | 7.03 MiB → **4.28 MiB（-39.1%）** | 线上产物 `DT_NEEDED`、`GLIBC_2.18`、导出表与 SHA-256 校验通过 |
+| **Linux (`arm64`)** | — | `.tar.gz` 6.84 MiB | **`liblynx.so` 8.63 MiB**（`9,052,848 B`，`104` 导出，`GLIBC_2.18`，保留 `.eh_frame`） | 6.84 MiB → **4.30 MiB（-37.2%）** | OrbStack `ubuntu:24.04` `arm64` 加载线上产物 `dlopen`、`lynx_renderer_get_api` 与 `lynx-cssc` 全通过 |
+| **Windows (`x64`)** | — | `.tar.gz` 7.93 MiB | **`lynx.dll` 13.33 MiB**（`13,979,648 B`） | 7.93 MiB → **6.19 MiB（-21.9%）** | 线上产物 COFF 导出表（含 `lynx_renderer_get_api` 与 `lynx_resource_response_set_error_message`）及 SHA-256 校验通过 |
+| **Android (`arm64-v8a`)** | 原生 9.98 MiB（`liblynx` 6.98 + `libquick` 2.59 + `libnapi` 0.41） | 原生 6.85 MiB（`liblynx` 4.26 + `libquick` 2.59，`.tar.gz` 5.50 MiB） | **`liblynx.so` 2.72 MiB**（`2,847,240 B`，`libquick.so` **`0 B`**；AAR **3.59 MiB**） | 5.50 MiB → **4.00 MiB（-27.2%）** | 线上产物零 `DT_NEEDED libquick.so`、`DT_ANDROID_RELA` `34 KB`、16 KB `LOAD` 对齐（`0x4000`）、仅 3 个导出符号（要求 Android API 23+） |
 
 ## 4. 图形后端选型：桌面端保留 Skia，暂不切换 Skity
 
-在保留 Skia 的前提下，macOS `libLynx.dylib` 已降至 **7.43 MB**（`.gz` **3.62 MB**），其中 Skia 自身仅占 `1.60 MB`（外加 ICU + HarfBuzz `0.66 MB` 与 `icudtl.dat` `761 KB`）。尽管上游 Clay 支持 `enable_skity = true`（Skity + `tttext`），但经源码级核查，现阶段**桌面端（macOS / Linux / Windows）保持 Skia，暂不切换 Skity**，原因如下：
+在保留 Skia 的前提下，macOS `arm64` `libLynx.dylib` 已降至 **7.35 MiB**（含 `icudtl.dat` 的归档为 **3.95 MiB**），其中 Skia 自身仅占约 `1.60 MiB`（外加 ICU + HarfBuzz `0.66 MiB` 与 `icudtl.dat` `761 KiB`）。尽管上游 Clay 支持 `enable_skity = true`（Skity + `tttext`），但经源码级核查，现阶段**桌面端（macOS / Linux / Windows）保持 Skia，暂不切换 Skity**，原因如下：
 
 1. **桌面软件渲染与无头渲染路径严重受限**：
    - `lynx-rust` 依赖 Linux / Windows 的软件回退渲染（`softbuffer`）以及 macOS / Windows 的无头渲染（`render_headless`）。
@@ -94,7 +97,7 @@
 
 ## 5. 剩余可选优化方向
 
-经过第 3 节的深度裁剪后，macOS（`~7.4 MB`）与 Linux（`~7.8–8.0 MB`）已进入收益递减区间（剩余体积主要为 Skia 核心 1.35 MB + Clay/Lynx 渲染核心 2.02 MB + `libc++` 0.77 MB + ICU/HarfBuzz 0.72 MB + ELF `.rela.dyn` 0.75 MB + `.eh_frame` unwind 表）：
+经过第 3 节的深度裁剪后，macOS（`7.35 MiB` / `7.92 MiB`）与 Linux（`8.63 MiB` / `8.94 MiB`）已进入收益递减区间（剩余体积主要为 Skia 核心、Clay/Lynx 渲染核心、`libc++`、ICU/HarfBuzz、重定位表与 unwind 表）：
 
 - **桌面端保留项说明**：
   - macOS 与 Linux 保留完整 unwind tables（`__unwind_info` / `.eh_frame`）以保证原生崩溃堆栈与性能采样可用。
@@ -104,7 +107,7 @@
 - **Android 应用侧后续可选优化**：
   - `lynx-native-renderer` AAR 剩余体积主要由 `classes.jar`（`2.59 MB`）构成；下游 Android 应用可在自身 `build.gradle.kts` 中启用 R8（`isMinifyEnabled = true`、`isShrinkResources = true`）并配合 `consumerProguardFiles` 裁剪未使用的 Java 类，预计可在最终 APK 中再减少约 `1.5–2.0 MB` DEX 体积。
 - **Windows (`x64`)**：
-  - 已同步接入零 BoringSSL、零 QuickJS/`libregexp`/Radon 与 Skia 精简（待 CI 首次验证）；若后续需进一步压小 `lynx.dll`，可评估在 CI 中验证 `enable_lto = true`（ThinLTO）与导出表收窄（当前为 `disable_visibility_hidden = true`）。
+  - 已接入零 BoringSSL、零 QuickJS/`libregexp`/Radon 与 Skia 精简（`lynx.dll` 13.33 MiB，归档 6.19 MiB，`-21.9%`）；若后续需进一步压小 `lynx.dll`，可评估在 CI 中验证 `enable_lto = true`（ThinLTO）与导出表收窄（当前为 `disable_visibility_hidden = true`）。
 
 ## 6. 验证与回归门禁
 
