@@ -1,0 +1,1457 @@
+From f9a1c16cffb574a6080a75fc8bdb84c203a3fc8a Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:02:30 +0800
+Subject: [PATCH] Add native-renderer-only build option without QuickJS
+
+Introduce an opt-in enable_native_renderer_only GN argument (default false)
+for hosts that drive the 20-primitive C native renderer API directly without
+JavaScript, LepusNG, or template bundle decoding.
+
+When enabled:
+- Drop QuickJS sources (including libregexp), JSI QuickJS, LepusNG VM, and
+  QuickJS/LepusNG profiler compilation units.
+- Reuse upstream empty shims (lynx_value_extended_empty.cc and
+  empty_renderer_functions.cc) and guard QuickJS/BTS/libregexp/profiler
+  entry points so zero QuickJS or libregexp symbols are referenced even on
+  non-LTO targets such as Windows.
+- Use minimal native-renderer symbol export lists (declared as GN inputs)
+  on macOS and Linux so dead-stripping eliminates unreachable template and
+  JS subsystems.
+---
+ config.gni                                    |   4 +
+ core/BUILD.gn                                 |   1 +
+ core/renderer/page_proxy.cc                   |   8 +
+ core/renderer/template_assembler.cc           |  26 +++
+ core/renderer/template_entry.cc               |   4 +-
+ core/runtime/BUILD.gn                         |  14 +-
+ core/runtime/js/BUILD.gn                      |   9 +-
+ core/runtime/js/bytecode/js_cache_manager.cc  |   4 +
+ core/runtime/js/js_realm_manager.cc           |  27 +++-
+ core/runtime/js/jsi/quickjs/BUILD.gn          |   8 +-
+ core/runtime/lepus/bindings/BUILD.gn          |   9 +-
+ core/runtime/lepus/build.gni                  |  10 +-
+ core/runtime/lepus/lepus_error_helper.cc      |  23 +++
+ core/runtime/lepus/regexp_api.cc              |   5 +
+ core/runtime/lepus/string_api.cc              |  25 +++
+ core/runtime/lepusng/BUILD.gn                 |   8 +-
+ core/runtime/lepusng/bindings/renderer_ng.cc  |   6 +
+ core/runtime/lepusng/jsvalue_helper.cc        | 151 ++++++++++++++++++
+ core/runtime/mts_context_factory.cc           |  14 ++
+ core/shell/lynx_shell.cc                      |  14 ++
+ core/shell/runtime/bts/bts_runtime.cc         | 137 ++++++++++++++++
+ .../bts/bts_runtime_standalone_helper.cc      |  19 +++
+ core/template_bundle/lynx_template_bundle.cc  |  27 ++++
+ .../binary_decoder/template_binary_reader.cc  |   6 +
+ platform/darwin/macos/BUILD.gn                |   9 +-
+ .../exported_symbols_native_renderer.sym      |  77 +++++++++
+ platform/linux/BUILD.gn                       |   9 +-
+ .../exported_symbols_native_renderer.sym      |  83 ++++++++++
+ third_party/quickjs/BUILD.gn                  |  11 +-
+ 29 files changed, 725 insertions(+), 23 deletions(-)
+ create mode 100644 platform/darwin/macos/exported_symbols_native_renderer.sym
+ create mode 100644 platform/linux/exported_symbols_native_renderer.sym
+
+diff --git a/config.gni b/config.gni
+index 998ebf2..14d7b57 100644
+--- a/config.gni
++++ b/config.gni
+@@ -126,6 +126,10 @@ declare_args() {
+ 
+   # Controls whether to disable RTS DevTool integration
+   disable_rts_devtool = false
++
++  # Build a pure native-renderer binary without QuickJS, BTS JS runtime, or
++  # template/Radon decoding paths.
++  enable_native_renderer_only = false
+ }
+ 
+ declare_args() {
+diff --git a/core/BUILD.gn b/core/BUILD.gn
+index 09aee75..9a39369 100644
+--- a/core/BUILD.gn
++++ b/core/BUILD.gn
+@@ -44,6 +44,7 @@ config("lynx_public_config") {
+     "ENABLE_JUST_LEPUSNG=${enable_just_lepusng}",
+     "ENABLE_INSPECTOR=${enable_inspector}",
+     "LYNX_ENABLE_LOGBOX=${enable_logbox}",
++    "ENABLE_NATIVE_RENDERER_ONLY=${enable_native_renderer_only}",
+   ]
+ 
+   if (is_android) {
+diff --git a/core/renderer/page_proxy.cc b/core/renderer/page_proxy.cc
+index fb2a72e..13841af 100644
+--- a/core/renderer/page_proxy.cc
++++ b/core/renderer/page_proxy.cc
+@@ -1285,6 +1285,13 @@ void PageProxy::RenderWithSSRData(
+     TemplateAssembler *tasm, const lepus::Value &ssr_out_value,
+     const lepus::Value &injected_data, int32_t instance_id,
+     std::shared_ptr<PipelineOptions> &pipeline_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)tasm;
++  (void)ssr_out_value;
++  (void)injected_data;
++  (void)instance_id;
++  (void)pipeline_options;
++#else
+   DispatchOption option(this);
+   // Reset the status of hydration.
+   hydrate_info_ = SSRHydrateInfo{};
+@@ -1336,6 +1343,7 @@ void PageProxy::RenderWithSSRData(
+ 
+   ssr::SSRRenderUtils::ProcessSsrScriptIfNeeded(
+       ssr_out_value, this, injected_data, ssr_data_update_manager_.get());
++#endif
+ }
+ 
+ void PageProxy::RenderWithSSRData(
+diff --git a/core/renderer/template_assembler.cc b/core/renderer/template_assembler.cc
+index fb278e5..5ee848d 100644
+--- a/core/renderer/template_assembler.cc
++++ b/core/renderer/template_assembler.cc
+@@ -877,6 +877,12 @@ void TemplateAssembler::LoadTemplateBundle(
+     const std::string& url, LynxTemplateBundle template_bundle,
+     const std::shared_ptr<TemplateData>& template_data,
+     std::shared_ptr<PipelineOptions>& pipeline_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)url;
++  (void)template_bundle;
++  (void)template_data;
++  (void)pipeline_options;
++#else
+   // TODO (nihao.royal) add testbench for LoadTemplateBundle.
+   RECORD(LoadTemplateBundle, GetLogContext(), url, template_bundle.GetBinary(),
+          template_data, record_id_);
+@@ -905,12 +911,19 @@ void TemplateAssembler::LoadTemplateBundle(
+             this, std::move(template_bundle), page_options_);
+       });
+   ClearCacheData();
++#endif
+ }
+ 
+ void TemplateAssembler::LoadTemplate(
+     const std::string& url, std::vector<uint8_t> source,
+     const std::shared_ptr<TemplateData>& template_data,
+     std::shared_ptr<PipelineOptions>& pipeline_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)url;
++  (void)source;
++  (void)template_data;
++  (void)pipeline_options;
++#else
+   RECORD(LoadTemplate, GetLogContext(), url, source, template_data, record_id_);
+   SyncRecordIdToElementManager();
+   source_size_ = source.size();
+@@ -937,12 +950,19 @@ void TemplateAssembler::LoadTemplate(
+         return true;
+       });
+   ClearCacheData();
++#endif
+ }
+ 
+ void TemplateAssembler::LoadLynxML(
+     const std::string& url, std::string source,
+     const std::shared_ptr<TemplateData>& template_data,
+     std::shared_ptr<PipelineOptions>& pipeline_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)url;
++  (void)source;
++  (void)template_data;
++  (void)pipeline_options;
++#else
+   source_size_ = source.size();
+   url_ = url;
+   pre_painting_ = pipeline_options->enable_pre_painting;
+@@ -973,6 +993,7 @@ void TemplateAssembler::LoadLynxML(
+         return true;
+       });
+   ClearCacheData();
++#endif
+ }
+ 
+ // LoadTemplate function will execute the following functions in sequence
+@@ -1437,6 +1458,10 @@ void TemplateAssembler::DidFetchBundle(
+ void TemplateAssembler::LoadComponentWithCallbackInfo(
+     LazyBundleLoader::CallBackInfo callback_info,
+     std::shared_ptr<PipelineOptions>& pipeline_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)callback_info;
++  (void)pipeline_options;
++#else
+   const auto& url = callback_info.component_url;
+   auto sync = callback_info.sync;
+   auto callback_id = callback_info.callback_id;
+@@ -1524,6 +1549,7 @@ void TemplateAssembler::LoadComponentWithCallbackInfo(
+                                              pipeline_options);
+     }
+   }
++#endif
+ }
+ 
+ void TemplateAssembler::DidComponentLoaded(
+diff --git a/core/renderer/template_entry.cc b/core/renderer/template_entry.cc
+index c5b66e9..c612182 100644
+--- a/core/renderer/template_entry.cc
++++ b/core/renderer/template_entry.cc
+@@ -136,7 +136,7 @@ bool TemplateEntry::ConstructContext(
+     vm_context_->SetSdkVersion(assembler->target_sdk_version_);
+     vm_context_->Initialize();
+   }
+-#if ENABLE_TRACE_PERFETTO
++#if ENABLE_TRACE_PERFETTO && !ENABLE_NATIVE_RENDERER_ONLY
+   if (is_lepusng_binary) {
+     auto context = runtime::MTSRuntime::ToQuickContext(vm_context_.get());
+     auto profiler =
+@@ -412,7 +412,7 @@ bool TemplateEntry::Execute() {
+ TemplateEntry::~TemplateEntry() {
+   template_bundle_.css_style_manager_->SetThreadStopFlag(true);
+   template_bundle_.lepus_chunk_manager_->SetThreadStopFlag(true);
+-#if ENABLE_TRACE_PERFETTO
++#if ENABLE_TRACE_PERFETTO && !ENABLE_NATIVE_RENDERER_ONLY
+   if (vm_context_ && vm_context_->IsLepusNGContext()) {
+     auto context = runtime::MTSRuntime::ToQuickContext(vm_context_.get());
+     context->RemoveRuntimeProfiler();
+diff --git a/core/runtime/BUILD.gn b/core/runtime/BUILD.gn
+index 8827241..3658731 100644
+--- a/core/runtime/BUILD.gn
++++ b/core/runtime/BUILD.gn
+@@ -33,10 +33,14 @@ lynx_core_source_set("runtime") {
+     "lepus:lepus",
+     "lepusng:lepus_ng",
+     "profile",
+-    "profile/lepusng:lepusng_profile",
+-    "profile/quickjs:quickjs_profile",
+     "//third_party/modp_b64",
+   ]
++  if (!enable_native_renderer_only) {
++    deps += [
++      "profile/lepusng:lepusng_profile",
++      "profile/quickjs:quickjs_profile",
++    ]
++  }
+ 
+   deps += runtime_extend_deps
+ 
+@@ -47,7 +51,11 @@ lynx_core_source_set("runtime") {
+   if (enable_unittests || disable_rts_ng) {
+     defines += [ "LYNX_HAS_RTS_RUNTIME=0" ]
+   }
+-  public_deps = [ "js/jsi/quickjs" ]
++  if (!enable_native_renderer_only) {
++    public_deps = [ "js/jsi/quickjs" ]
++  } else {
++    public_deps = []
++  }
+   if (enable_napi_binding) {
+     public_deps += [ "common/napi:napi_binding_core" ]
+     deps += [ "js/napi:napi_loader_js" ]
+diff --git a/core/runtime/js/BUILD.gn b/core/runtime/js/BUILD.gn
+index e13ba9e..aab7c7e 100644
+--- a/core/runtime/js/BUILD.gn
++++ b/core/runtime/js/BUILD.gn
+@@ -102,8 +102,6 @@ lynx_core_source_set("js") {
+     "../common:reporter",
+     "../common/bindings/modules:native_modules",
+     "../profile",
+-    "../profile/lepusng:lepusng_profile",
+-    "../profile/quickjs:quickjs_profile",
+     "bindings",
+     "bindings/interceptor:interceptor_factory",
+     "jsi",
+@@ -114,6 +112,13 @@ lynx_core_source_set("js") {
+     deps += [ "../profile/v8:v8_profile" ]
+   }
+ 
++  if (!enable_native_renderer_only) {
++    deps += [
++      "../profile/lepusng:lepusng_profile",
++      "../profile/quickjs:quickjs_profile",
++    ]
++  }
++
+   public_deps = [ "jsi/quickjs" ]
+   if (enable_napi_binding) {
+     public_deps += [ "../common/napi:napi_binding_core" ]
+diff --git a/core/runtime/js/bytecode/js_cache_manager.cc b/core/runtime/js/bytecode/js_cache_manager.cc
+index 2908581..a873437 100644
+--- a/core/runtime/js/bytecode/js_cache_manager.cc
++++ b/core/runtime/js/bytecode/js_cache_manager.cc
+@@ -733,7 +733,11 @@ std::string JsCacheManager::CacheDirName() {
+ }
+ 
+ std::string JsCacheManager::GetBytecodeGenerateEngineVersion() {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  return "0";
++#else
+   return std::to_string(LEPUS_GetPrimjsVersion());
++#endif
+ }
+ 
+ void JsCacheManager::DoPostTask(base::closure task) {
+diff --git a/core/runtime/js/js_realm_manager.cc b/core/runtime/js/js_realm_manager.cc
+index 89ab598..64e3b50 100644
+--- a/core/runtime/js/js_realm_manager.cc
++++ b/core/runtime/js/js_realm_manager.cc
+@@ -73,7 +73,7 @@ namespace runtime {
+ 
+ namespace {
+ 
+-#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
++#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
+ 
+ static constexpr int kMaxVMSize = 1;
+ 
+@@ -211,6 +211,7 @@ void AlignRuntimeEngineWithVM(
+ 
+ void AllocateSlotForTrackableVM(
+     const std::shared_ptr<runtime::js::VMInstance>& vm, int32_t instance_id) {
++#if !ENABLE_NATIVE_RENDERER_ONLY
+   if (vm->GetRuntimeType() == runtime::js::JSRuntimeType::quickjs) {
+     // Allocate a memory value statistics slot for the page that is
+     // about to be loaded in the virtual machine.
+@@ -221,6 +222,10 @@ void AllocateSlotForTrackableVM(
+     tasm::performance::GlobalMemoryMonitor::GetInstance().WithInstance(
+         instance_id, [slot](auto& state) { state.slot = slot; });
+   }
++#else
++  (void)vm;
++  (void)instance_id;
++#endif
+ }
+ 
+ void RegisterVMForTraceAndMonitor(
+@@ -669,7 +674,7 @@ std::shared_ptr<runtime::js::JSIContext> JSRealmManager::CreateJSIContext(
+   bool need_create_vm = false;
+   if (!IsVMSharedAcrossGroups(rt.type())) {
+     need_create_vm = true;
+-#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
++#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
+     auto vm_instance = VMInstancePool::Instance().TakeVMInstance(rt.type());
+     if (!vm_instance) {
+       vm_instance = rt.createVM(nullptr);
+@@ -702,11 +707,13 @@ std::shared_ptr<runtime::js::JSIContext> JSRealmManager::CreateJSIContext(
+ #else
+     auto vm_instance = rt.createVM(nullptr);
+     if (!IsSingleJSContext(create_params.group_id)) {
++#if !ENABLE_NATIVE_RENDERER_ONLY
+       if (rt.type() == runtime::js::JSRuntimeType::quickjs) {
+         std::static_pointer_cast<js::QuickjsRuntimeInstance>(vm_instance)
+             ->SetReportingName(create_params.group_id,
+                                create_params.monitoring_group_label);
+       }
++#endif
+       tasm::performance::GlobalMemoryMonitor::GetInstance().OnBtsVMCreate(
+           create_params.group_id, create_params.monitoring_group_label,
+           vm_instance);
+@@ -767,6 +774,12 @@ void JSRealmManager::EnsureConsolePostMan(
+ std::unique_ptr<runtime::js::Runtime> JSRealmManager::MakeRuntime(
+     bool force_use_lightweight_js_engine, bool use_shared_context,
+     const tasm::PageOptions& page_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)force_use_lightweight_js_engine;
++  (void)use_shared_context;
++  (void)page_options;
++  return nullptr;
++#else
+   TRACE_EVENT(LYNX_TRACE_CATEGORY_VITALS, JS_REALM_MANAGER_MAKE_RUNTIME);
+   if (IsInspectEnabled(force_use_lightweight_js_engine, page_options)) {
+     return js_realm_manager_delegate_->MakeRuntime(
+@@ -859,6 +872,7 @@ std::unique_ptr<runtime::js::Runtime> JSRealmManager::MakeRuntime(
+ 
+   LOGW("No runtime made");
+   return nullptr;
++#endif  // ENABLE_NATIVE_RENDERER_ONLY
+ }
+ 
+ #if ENABLE_TRACE_PERFETTO
+@@ -866,6 +880,12 @@ std::shared_ptr<profile::RuntimeProfiler> JSRealmManager::MakeRuntimeProfiler(
+     std::shared_ptr<runtime::js::JSIContext> js_context,
+     bool force_use_lightweight_js_engine,
+     const tasm::PageOptions& page_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)js_context;
++  (void)force_use_lightweight_js_engine;
++  (void)page_options;
++  return nullptr;
++#else
+   if (js_realm_manager_delegate_) {
+     return js_realm_manager_delegate_->MakeRuntimeProfiler(
+         js_context, force_use_lightweight_js_engine, page_options);
+@@ -885,6 +905,7 @@ std::shared_ptr<profile::RuntimeProfiler> JSRealmManager::MakeRuntimeProfiler(
+   }
+ #endif  // defined(OS_IOS)
+   return nullptr;
++#endif  // ENABLE_NATIVE_RENDERER_ONLY
+ }
+ #endif  // ENABLE_TRACE_PERFETTO
+ 
+@@ -933,7 +954,7 @@ void JSRealmManager::PageOutJSRuntimeMemory(const std::string& group_id,
+     LOGW("JS page-out: not found VM, group=" << group_id);
+     return;
+   }
+-#if JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2
++#if (JS_ENGINE_TYPE == 1 || JS_ENGINE_TYPE == 2) && !ENABLE_NATIVE_RENDERER_ONLY
+   auto* quickjs_runtime =
+       static_cast<runtime::js::QuickjsRuntimeInstance*>(vm.get());
+   int result = quickjs_runtime->PageOutGCMemory();
+diff --git a/core/runtime/js/jsi/quickjs/BUILD.gn b/core/runtime/js/jsi/quickjs/BUILD.gn
+index 758a5f8..0f3fa0f 100644
+--- a/core/runtime/js/jsi/quickjs/BUILD.gn
++++ b/core/runtime/js/jsi/quickjs/BUILD.gn
+@@ -8,8 +8,12 @@ import("../../bytecode/quickjs/quickjs_cache.gni")
+ import("build.gni")
+ 
+ lynx_core_source_set("quickjs") {
+-  sources = lynx_jsi_quickjs_sources_path
+-  sources += jscache_quickjs_sources
++  if (enable_native_renderer_only) {
++    sources = []
++  } else {
++    sources = lynx_jsi_quickjs_sources_path
++    sources += jscache_quickjs_sources
++  }
+ 
+   deps = [
+     "../../../../../base/src:base_log_headers",
+diff --git a/core/runtime/lepus/bindings/BUILD.gn b/core/runtime/lepus/bindings/BUILD.gn
+index dcd09d4..0148ceb 100644
+--- a/core/runtime/lepus/bindings/BUILD.gn
++++ b/core/runtime/lepus/bindings/BUILD.gn
+@@ -9,8 +9,13 @@ import("build.gni")
+ lynx_core_source_set("bindings") {
+   include_dirs = [ "../../../../../third_party" ]
+ 
+-  sources =
+-      lynx_lepus_binding_sources_path + lynx_renderer_functions_sources_path
++  if (enable_native_renderer_only) {
++    sources = lynx_lepus_binding_sources_path +
++              lynx_empty_renderer_functions_sources_path
++  } else {
++    sources =
++        lynx_lepus_binding_sources_path + lynx_renderer_functions_sources_path
++  }
+ 
+   public_deps = [
+     "..:lepus",
+diff --git a/core/runtime/lepus/build.gni b/core/runtime/lepus/build.gni
+index e5729be..3e0d66f 100644
+--- a/core/runtime/lepus/build.gni
++++ b/core/runtime/lepus/build.gni
+@@ -2,6 +2,8 @@
+ # Licensed under the Apache License Version 2.0 that can be found in the
+ # LICENSE file in the root directory of this source tree.
+ 
++import("//config.gni")
++
+ lynx_lepus_common_sources = [
+   "../lepusng/lynx_api_context_lepusng.h",
+   "//${lynx_dir}/core/runtime/lepus/base_binary_reader.cc",
+@@ -21,9 +23,15 @@ lynx_lepus_common_sources = [
+   "json_parser.h",
+   "lepus_error_helper.cc",
+   "lepus_error_helper.h",
+-  "lynx_value_extended.cc",
+ ]
+ 
++if (enable_native_renderer_only) {
++  lynx_lepus_common_sources +=
++      [ "../../../base/src/value/lynx_value_extended_empty.cc" ]
++} else {
++  lynx_lepus_common_sources += [ "lynx_value_extended.cc" ]
++}
++
+ lynx_lepus_common_sources_path =
+     get_path_info(lynx_lepus_common_sources, "abspath")
+ 
+diff --git a/core/runtime/lepus/lepus_error_helper.cc b/core/runtime/lepus/lepus_error_helper.cc
+index ff17dc2..6c4b69a 100644
+--- a/core/runtime/lepus/lepus_error_helper.cc
++++ b/core/runtime/lepus/lepus_error_helper.cc
+@@ -7,6 +7,28 @@
+ 
+ namespace lynx {
+ namespace lepus {
++#if ENABLE_NATIVE_RENDERER_ONLY
++std::string LepusErrorHelper::GetErrorStack(LEPUSContext* ctx,
++                                            LEPUSValue& value) {
++  (void)ctx;
++  (void)value;
++  return "";
++}
++
++std::string LepusErrorHelper::GetErrorMessage(LEPUSContext* ctx,
++                                              LEPUSValue& exception_value) {
++  (void)ctx;
++  (void)exception_value;
++  return "";
++}
++
++int32_t LepusErrorHelper::GetErrorCode(LEPUSContext* ctx,
++                                       LEPUSValue exception_value) {
++  (void)ctx;
++  (void)exception_value;
++  return error::E_MTS_RUNTIME_ERROR;
++}
++#else
+ std::string LepusErrorHelper::GetErrorStack(LEPUSContext* ctx,
+                                             LEPUSValue& value) {
+   std::string err;
+@@ -48,5 +70,6 @@ int32_t LepusErrorHelper::GetErrorCode(LEPUSContext* ctx,
+   }
+   return code;
+ }
++#endif
+ }  // namespace lepus
+ }  // namespace lynx
+diff --git a/core/runtime/lepus/regexp_api.cc b/core/runtime/lepus/regexp_api.cc
+index 7a115ca..2d623cc 100644
+--- a/core/runtime/lepus/regexp_api.cc
++++ b/core/runtime/lepus/regexp_api.cc
+@@ -23,6 +23,10 @@ extern "C" {
+ namespace lynx {
+ namespace lepus {
+ static RestrictedValue Test(VMContext* context) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)context;
++  return RestrictedValue(false);
++#else
+   long params_count = context->GetParamsSize();
+   DCHECK(context->GetParam(params_count - 1)->IsRegExp());
+   auto reg_exp = fml::static_ref_ptr_cast<RegExp>(
+@@ -64,6 +68,7 @@ static RestrictedValue Test(VMContext* context) {
+   // free bc
+   free(bc);
+   return RestrictedValue(static_cast<bool>(ret));
++#endif
+ }
+ 
+ const RestrictedValue& GetRegexPrototypeAPI(const base::String& key) {
+diff --git a/core/runtime/lepus/string_api.cc b/core/runtime/lepus/string_api.cc
+index ee58e3a..5cc0255 100644
+--- a/core/runtime/lepus/string_api.cc
++++ b/core/runtime/lepus/string_api.cc
+@@ -70,6 +70,16 @@ std::pair<size_t, bool> GetUnicodeFromUft8(const char* input, size_t input_len,
+     p_check++;
+   }
+ 
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)p;
++  (void)p_end;
++  (void)p_start;
++  (void)p_check;
++  (void)p_check_end;
++  (void)p_check_start;
++  memcpy(output, input, input_len);
++  return {input_len, false};
++#else
+   if (p_check == p_check_end) {
+     memcpy(output, input, input_len);
+     return {input_len, false};
+@@ -84,6 +94,7 @@ std::pair<size_t, bool> GetUnicodeFromUft8(const char* input, size_t input_len,
+     }
+     return {unicode_len, true};
+   }
++#endif
+ }
+ 
+ // ref
+@@ -142,6 +153,7 @@ std::string GetReplaceStr(const std::string& data,
+   return string_to_replace;
+ }
+ 
++#if !ENABLE_NATIVE_RENDERER_ONLY
+ static std::string GetReplaceStr(const std::string& param2_str,
+                                  const CArray& array_global,
+                                  const int& match_index,
+@@ -355,8 +367,13 @@ static void GetRegExecuteResult(const int& capture_count, uint8_t** capture,
+   }
+   array_global.emplace_back(std::move(array_data));
+ }
++#endif  // !ENABLE_NATIVE_RENDERER_ONLY
+ 
+ static RestrictedValue Search(VMContext* context) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)context;
++  return RestrictedValue(static_cast<int64_t>(-1));
++#else
+   long params_count = context->GetParamsSize();
+   DCHECK(context->GetParam(params_count - 1)->IsString());
+   const auto& str = context->GetParam(params_count - 1)->StdString();
+@@ -410,6 +427,7 @@ static RestrictedValue Search(VMContext* context) {
+   }
+ 
+   return RestrictedValue(start);
++#endif
+ }
+ 
+ static RestrictedValue Trim(VMContext* context) {
+@@ -455,6 +473,10 @@ static RestrictedValue CharAt(VMContext* context) {
+ }
+ 
+ static RestrictedValue Match(VMContext* context) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)context;
++  return RestrictedValue();
++#else
+   long params_count = context->GetParamsSize();
+   DCHECK(context->GetParam(params_count - 1)->IsString());
+   RestrictedValue result(CArray::Create());
+@@ -623,6 +645,7 @@ static RestrictedValue Match(VMContext* context) {
+   }
+   free(bc);
+   return result;
++#endif
+ }
+ 
+ static RestrictedValue Replace(VMContext* context) {
+@@ -687,6 +710,7 @@ static RestrictedValue Replace(VMContext* context) {
+         }
+       }
+     }
++#if !ENABLE_NATIVE_RENDERER_ONLY
+   } else if (param1->IsRegExp()) {
+     // if the pattern is a reg exp, use lre_compile and lre_exe function to
+     // get the result
+@@ -813,6 +837,7 @@ static RestrictedValue Replace(VMContext* context) {
+       }
+     }
+     free(bc);
++#endif
+   }
+   return RestrictedValue(std::move(result));
+ }
+diff --git a/core/runtime/lepusng/BUILD.gn b/core/runtime/lepusng/BUILD.gn
+index fc727ec..81e96b1 100644
+--- a/core/runtime/lepusng/BUILD.gn
++++ b/core/runtime/lepusng/BUILD.gn
+@@ -10,11 +10,15 @@ lynx_core_source_set("lepus_ng") {
+     "bindings/renderer_ng.cc",
+     "jsvalue_helper.cc",
+     "jsvalue_helper.h",
+-    "qjs_callback.cc",
+     "qjs_callback.h",
+-    "quick_context.cc",
+     "quick_context.h",
+   ]
++  if (!enable_native_renderer_only) {
++    sources += [
++      "qjs_callback.cc",
++      "quick_context.cc",
++    ]
++  }
+ 
+   public_deps = [
+     "../../../third_party/rapidjson",
+diff --git a/core/runtime/lepusng/bindings/renderer_ng.cc b/core/runtime/lepusng/bindings/renderer_ng.cc
+index 7f57e16..c09d26a 100644
+--- a/core/runtime/lepusng/bindings/renderer_ng.cc
++++ b/core/runtime/lepusng/bindings/renderer_ng.cc
+@@ -184,6 +184,11 @@ lepus::Value Renderer::SlotFunction(runtime::MTSContext* context, lepus::Value*,
+ 
+ void Renderer::RegisterBuiltin(runtime::MTSRuntime* context, ArchOption option,
+                                bool enable_element_api_new_registration) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)context;
++  (void)option;
++  (void)enable_element_api_new_registration;
++#else
+   int32_t size = 0;
+   const runtime::RenderBindingFunction* funcs = nullptr;
+   switch (option) {
+@@ -197,6 +202,7 @@ void Renderer::RegisterBuiltin(runtime::MTSRuntime* context, ArchOption option,
+   if (option == ArchOption::FIBER_ARCH && enable_element_api_new_registration) {
+     RegisterFiberFastPathFunctions(context);
+   }
++#endif
+ }
+ 
+ const runtime::RenderBindingFunction* Renderer::GetBuiltinFunctionsForRadon(
+diff --git a/core/runtime/lepusng/jsvalue_helper.cc b/core/runtime/lepusng/jsvalue_helper.cc
+index 2b44fef..f5445d2 100644
+--- a/core/runtime/lepusng/jsvalue_helper.cc
++++ b/core/runtime/lepusng/jsvalue_helper.cc
+@@ -21,6 +21,155 @@
+ namespace lynx {
+ namespace lepus {
+ 
++#if ENABLE_NATIVE_RENDERER_ONLY
++
++LEPUSValue LEPUSValueHelper::TableToJsValue(LEPUSContext* ctx,
++                                            const Dictionary& table,
++                                            bool deep_convert) {
++  (void)ctx;
++  (void)table;
++  (void)deep_convert;
++  return LEPUS_UNDEFINED;
++}
++
++LEPUSValue LEPUSValueHelper::ArrayToJsValue(LEPUSContext* ctx,
++                                            const CArray& array,
++                                            bool deep_convert) {
++  (void)ctx;
++  (void)array;
++  (void)deep_convert;
++  return LEPUS_UNDEFINED;
++}
++
++LEPUSValue LEPUSValueHelper::RefCountedToJSValue(
++    LEPUSContext* ctx, const RefCounted& ref_counted) {
++  (void)ctx;
++  (void)ref_counted;
++  return LEPUS_UNDEFINED;
++}
++
++LEPUSValue LEPUSValueHelper::ToJsValue(LEPUSContext* ctx, const lynx_value& val,
++                                       bool deep_convert) {
++  (void)ctx;
++  (void)val;
++  (void)deep_convert;
++  return LEPUS_UNDEFINED;
++}
++
++std::string LEPUSValueHelper::LepusRefToStdString(LEPUSContext* ctx,
++                                                  const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++  return "";
++}
++
++std::string LEPUSValueHelper::ToStdString(LEPUSContext* ctx,
++                                          const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++  return "";
++}
++
++lepus::Value LEPUSValueHelper::ToLepusArray(LEPUSContext* ctx,
++                                            const LEPUSValue& val,
++                                            int32_t flag) {
++  (void)ctx;
++  (void)val;
++  (void)flag;
++  return lepus::Value();
++}
++
++lepus::Value LEPUSValueHelper::ToLepusTable(LEPUSContext* ctx,
++                                            const LEPUSValue& val,
++                                            int32_t flag) {
++  (void)ctx;
++  (void)val;
++  (void)flag;
++  return lepus::Value();
++}
++
++lepus::Value LEPUSValueHelper::ToLepusValue(LEPUSContext* ctx,
++                                            const LEPUSValue& val,
++                                            int32_t flag) {
++  (void)ctx;
++  (void)val;
++  (void)flag;
++  return lepus::Value();
++}
++
++base::RefCountedStringImpl* LEPUSValueHelper::ToLepusStringRefCountedImpl(
++    LEPUSContext* ctx, const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++  return base::RefCountedStringImpl::Unsafe::RawCreate("");
++}
++
++const char* LEPUSValueHelper::GetType(LEPUSContext* ctx,
++                                      const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++  return "undefined";
++}
++
++void LEPUSValueHelper::PrintValue(std::ostream& s, LEPUSContext* ctx,
++                                  const LEPUSValue& val, uint32_t prefix) {
++  (void)s;
++  (void)ctx;
++  (void)val;
++  (void)prefix;
++}
++
++void LEPUSValueHelper::Print(LEPUSContext* ctx, const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++}
++
++lynx_value LEPUSValueHelper::ConstructLepusRefToLynxValue(
++    LEPUSContext* ctx, const LEPUSValue& val) {
++  (void)ctx;
++  (void)val;
++  return {.val_ptr = 0, .type = lynx_value_undefined, .tag = 0};
++}
++
++Value LEPUSValueHelper::CreateObject(runtime::MTSRuntime* ctx) {
++  (void)ctx;
++  return Value(lepus::Dictionary::Create());
++}
++
++Value LEPUSValueHelper::CreateArray(runtime::MTSRuntime* ctx) {
++  (void)ctx;
++  return Value(lepus::CArray::Create());
++}
++
++lepus::Value LepusValueFactory::Create(const LEPUSValue& val) {
++  (void)val;
++  return lepus::Value();
++}
++
++lepus::Value LepusValueFactory::Create(LEPUSValue&& val) {
++  (void)val;
++  return lepus::Value();
++}
++
++lepus::Value LepusValueFactory::Create(const lepus::Value& value,
++                                       bool deep_convert) {
++  (void)deep_convert;
++  return value;
++}
++
++std::unique_ptr<lepus::Value> LepusValueFactory::CreatePtr(
++    const LEPUSValue& val) {
++  (void)val;
++  return std::make_unique<lepus::Value>();
++}
++
++std::unique_ptr<lepus::Value> LepusValueFactory::CreatePtr(LEPUSValue&& val) {
++  (void)val;
++  return std::make_unique<lepus::Value>();
++}
++
++#else
++
+ LEPUSValue LEPUSValueHelper::TableToJsValue(LEPUSContext* ctx,
+                                             const Dictionary& table,
+                                             bool deep_convert) {
+@@ -534,5 +683,7 @@ std::unique_ptr<lepus::Value> LepusValueFactory::CreatePtr(LEPUSValue&& val) {
+       lynx_value(MAKE_LYNX_VALUE(val, tag)));
+ }
+ 
++#endif  // ENABLE_NATIVE_RENDERER_ONLY
++
+ }  // namespace lepus
+ }  // namespace lynx
+diff --git a/core/runtime/mts_context_factory.cc b/core/runtime/mts_context_factory.cc
+index 536ee88..190b100 100644
+--- a/core/runtime/mts_context_factory.cc
++++ b/core/runtime/mts_context_factory.cc
+@@ -16,6 +16,14 @@ namespace runtime {
+ std::unique_ptr<MTSContext> MTSContextFactory::Create(
+     ContextType type, MTSRuntime* runtime_private, bool disable_tracing_gc,
+     int runtime_mode, const tasm::PageOptions& page_options) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)type;
++  (void)runtime_private;
++  (void)disable_tracing_gc;
++  (void)runtime_mode;
++  (void)page_options;
++  return nullptr;
++#else
+   switch (type) {
+     case ContextType::LepusNGContextType:
+       return std::make_unique<lepus::QuickContext>(
+@@ -40,10 +48,15 @@ std::unique_ptr<MTSContext> MTSContextFactory::Create(
+       LOGE("Unknown ContextType.");
+       return nullptr;
+   }
++#endif
+ }
+ 
+ std::unique_ptr<ContextBundle> ContextBundleFactory::Create(
+     ContextType context_type) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)context_type;
++  return nullptr;
++#else
+   switch (context_type) {
+     case ContextType::LepusNGContextType:
+       return std::make_unique<lepus::QuickContextBundle>();
+@@ -63,6 +76,7 @@ std::unique_ptr<ContextBundle> ContextBundleFactory::Create(
+     default:
+       return nullptr;
+   }
++#endif
+ }
+ 
+ }  // namespace runtime
+diff --git a/core/shell/lynx_shell.cc b/core/shell/lynx_shell.cc
+index 9b89fa3..c642b55 100644
+--- a/core/shell/lynx_shell.cc
++++ b/core/shell/lynx_shell.cc
+@@ -615,6 +615,17 @@ void LynxShell::InitRuntime(
+     const std::shared_ptr<base::VSyncMonitorPlatformImpl>&
+         vsync_monitor_platform_impl,
+     std::string monitoring_group_label) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)group_id;
++  (void)resource_loader;
++  (void)native_module_manager;
++  (void)on_runtime_actor_created;
++  (void)preload_js_paths;
++  (void)runtime_flags;
++  (void)code_cache_source_url;
++  (void)vsync_monitor_platform_impl;
++  (void)monitoring_group_label;
++#else
+   [[maybe_unused]] uint64_t flow_id = TRACE_FLOW_ID();
+   TRACE_EVENT(LYNX_TRACE_CATEGORY, LYNX_SHELL_INIT_RUNTIME,
+               [flow_id](lynx::perfetto::EventContext ctx) {
+@@ -711,9 +722,11 @@ void LynxShell::InitRuntime(
+   if ((runtime_flags & LynxRuntimeFlags::PENDING_JS_TASK) == 0) {
+     runtime_actor_->ActAsync(std::move(start_js_runtime_task_));
+   }
++#endif
+ }
+ 
+ void LynxShell::AttachRuntime() {
++#if !ENABLE_NATIVE_RENDERER_ONLY
+   if (runtime_creation_context_) {
+     auto context = log_context_;
+     context.runtime_id = runtime_creation_context_->runtime_id;
+@@ -767,6 +780,7 @@ void LynxShell::AttachRuntime() {
+                                   std::move(card_cached_data_mgr));
+         });
+   }
++#endif
+ }
+ 
+ void LynxShell::StartJsRuntime() {
+diff --git a/core/shell/runtime/bts/bts_runtime.cc b/core/shell/runtime/bts/bts_runtime.cc
+index 0468e04..8720d37 100644
+--- a/core/shell/runtime/bts/bts_runtime.cc
++++ b/core/shell/runtime/bts/bts_runtime.cc
+@@ -148,6 +148,141 @@ class JSRuntimeDelegateImpl : public runtime::js::JSRuntimeDelegate {
+ 
+ thread_local std::string* BTSRuntime::js_core_source_ = nullptr;
+ 
++#if ENABLE_NATIVE_RENDERER_ONLY
++
++BTSRuntime::BTSRuntime(const std::string& group_id,
++                       const base::LogContext& initial_context,
++                       int32_t instance_id,
++                       std::unique_ptr<runtime::TemplateDelegate> delegate,
++                       const std::string& bytecode_source_url,
++                       uint32_t runtime_flags,
++                       const tasm::PageOptions& page_options)
++    : log_context_(initial_context),
++      group_id_(group_id),
++      instance_id_(instance_id),
++      delegate_(std::move(delegate)),
++      bytecode_source_url_(bytecode_source_url),
++      runtime_flags_(runtime_flags & LynxRuntimeFlagsMask),
++      page_options_(page_options) {}
++
++BTSRuntime::~BTSRuntime() { Destroy(); }
++
++void BTSRuntime::SetLogContext(const base::LogContext& context) {
++  log_context_ = context;
++}
++
++void BTSRuntime::SetMonitoringGroupLabel(std::string monitoring_group_label) {
++  monitoring_group_label_ = std::move(monitoring_group_label);
++}
++
++void BTSRuntime::Init(
++    const std::shared_ptr<lynx::pub::LynxNativeModuleManager>&,
++    const std::shared_ptr<runtime::js::InspectorRuntimeObserverNG>&,
++    std::vector<std::string>) {}
++
++void BTSRuntime::InitExecutor(bool, std::vector<std::string>) {}
++void BTSRuntime::TransitionToFullRuntime() {}
++void BTSRuntime::SetJsBundleHolder(
++    const std::weak_ptr<runtime::js::JsBundleHolder>&) {}
++void BTSRuntime::ReadPreloadJSSource(
++    std::vector<std::string>,
++    std::vector<std::pair<std::string, std::shared_ptr<runtime::js::Buffer>>>&) {
++}
++void BTSRuntime::ReadCoreJS(
++    std::vector<std::pair<std::string, std::shared_ptr<runtime::js::Buffer>>>&) {
++}
++void BTSRuntime::UpdateState(State state) { state_ = state; }
++#if ENABLE_NAPI_BINDING
++void BTSRuntime::PrepareNapiEnvironment() {}
++void BTSRuntime::PrepareRestrictedNapiEnvironment() {}
++void BTSRuntime::RegisterNapiModules() {}
++void BTSRuntime::NotifyRuntimeReady(void*, void*) {}
++#endif
++void BTSRuntime::Call(base::closure) {}
++void BTSRuntime::TryLoadSsrScript(const std::string&) {}
++void BTSRuntime::OnSsrRuntimeReady() {}
++void BTSRuntime::CallJSFunction(const std::string&, const std::string&,
++                                const lepus::Value&) {}
++void BTSRuntime::CallJSCallback(
++    const std::shared_ptr<runtime::js::ModuleCallback>&, int64_t) {}
++int64_t BTSRuntime::RegisterJSCallbackFunction(runtime::js::Function) {
++  return 0;
++}
++void BTSRuntime::CallJSApiCallback(runtime::js::ApiCallBack) {}
++void BTSRuntime::CallJSApiCallbackWithValue(runtime::js::ApiCallBack,
++                                            const lepus::Value&, bool) {}
++void BTSRuntime::CallJSApiCallbackWithValue(runtime::js::ApiCallBack,
++                                            runtime::js::Value) {}
++void BTSRuntime::EraseJSApiCallback(runtime::js::ApiCallBack) {}
++void BTSRuntime::CallIntersectionObserver(int32_t, int32_t,
++                                          runtime::js::Value) {}
++void BTSRuntime::CallFunction(const std::string&, const std::string&,
++                              const runtime::js::Array&) {}
++void BTSRuntime::FlushJSBTiming(runtime::js::NativeModuleInfo) {}
++void BTSRuntime::ProcessGlobalEventForSsr(const std::string&,
++                                          const lepus::Value&) {}
++void BTSRuntime::SendSsrGlobalEvent(const std::string&, const lepus::Value&) {}
++void BTSRuntime::OnJSSourcePrepared(
++    tasm::TasmRuntimeBundle, const lepus::Value&, const std::string&,
++    tasm::PackageInstanceDSL, tasm::PackageInstanceBundleModuleMode,
++    const std::string&, const std::shared_ptr<tasm::PipelineOptions>&,
++    uint64_t) {}
++void BTSRuntime::Destroy() { state_ = State::kDestroying; }
++void BTSRuntime::DestroyAppAndNapi() {}
++void BTSRuntime::OnAppReload(
++    tasm::TemplateData, const std::shared_ptr<tasm::PipelineOptions>&) {}
++void BTSRuntime::EvaluateScript(const std::string&, std::string,
++                                runtime::js::ApiCallBack) {}
++void BTSRuntime::OnScriptLoaded(const std::string&, std::string, std::string,
++                                runtime::js::ApiCallBack) {}
++void BTSRuntime::EvaluateScriptStandalone(
++    std::string, runtime::js::JsContent,
++    std::shared_ptr<const runtime::js::JsBundle>, tasm::PackageInstanceDSL,
++    uint64_t) {}
++void BTSRuntime::I18nResourceChanged(const std::string&) {}
++void BTSRuntime::NotifyJSUpdatePageData(uint64_t) {}
++void BTSRuntime::NotifyJSUpdateCardConfigData() {}
++void BTSRuntime::OnJsCoreLoaded() {}
++void BTSRuntime::OnRuntimeReady() {}
++void BTSRuntime::AddEventListeners() {}
++void BTSRuntime::OnJSIException(const runtime::js::JSIException&) {}
++void BTSRuntime::OnModuleMethodInvoked(const std::string&, const std::string&,
++                                       int32_t) {}
++base::UnsafeWeakPtr<runtime::js::Runtime> BTSRuntime::GetJSRuntimeWeak() {
++  return base::UnsafeWeakPtr<runtime::js::Runtime>();
++}
++std::unique_ptr<runtime::js::Buffer> BTSRuntime::TakeHeapSnapshot(
++    bool, const char*& error) {
++  error = "BTS disabled in native-renderer-only build";
++  return nullptr;
++}
++int64_t BTSRuntime::GenerateRuntimeId() {
++  static std::atomic<int64_t> current_id_;
++  return ++current_id_;
++}
++void BTSRuntime::SetEnableBytecode(bool, const std::string&) {}
++void BTSRuntime::SetPageOptions(const tasm::PageOptions& page_options) {
++  page_options_ = page_options;
++}
++void BTSRuntime::SetPaused(bool paused) { paused_ = paused; }
++void BTSRuntime::OnReceiveMessageEvent(fml::RefPtr<runtime::MessageEvent>) {}
++void BTSRuntime::OnSetPresetData(lepus::Value) {}
++void BTSRuntime::OnGlobalPropsUpdated(const lepus::Value&) {}
++void BTSRuntime::OnComponentDecoded(tasm::TasmRuntimeBundle) {}
++void BTSRuntime::OnCardConfigDataChanged(const lepus::Value&) {}
++bool BTSRuntime::OnReceiveMessageEventForSSR(const runtime::MessageEvent&) {
++  return false;
++}
++void BTSRuntime::QueueOrExecTask(base::closure&&) {}
++void BTSRuntime::QueueOrExecAppTask(base::closure&&) {}
++void BTSRuntime::AddLifecycleListener(
++    std::unique_ptr<runtime::RuntimeLifecycleListenerDelegate>) {}
++void BTSRuntime::AddModuleFactory(
++    std::unique_ptr<runtime::NativeModuleFactory>) {}
++void BTSRuntime::OnRuntimeActorCreate() {}
++
++#else
++
+ BTSRuntime::BTSRuntime(const std::string& group_id,
+                        const base::LogContext& initial_context,
+                        int32_t instance_id,
+@@ -1283,6 +1418,8 @@ void BTSRuntime::OnRuntimeActorCreate() {
+   lifecycle_observer_->OnRuntimeCreate(GetVSyncObserver());
+ }
+ 
++#endif  // ENABLE_NATIVE_RENDERER_ONLY
++
+ }  // namespace shell
+ }  // namespace lynx
+ 
+diff --git a/core/shell/runtime/bts/bts_runtime_standalone_helper.cc b/core/shell/runtime/bts/bts_runtime_standalone_helper.cc
+index 29da481..57bfc0a 100644
+--- a/core/shell/runtime/bts/bts_runtime_standalone_helper.cc
++++ b/core/shell/runtime/bts/bts_runtime_standalone_helper.cc
+@@ -39,6 +39,24 @@ BTSRuntimeStandalone::InitRuntimeStandalone(
+     const std::string& bytecode_source_url, uint32_t runtime_flag,
+     const lepus::Value* global_props, bool debuggable,
+     bool long_task_monitor_disabled) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)group_name;
++  (void)group_id;
++  (void)native_facade_runtime;
++  (void)runtime_observer;
++  (void)resource_loader;
++  (void)native_module_manager;
++  (void)prop_bundle_creator;
++  (void)white_board;
++  (void)on_runtime_actor_created;
++  (void)preload_js_paths;
++  (void)bytecode_source_url;
++  (void)runtime_flag;
++  (void)global_props;
++  (void)debuggable;
++  (void)long_task_monitor_disabled;
++  return nullptr;
++#else
+   auto instance_id = lynx::shell::LynxShell::NextInstanceId();
+   const base::LogContext creation_context{base::kUnavailableLynxEntityId,
+                                           base::kUnavailableLynxEntityId,
+@@ -143,6 +161,7 @@ BTSRuntimeStandalone::InitRuntimeStandalone(
+       group_name, instance_id, creation_context, runtime_actor,
+       performance_actor, native_runtime_facade, white_board_delegate,
+       lazy_bundle_loader, std::move(js_bundle_proxy), js_bundle_holder));
++#endif
+ }
+ 
+ void BTSRuntimeStandalone::EvaluateScript(std::string url, std::string script) {
+diff --git a/core/template_bundle/lynx_template_bundle.cc b/core/template_bundle/lynx_template_bundle.cc
+index 46b342a..9f6c2c8 100644
+--- a/core/template_bundle/lynx_template_bundle.cc
++++ b/core/template_bundle/lynx_template_bundle.cc
+@@ -26,6 +26,12 @@ namespace tasm {
+ std::string LynxTemplateBundle::FromBinary(std::vector<uint8_t> binary,
+                                            bool is_card,
+                                            const std::string &template_url) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)binary;
++  (void)is_card;
++  (void)template_url;
++  return "Template loading is disabled in native-renderer-only builds";
++#else
+   auto input_stream =
+       std::make_unique<lepus::ByteArrayInputStream>(std::move(binary));
+   auto reader =
+@@ -39,6 +45,7 @@ std::string LynxTemplateBundle::FromBinary(std::vector<uint8_t> binary,
+   lazy_reader_ =
+       std::shared_ptr<LynxBinaryLazyReaderDelegate>(std::move(reader));
+   return "";
++#endif
+ }
+ 
+ std::string LynxTemplateBundle::FromBinaryGreedy(
+@@ -53,6 +60,14 @@ std::string LynxTemplateBundle::FromBinaryGreedy(
+     std::shared_ptr<const std::vector<uint8_t>> binary,
+     const std::string &template_url, bool skip_css_decode,
+     std::optional<bool> is_card, const TemplateVerification &verification) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)binary;
++  (void)template_url;
++  (void)skip_css_decode;
++  (void)is_card;
++  (void)verification;
++  return "Template loading is disabled in native-renderer-only builds";
++#else
+   if (binary == nullptr) {
+     return "Cannot decode template from a null binary";
+   }
+@@ -81,6 +96,7 @@ std::string LynxTemplateBundle::FromBinaryGreedy(
+   *this = reader.GetTemplateBundle();
+   url_ = template_url;
+   return "";
++#endif
+ }
+ 
+ std::string LynxTemplateBundle::DecodeLynxMLPageConfig(
+@@ -96,6 +112,10 @@ std::string LynxTemplateBundle::DecodeLynxMLPageConfig(
+ 
+ std::string LynxTemplateBundle::BuildFromLynxMLSources(
+     const lynxml::LynxMLSources &sources) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)sources;
++  return "Template loading is disabled in native-renderer-only builds";
++#else
+   if (sources.main_thread_script.empty()) {
+     return "mainThreadScript must not be empty";
+   }
+@@ -159,10 +179,16 @@ std::string LynxTemplateBundle::BuildFromLynxMLSources(
+                              source_line_offset));
+ 
+   return "";
++#endif
+ }
+ 
+ std::string LynxTemplateBundle::FromLynxML(const std::string &source,
+                                            const std::string &template_url) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)source;
++  (void)template_url;
++  return "Template loading is disabled in native-renderer-only builds";
++#else
+   decode_start_timestamp_ = base::CurrentSystemTimeMicroseconds();
+   decode_end_timestamp_ = 0;
+ 
+@@ -179,6 +205,7 @@ std::string LynxTemplateBundle::FromLynxML(const std::string &source,
+   url_ = template_url;
+   decode_end_timestamp_ = base::CurrentSystemTimeMicroseconds();
+   return "";
++#endif
+ }
+ 
+ std::optional<std::shared_ptr<runtime::ContextBundle>>
+diff --git a/core/template_bundle/template_codec/binary_decoder/template_binary_reader.cc b/core/template_bundle/template_codec/binary_decoder/template_binary_reader.cc
+index 79fbd78..80929b7 100644
+--- a/core/template_bundle/template_codec/binary_decoder/template_binary_reader.cc
++++ b/core/template_bundle/template_codec/binary_decoder/template_binary_reader.cc
+@@ -211,11 +211,17 @@ bool TemplateBinaryReader::DecodeStyleObjects() {
+ 
+ std::unique_ptr<TemplateBinaryReader> TemplateBinaryReader::Create(
+     const uint8_t* begin, size_t size) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)begin;
++  (void)size;
++  return nullptr;
++#else
+   auto binary_stream =
+       std::make_unique<lepus::ByteArrayInputStream>(begin, size);
+   auto reader =
+       std::make_unique<TemplateBinaryReader>(std::move(binary_stream));
+   return reader;
++#endif
+ }
+ 
+ void TemplateBinaryReader::CopyForAsyncDecode(TemplateBinaryReader& other) {
+diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
+index 9e3c19e..060fb69 100644
+--- a/platform/darwin/macos/BUILD.gn
++++ b/platform/darwin/macos/BUILD.gn
+@@ -13,10 +13,17 @@ shared_library("lynx_shared_library") {
+     deps += [ "../../../third_party/NativeScript:NativeScript" ]
+   }
+ 
++  if (enable_native_renderer_only) {
++    exported_symbols_file = "exported_symbols_native_renderer.sym"
++  } else {
++    exported_symbols_file = "exported_symbols.sym"
++  }
++
++  inputs = [ exported_symbols_file ]
+   ldflags = [
+     "-Wl,-install_name,@rpath/libLynx.dylib",
+     "-Wl,-exported_symbols_list," +
+-        rebase_path("exported_symbols.sym", root_build_dir),
++        rebase_path(exported_symbols_file, root_build_dir),
+   ]
+ 
+   frameworks = [ "QuartzCore.framework" ]
+diff --git a/platform/darwin/macos/exported_symbols_native_renderer.sym b/platform/darwin/macos/exported_symbols_native_renderer.sym
+new file mode 100644
+index 0000000..77c3587
+--- /dev/null
++++ b/platform/darwin/macos/exported_symbols_native_renderer.sym
+@@ -0,0 +1,77 @@
++# Minimal C API symbols required by pure native-renderer hosts (macOS).
++_lynx_env_get_icu_data_path
++_lynx_env_get_sdk_version
++_lynx_env_set_icu_data_path
++_lynx_free*
++_lynx_generic_resource_fetcher_bind_cancel_fetch
++_lynx_generic_resource_fetcher_bind_fetch_resource
++_lynx_generic_resource_fetcher_create_with_finalizer
++_lynx_generic_resource_fetcher_get_user_data
++_lynx_generic_resource_fetcher_release
++_lynx_log_init
++_lynx_log_set_minimum_level
++_lynx_malloc*
++_lynx_native_view_*
++_lynx_renderer_get_api
++_lynx_resource_request_get_id
++_lynx_resource_request_get_url
++_lynx_resource_request_release
++_lynx_resource_response_callback
++_lynx_resource_response_release
++_lynx_resource_response_set_code
++_lynx_resource_response_set_data
++_lynx_resource_response_set_error_message
++_lynx_strdup*
++_lynx_view_add_client
++_lynx_view_builder_create
++_lynx_view_builder_register_native_view
++_lynx_view_builder_release
++_lynx_view_builder_set_custom_vsync_monitor
++_lynx_view_builder_set_default_background_color
++_lynx_view_builder_set_enable_js_runtime
++_lynx_view_builder_set_frame
++_lynx_view_builder_set_generic_resource_fetcher
++_lynx_view_builder_set_icu_data_path
++_lynx_view_builder_set_parent
++_lynx_view_builder_set_screen_size
++_lynx_view_builder_set_windowless_renderer
++_lynx_view_client_bind_on_frame_timing
++_lynx_view_client_create
++_lynx_view_client_get_user_data
++_lynx_view_client_release
++_lynx_view_create
++_lynx_view_register_native_renderer_host
++_lynx_view_release
++_lynx_view_remove_client
++_lynx_view_set_frame
++_lynx_view_take_snapshot
++_lynx_view_unregister_native_renderer_host
++_lynx_view_update_screen_metrics_v2
++_lynx_vsync_monitor_bind_request_vsync_func
++_lynx_vsync_monitor_create_with_finalizer
++_lynx_vsync_monitor_get_user_data
++_lynx_windowless_renderer_bind_activate_system_cursor
++_lynx_windowless_renderer_bind_get_clipboard_data
++_lynx_windowless_renderer_bind_on_gl_clear_current
++_lynx_windowless_renderer_bind_on_gl_create_fbo
++_lynx_windowless_renderer_bind_on_gl_make_current
++_lynx_windowless_renderer_bind_on_gl_present
++_lynx_windowless_renderer_bind_on_gl_proc_resolver
++_lynx_windowless_renderer_bind_on_post_task
++_lynx_windowless_renderer_bind_on_software_present
++_lynx_windowless_renderer_bind_on_software_present_v2
++_lynx_windowless_renderer_bind_set_clipboard_data
++_lynx_windowless_renderer_bind_set_cursor_position
++_lynx_windowless_renderer_bind_set_editable_transform
++_lynx_windowless_renderer_bind_set_marked_text_rect
++_lynx_windowless_renderer_bind_show_text_input
++_lynx_windowless_renderer_bind_update_caret_position
++_lynx_windowless_renderer_create_with_finalizer
++_lynx_windowless_renderer_get_user_data
++_lynx_windowless_renderer_release
++_lynx_windowless_renderer_request_redraw
++_lynx_windowless_renderer_run_task
++_lynx_windowless_renderer_send_key_event
++_lynx_windowless_renderer_send_pointer_event
++_lynx_windowless_run_ui_task
++_lynx_windowless_set_global_ui_task_runner
+diff --git a/platform/linux/BUILD.gn b/platform/linux/BUILD.gn
+index de39bfc..a905e5f 100644
+--- a/platform/linux/BUILD.gn
++++ b/platform/linux/BUILD.gn
+@@ -16,9 +16,16 @@ shared_library("linux") {
+     "rt",
+   ]
+ 
++  if (enable_native_renderer_only) {
++    exported_symbols_file = "exported_symbols_native_renderer.sym"
++  } else {
++    exported_symbols_file = "exported_symbols.sym"
++  }
++
++  inputs = [ exported_symbols_file ]
+   ldflags = [
+     "-Wl,--version-script=" +
+-        rebase_path("exported_symbols.sym", root_build_dir),
++        rebase_path(exported_symbols_file, root_build_dir),
+   ]
+ }
+ 
+diff --git a/platform/linux/exported_symbols_native_renderer.sym b/platform/linux/exported_symbols_native_renderer.sym
+new file mode 100644
+index 0000000..807e064
+--- /dev/null
++++ b/platform/linux/exported_symbols_native_renderer.sym
+@@ -0,0 +1,83 @@
++# Minimal C API symbols required by pure native-renderer hosts (Linux).
++{
++  global:
++    lynx_env_get_icu_data_path;
++    lynx_env_get_sdk_version;
++    lynx_env_set_icu_data_path;
++    lynx_free*;
++    lynx_generic_resource_fetcher_bind_cancel_fetch;
++    lynx_generic_resource_fetcher_bind_fetch_resource;
++    lynx_generic_resource_fetcher_create_with_finalizer;
++    lynx_generic_resource_fetcher_get_user_data;
++    lynx_generic_resource_fetcher_release;
++    lynx_log_init;
++    lynx_log_set_minimum_level;
++    lynx_malloc*;
++    lynx_native_view_*;
++    lynx_renderer_get_api;
++    lynx_resource_request_get_id;
++    lynx_resource_request_get_url;
++    lynx_resource_request_release;
++    lynx_resource_response_callback;
++    lynx_resource_response_release;
++    lynx_resource_response_set_code;
++    lynx_resource_response_set_data;
++    lynx_resource_response_set_error_message;
++    lynx_strdup*;
++    lynx_view_add_client;
++    lynx_view_builder_create;
++    lynx_view_builder_register_native_view;
++    lynx_view_builder_release;
++    lynx_view_builder_set_custom_vsync_monitor;
++    lynx_view_builder_set_default_background_color;
++    lynx_view_builder_set_enable_js_runtime;
++    lynx_view_builder_set_frame;
++    lynx_view_builder_set_generic_resource_fetcher;
++    lynx_view_builder_set_icu_data_path;
++    lynx_view_builder_set_parent;
++    lynx_view_builder_set_screen_size;
++    lynx_view_builder_set_windowless_renderer;
++    lynx_view_client_bind_on_frame_timing;
++    lynx_view_client_create;
++    lynx_view_client_get_user_data;
++    lynx_view_client_release;
++    lynx_view_create;
++    lynx_view_register_native_renderer_host;
++    lynx_view_release;
++    lynx_view_remove_client;
++    lynx_view_set_frame;
++    lynx_view_take_snapshot;
++    lynx_view_unregister_native_renderer_host;
++    lynx_view_update_screen_metrics_v2;
++    lynx_vsync_monitor_bind_request_vsync_func;
++    lynx_vsync_monitor_create_with_finalizer;
++    lynx_vsync_monitor_get_user_data;
++    lynx_windowless_preload_fonts;
++    lynx_windowless_renderer_bind_activate_system_cursor;
++    lynx_windowless_renderer_bind_get_clipboard_data;
++    lynx_windowless_renderer_bind_on_gl_clear_current;
++    lynx_windowless_renderer_bind_on_gl_create_fbo;
++    lynx_windowless_renderer_bind_on_gl_make_current;
++    lynx_windowless_renderer_bind_on_gl_present;
++    lynx_windowless_renderer_bind_on_gl_proc_resolver;
++    lynx_windowless_renderer_bind_on_post_task;
++    lynx_windowless_renderer_bind_on_software_present;
++    lynx_windowless_renderer_bind_on_software_present_v2;
++    lynx_windowless_renderer_bind_set_clipboard_data;
++    lynx_windowless_renderer_bind_set_cursor_position;
++    lynx_windowless_renderer_bind_set_editable_transform;
++    lynx_windowless_renderer_bind_set_marked_text_rect;
++    lynx_windowless_renderer_bind_show_text_input;
++    lynx_windowless_renderer_bind_update_caret_position;
++    lynx_windowless_renderer_create_with_finalizer;
++    lynx_windowless_renderer_get_user_data;
++    lynx_windowless_renderer_release;
++    lynx_windowless_renderer_request_redraw;
++    lynx_windowless_renderer_run_task;
++    lynx_windowless_renderer_send_key_event;
++    lynx_windowless_renderer_send_pointer_event;
++    lynx_windowless_run_ui_task;
++    lynx_windowless_set_global_ui_task_runner;
++  local:
++    *;
++};
+diff --git a/third_party/quickjs/BUILD.gn b/third_party/quickjs/BUILD.gn
+index 2d196f5..1656dab 100644
+--- a/third_party/quickjs/BUILD.gn
++++ b/third_party/quickjs/BUILD.gn
+@@ -86,10 +86,13 @@ source_set("quickjs_regexp") {
+ }
+ 
+ source_set("quickjs") {
+-  if (enable_primjs_prebuilt_lib) {
+-    libs = [ "quick" ]
+-  } else {
+-    deps = [ ":quickjs_source" ]
++  public_configs = [ ":quickjs_public_config" ]
++  if (!enable_native_renderer_only) {
++    if (enable_primjs_prebuilt_lib) {
++      libs = [ "quick" ]
++    } else {
++      deps = [ ":quickjs_source" ]
++    }
+   }
+ }
+ 

@@ -1,0 +1,114 @@
+From 07840bc20e4127aae54a467184803f86cd0ca80e Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:03:11 +0800
+Subject: [PATCH] Support native-renderer-only builds without libquick on
+ Android
+
+Wire enable_native_renderer_only into the Android build so liblynx.so can
+be built and loaded without libquick.so:
+
+- Guard QuickjsContextWrapper::register_wasm_func_ in Android'\''s
+  webassembly_bridge.cc.
+- Expose enable_native_renderer_only in platform/android/lynx_android'\''s
+  gradle.properties, BuildConfig, and GN build args.
+- Skip linking -lquick in platform/android/lynx_android/BUILD.gn and skip
+  loading libquick.so in LynxLiteConfigs.requireQuickSharedLibrary() when
+  enable_native_renderer_only is enabled.
+---
+ .../js/bindings/modules/android/webassembly_bridge.cc       | 6 ++++++
+ platform/android/lynx_android/BUILD.gn                      | 6 ++++--
+ platform/android/lynx_android/build.gradle                  | 2 ++
+ platform/android/lynx_android/gradle.properties             | 1 +
+ .../src/main/java/com/lynx/config/LynxLiteConfigs.java      | 2 +-
+ 5 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/core/runtime/js/bindings/modules/android/webassembly_bridge.cc b/core/runtime/js/bindings/modules/android/webassembly_bridge.cc
+index 31f78c0..36526a5 100644
+--- a/core/runtime/js/bindings/modules/android/webassembly_bridge.cc
++++ b/core/runtime/js/bindings/modules/android/webassembly_bridge.cc
+@@ -2,7 +2,9 @@
+ // Licensed under the Apache License Version 2.0 that can be found in the
+ // LICENSE file in the root directory of this source tree.
+ 
++#if !ENABLE_NATIVE_RENDERER_ONLY
+ #include "core/runtime/js/jsi/quickjs/quickjs_context_wrapper.h"
++#endif
+ #include "platform/android/lynx_android/src/main/jni/gen/WebAssemblyBridge_jni.h"
+ #include "platform/android/lynx_android/src/main/jni/gen/WebAssemblyBridge_register_jni.h"
+ 
+@@ -18,9 +20,13 @@ namespace lynx {
+ namespace runtime {
+ namespace js {
+ void RegisterFunction(int64_t func_ptr) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)func_ptr;
++#else
+   LOGI("Setting webassembly register function pointer from JAVA");
+   QuickjsContextWrapper::register_wasm_func_ =
+       reinterpret_cast<RegisterWasmFuncType>(func_ptr);
++#endif
+ }
+ 
+ }  // namespace js
+diff --git a/platform/android/lynx_android/BUILD.gn b/platform/android/lynx_android/BUILD.gn
+index 11ad24d..78fd8e5 100644
+--- a/platform/android/lynx_android/BUILD.gn
++++ b/platform/android/lynx_android/BUILD.gn
+@@ -260,8 +260,10 @@ config("lynx_android_private_config") {
+     "jnigraphics",
+     "log",
+   ]
+-  lib_dirs += [ "${primjs_native_lib_dir}" ]
+-  libs += [ "quick" ]
++  if (!enable_native_renderer_only) {
++    lib_dirs += [ "${primjs_native_lib_dir}" ]
++    libs += [ "quick" ]
++  }
+   if (enable_napi_binding) {
+     lib_dirs += [ "${primjs_native_lib_dir}" ]
+     libs += [ "napi" ]
+diff --git a/platform/android/lynx_android/build.gradle b/platform/android/lynx_android/build.gradle
+index 0b6db84..d99e01e 100644
+--- a/platform/android/lynx_android/build.gradle
++++ b/platform/android/lynx_android/build.gradle
+@@ -29,6 +29,7 @@ android {
+         buildConfigField("Boolean","enable_packrel",enable_packrel)
+         buildConfigField("Boolean","enable_lepusng_worklet",enable_lepusng_worklet)
+         buildConfigField("Boolean","enable_napi_binding",enable_napi_binding)
++        buildConfigField("Boolean","enable_native_renderer_only",enable_native_renderer_only)
+ 
+         multiDexEnabled true
+ 
+@@ -286,6 +287,7 @@ task configGnCompileParas {
+             gnBuildArgs_list.put("enable_packrel", "\"$enable_packrel\"")
+             gnBuildArgs_list.put("enable_lepusng_worklet", "\"$enable_lepusng_worklet\"")
+             gnBuildArgs_list.put("enable_napi_binding", "\"$enable_napi_binding\"")
++            gnBuildArgs_list.put("enable_native_renderer_only", "\"$enable_native_renderer_only\"")
+             if (buildType == "release") {
+                 gnBuildArgs_list.put("is_debug", "false")
+                 gnBuildArgs_list.put("enable_replay_release", "\"$enable_replay_release\"")
+diff --git a/platform/android/lynx_android/gradle.properties b/platform/android/lynx_android/gradle.properties
+index 9381195..ec9c9d4 100644
+--- a/platform/android/lynx_android/gradle.properties
++++ b/platform/android/lynx_android/gradle.properties
+@@ -6,6 +6,7 @@ enable_frozen_mode=false
+ enable_packrel=false
+ enable_lepusng_worklet=false
+ enable_napi_binding=true
++enable_native_renderer_only=false
+ # whether to link static library libc++_static.so
+ use_cpp_static=true
+ 
+diff --git a/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java b/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
+index f04dbf4..30baf63 100644
+--- a/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
++++ b/platform/android/lynx_android/src/main/java/com/lynx/config/LynxLiteConfigs.java
+@@ -31,7 +31,7 @@ public class LynxLiteConfigs {
+ 
+   // LynxLite statically compiles certain libraries into the liblynx.so
+   public static boolean requireQuickSharedLibrary() {
+-    return !BuildConfig.enable_lite;
++    return !BuildConfig.enable_lite && !BuildConfig.enable_native_renderer_only;
+   }
+ 
+   // Many APIs in Fresco 2.x are not compatible with 1.x.

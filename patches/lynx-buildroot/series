@@ -4,3 +4,7 @@
 0004-Link-system-Fontconfig-on-Linux.patch
 0005-Read-Fontconfig-bindings-directly.patch
 0006-Check-family-before-file-access.patch
+0007-Add-opt-in-desktop-no-exceptions-flag.patch
+0008-Trim-Skia-tracing-OpenGL-framework-and-optimize-size.patch
+0009-Add-opt-in-standard-stack-protector-on-macOS.patch
+0010-Allow-linking-system-FreeType2-on-Linux.patch

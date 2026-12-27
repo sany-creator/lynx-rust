@@ -20,3 +20,8 @@
 0020-Align-single-line-input-placeholder.patch
 0021-Linux-single-line-Home-End.patch
 0022-Support-Linux-arm64-hosts-in-Habitat-DEPS.patch
+0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch
+0024-Add-native-renderer-only-build-option-without-QuickJ.patch
+0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch
+0026-Skip-Clay-JS-native-module-registration-when-native-.patch
+0027-Support-native-renderer-only-builds-without-libquick.patch

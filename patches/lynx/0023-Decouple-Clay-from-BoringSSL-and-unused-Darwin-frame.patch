@@ -1,0 +1,273 @@
+From 1cf4db3792037986ae5df4124fc2654b087624f6 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:02:30 +0800
+Subject: [PATCH] Decouple Clay from BoringSSL and unused Darwin frameworks
+
+When use_net_loader is disabled on desktop builds, Clay no longer needs
+BoringSSL: gate LynxWebSocketModule and BoringSSL deps on use_net_loader
+and replace the BoringSSL SHA-1 call in clay/common/sha1.cc with a
+self-contained RFC 3174 SHA-1 implementation.
+
+On macOS desktop embedder builds, also gate napi_binding_jsc on
+enable_napi_binding and avoid linking unused CoreData, WebKit, and
+JavaScriptCore frameworks.
+---
+ clay/common/BUILD.gn                          |   7 +-
+ clay/common/sha1.cc                           | 107 ++++++++++++++++++
+ clay/lynx_adaptor/BUILD.gn                    |   7 +-
+ clay/lynx_adaptor/native_module/build.gni     |   4 +-
+ .../native_module/lynx_module_factory.cc      |   6 +-
+ platform/darwin/macos/BUILD.gn                |  20 ++--
+ 6 files changed, 136 insertions(+), 15 deletions(-)
+
+diff --git a/clay/common/BUILD.gn b/clay/common/BUILD.gn
+index 9f22b65..bee7a32 100644
+--- a/clay/common/BUILD.gn
++++ b/clay/common/BUILD.gn
+@@ -36,11 +36,12 @@ source_set("common") {
+   deps = [ "../fml:fml" ]
+   public_deps = [ "vsync:vsync_callback" ]
+ 
+-  include_dirs = [ "//third_party/boringssl/src/include" ]
+-
+-  if (is_win || is_linux || is_mac || (is_android && is_headless)) {
++  if ((is_win || is_linux || is_mac || (is_android && is_headless)) &&
++      use_net_loader) {
++    include_dirs = [ "//third_party/boringssl/src/include" ]
+     deps += [ "//third_party/boringssl" ]
+   } else if (is_android) {
++    include_dirs = [ "//third_party/boringssl/src/include" ]
+     deps += [ "//third_party/boringssl:boringssl_asm" ]
+     sources += [
+       "//third_party/boringssl/src/crypto/cpu_aarch64_linux.cc",
+diff --git a/clay/common/sha1.cc b/clay/common/sha1.cc
+index 5364513..6bcba40 100644
+--- a/clay/common/sha1.cc
++++ b/clay/common/sha1.cc
+@@ -4,10 +4,14 @@
+ 
+ #include "clay/common/sha1.h"
+ 
++#include <string_view>
++#include <cstdint>
++#include <cstring>
+ #include <string>
+ 
+ #include "clay/fml/hex_codec.h"
+ 
++#if defined(ENABLE_NET_LOADER) || defined(OS_IOS) || defined(OS_ANDROID)
+ #ifdef OS_IOS
+ #include <openssl/sha.h>
+ #else
+@@ -52,3 +56,106 @@ std::string SHA1HashBytes(const void *data, size_t size) {
+ }
+ 
+ }  // namespace clay
++#else
++namespace clay {
++
++namespace {
++
++constexpr uint32_t Rol32(uint32_t value, unsigned int bits) {
++  return (value << bits) | (value >> (32 - bits));
++}
++
++void ProcessSha1Block(const uint8_t block[64], uint32_t state[5]) {
++  uint32_t w[80];
++  for (int i = 0; i < 16; ++i) {
++    w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
++           (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
++           (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
++           static_cast<uint32_t>(block[i * 4 + 3]);
++  }
++  for (int i = 16; i < 80; ++i) {
++    w[i] = Rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
++  }
++
++  uint32_t a = state[0];
++  uint32_t b = state[1];
++  uint32_t c = state[2];
++  uint32_t d = state[3];
++  uint32_t e = state[4];
++
++  for (int i = 0; i < 80; ++i) {
++    uint32_t f, k;
++    if (i < 20) {
++      f = (b & c) | ((~b) & d);
++      k = 0x5A827999u;
++    } else if (i < 40) {
++      f = b ^ c ^ d;
++      k = 0x6ED9EBA1u;
++    } else if (i < 60) {
++      f = (b & c) | (b & d) | (c & d);
++      k = 0x8F1BBCDCu;
++    } else {
++      f = b ^ c ^ d;
++      k = 0xCA62C1D6u;
++    }
++    uint32_t temp = Rol32(a, 5) + f + e + k + w[i];
++    e = d;
++    d = c;
++    c = Rol32(b, 30);
++    b = a;
++    a = temp;
++  }
++
++  state[0] += a;
++  state[1] += b;
++  state[2] += c;
++  state[3] += d;
++  state[4] += e;
++}
++
++}  // namespace
++
++std::string SHA1HashBytes(const void *data, size_t size) {
++  if (data == nullptr || size == 0) {
++    return "";
++  }
++
++  uint32_t state[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u,
++                       0xC3D2E1F0u};
++  const auto *bytes = static_cast<const uint8_t *>(data);
++  size_t offset = 0;
++  while (size - offset >= 64) {
++    ProcessSha1Block(bytes + offset, state);
++    offset += 64;
++  }
++
++  uint8_t tail[64] = {};
++  size_t rem = size - offset;
++  if (rem > 0) {
++    std::memcpy(tail, bytes + offset, rem);
++  }
++  tail[rem] = 0x80;
++  if (rem >= 56) {
++    ProcessSha1Block(tail, state);
++    std::memset(tail, 0, sizeof(tail));
++  }
++  uint64_t bit_len = static_cast<uint64_t>(size) * 8u;
++  for (int i = 0; i < 8; ++i) {
++    tail[63 - i] = static_cast<uint8_t>(bit_len >> (i * 8));
++  }
++  ProcessSha1Block(tail, state);
++
++  uint8_t sha_digest[20];
++  for (int i = 0; i < 5; ++i) {
++    sha_digest[i * 4] = static_cast<uint8_t>(state[i] >> 24);
++    sha_digest[i * 4 + 1] = static_cast<uint8_t>(state[i] >> 16);
++    sha_digest[i * 4 + 2] = static_cast<uint8_t>(state[i] >> 8);
++    sha_digest[i * 4 + 3] = static_cast<uint8_t>(state[i]);
++  }
++  std::string_view view(reinterpret_cast<const char *>(sha_digest),
++                        sizeof(sha_digest));
++  return fml::HexEncode(view);
++}
++
++}  // namespace clay
++#endif
+diff --git a/clay/lynx_adaptor/BUILD.gn b/clay/lynx_adaptor/BUILD.gn
+index e382f7c..fcc0cea 100644
+--- a/clay/lynx_adaptor/BUILD.gn
++++ b/clay/lynx_adaptor/BUILD.gn
+@@ -90,8 +90,11 @@ source_set("lynx_adaptor") {
+   }
+   sources += rebase_path(clay_native_module_sources, "", "native_module")
+ 
+-  # lynx_websocket_module.cc requires boringssl
+-  include_dirs = [ "//third_party/boringssl/src/include" ]
++  include_dirs = []
++  if (use_net_loader) {
++    # lynx_websocket_module.cc requires boringssl
++    include_dirs += [ "//third_party/boringssl/src/include" ]
++  }
+ 
+   deps = [
+     "../gfx/shared_image",
+diff --git a/clay/lynx_adaptor/native_module/build.gni b/clay/lynx_adaptor/native_module/build.gni
+index e381347..7043084 100644
+--- a/clay/lynx_adaptor/native_module/build.gni
++++ b/clay/lynx_adaptor/native_module/build.gni
+@@ -2,6 +2,8 @@
+ # Licensed under the Apache License Version 2.0 that can be found in the
+ # LICENSE file in the root directory of this source tree.
+ 
++import("../../common/config.gni")
++
+ clay_native_module_sources = [
+   "lynx_config_module.cc",
+   "lynx_config_module.h",
+@@ -21,7 +23,7 @@ clay_native_module_sources = [
+   "lynx_ui_method_module.h",
+ ]
+ 
+-if (!is_android && !is_ios && !is_tvos) {
++if (!is_android && !is_ios && !is_tvos && use_net_loader) {
+   clay_native_module_sources += [
+     "lynx_websocket_module.cc",
+     "lynx_websocket_module.h",
+diff --git a/clay/lynx_adaptor/native_module/lynx_module_factory.cc b/clay/lynx_adaptor/native_module/lynx_module_factory.cc
+index 8ebfebf..2f0450b 100644
+--- a/clay/lynx_adaptor/native_module/lynx_module_factory.cc
++++ b/clay/lynx_adaptor/native_module/lynx_module_factory.cc
+@@ -11,7 +11,8 @@
+ #include "clay/lynx_adaptor/native_module/lynx_text_info_module.h"
+ #include "clay/lynx_adaptor/native_module/lynx_ui_method_module.h"
+ 
+-#if !defined(OS_IOS) && !defined(OS_TVOS) && !defined(OS_ANDROID)
++#if !defined(OS_IOS) && !defined(OS_TVOS) && !defined(OS_ANDROID) && \
++    defined(ENABLE_NET_LOADER)
+ #include "clay/lynx_adaptor/native_module/lynx_websocket_module.h"
+ #endif
+ #include "clay/ui/component/view_context.h"
+@@ -33,7 +34,8 @@ lynx::runtime::NativeModuleFactory* LynxModuleFactory::CreateModuleFactory(
+                                   LynxTextInfoModule::Create);
+   module_factory->RegisterCreator(LynxIntersectionObserverModule::GetName(),
+                                   LynxIntersectionObserverModule::Create);
+-#if !defined(OS_ANDROID) && !defined(OS_IOS) && !defined(OS_TVOS)
++#if !defined(OS_ANDROID) && !defined(OS_IOS) && !defined(OS_TVOS) && \
++    defined(ENABLE_NET_LOADER)
+   module_factory->RegisterCreator(LynxWebSocketModule::GetName(),
+                                   LynxWebSocketModule::Create);
+ #endif
+diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
+index 719412c..9e3c19e 100644
+--- a/platform/darwin/macos/BUILD.gn
++++ b/platform/darwin/macos/BUILD.gn
+@@ -19,12 +19,16 @@ shared_library("lynx_shared_library") {
+         rebase_path("exported_symbols.sym", root_build_dir),
+   ]
+ 
+-  frameworks = [
+-    "CoreData.framework",
+-    "QuartzCore.framework",
+-    "WebKit.framework",
+-    "JavaScriptCore.framework",
+-  ]
++  frameworks = [ "QuartzCore.framework" ]
++  if (!enable_lite_production) {
++    frameworks += [
++      "CoreData.framework",
++      "WebKit.framework",
++    ]
++  }
++  if (enable_napi_binding || jsengine_type == "jsc") {
++    frameworks += [ "JavaScriptCore.framework" ]
++  }
+ }
+ 
+ group("lynx_common_deps") {
+@@ -33,10 +37,12 @@ group("lynx_common_deps") {
+     "../../../clay/lynx_adaptor:lynx_adaptor",
+     "../../../clay/shell/platform/darwin/macos:flutter_framework_source",
+     "../../../clay/shell/platform/embedder:embedder",
+-    "../../../core/runtime/common/napi:napi_binding_jsc",
+     "../../embedder:embedder",
+     "common:common",
+   ]
++  if (enable_napi_binding) {
++    deps += [ "../../../core/runtime/common/napi:napi_binding_jsc" ]
++  }
+   if (enable_testbench_replay) {
+     deps += [ "../../../core/services/replay" ]
+   }

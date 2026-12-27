@@ -1,0 +1,101 @@
+From e4771fd8a3fbefac2b7ba94f36557f53d7cd78d0 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 09:39:23 +0800
+Subject: [PATCH] Allow disabling OpenGL on macOS Metal Clay builds
+
+macOS Clay renders windowed views with Metal and headless frames with the
+software backend, so OpenGL/CGL is unnecessary when Metal is enabled. Avoid
+forcing shell_enable_gl on macOS headless Metal builds, wire enable_gl from
+shell_enable_gl in macos_gpu_configuration, and guard CGLImageRepresentation
+and OpenGL.framework behind skia_use_gl.
+---
+ clay/gfx/shared_image/BUILD.gn                        | 2 +-
+ clay/gfx/shared_image/cv_pixelbuffer_image_backing.mm | 4 ++--
+ clay/gfx/shared_image/iosurface_image_backing.mm      | 4 ++--
+ clay/shell/config.gni                                 | 3 ++-
+ clay/shell/platform/darwin/macos/BUILD.gn             | 2 +-
+ 5 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/clay/gfx/shared_image/BUILD.gn b/clay/gfx/shared_image/BUILD.gn
+index 37f07f4..9e2e680 100644
+--- a/clay/gfx/shared_image/BUILD.gn
++++ b/clay/gfx/shared_image/BUILD.gn
+@@ -108,7 +108,7 @@ source_set("shared_image") {
+ 
+     cflags_objcc = [ "-fobjc-weak" ]  # tweak Skia include files
+ 
+-    if (is_mac) {
++    if (is_mac && (enable_skity || skia_use_gl)) {
+       sources += [
+         "cgl_image_representation.h",
+         "cgl_image_representation.mm",
+diff --git a/clay/gfx/shared_image/cv_pixelbuffer_image_backing.mm b/clay/gfx/shared_image/cv_pixelbuffer_image_backing.mm
+index ca7b839..be4cd00 100644
+--- a/clay/gfx/shared_image/cv_pixelbuffer_image_backing.mm
++++ b/clay/gfx/shared_image/cv_pixelbuffer_image_backing.mm
+@@ -15,7 +15,7 @@
+ #include "clay/gfx/shared_image/eagl_image_representation.h"
+ #endif
+ 
+-#if OS_MAC
++#if OS_MAC && (defined(ENABLE_SKITY) || defined(SKIA_ENABLE_GL))
+ #include "clay/gfx/shared_image/cgl_image_representation.h"
+ #endif
+ 
+@@ -76,7 +76,7 @@
+   FML_CHECK(config->struct_size == sizeof(ClaySharedImageRepresentationConfig));
+   switch (config->type) {
+     case kClaySharedImageRepresentationTypeGL:
+-#if OS_MAC
++#if OS_MAC && (defined(ENABLE_SKITY) || defined(SKIA_ENABLE_GL))
+       return fml::MakeRefCounted<CGLImageRepresentation>(fml::Ref(this));
+ #elif OS_IOS
+       return fml::MakeRefCounted<EAGLImageRepresentation>(fml::Ref(this));
+diff --git a/clay/gfx/shared_image/iosurface_image_backing.mm b/clay/gfx/shared_image/iosurface_image_backing.mm
+index 569acc8..248878b 100644
+--- a/clay/gfx/shared_image/iosurface_image_backing.mm
++++ b/clay/gfx/shared_image/iosurface_image_backing.mm
+@@ -18,7 +18,7 @@
+ #include "clay/gfx/shared_image/skity_raster_image_representation.h"
+ #include "skity/gpu/gpu_context.hpp"
+ #else
+-#if OS_MAC
++#if OS_MAC && defined(SKIA_ENABLE_GL)
+ #include "clay/gfx/shared_image/cgl_image_representation.h"
+ #endif
+ 
+@@ -104,7 +104,7 @@ struct API_AVAILABLE(macos(10.6), ios(11.0), tvos(11.0)) ScopedIOSurfaceLock {
+     const ClaySharedImageRepresentationConfig* config) {
+   FML_CHECK(config->struct_size == sizeof(ClaySharedImageRepresentationConfig));
+   switch (config->type) {
+-#if OS_MAC && !defined(ENABLE_SKITY)
++#if OS_MAC && defined(SKIA_ENABLE_GL)
+     case kClaySharedImageRepresentationTypeGL:
+       return fml::MakeRefCounted<CGLImageRepresentation>(fml::Ref(this));
+ #endif
+diff --git a/clay/shell/config.gni b/clay/shell/config.gni
+index 361fd0c..4fdbc39 100644
+--- a/clay/shell/config.gni
++++ b/clay/shell/config.gni
+@@ -25,6 +25,7 @@ declare_args() {
+ }
+ 
+ # iOS headless uses Metal alongside UIView and must not force OpenGL on.
+-if (is_headless && !is_ios) {
++# macOS headless with Metal enabled can also opt out of OpenGL.
++if (is_headless && !is_ios && !(is_mac && shell_enable_metal)) {
+   shell_enable_gl = true
+ }
+diff --git a/clay/shell/platform/darwin/macos/BUILD.gn b/clay/shell/platform/darwin/macos/BUILD.gn
+index 964dc3e..934ed63 100644
+--- a/clay/shell/platform/darwin/macos/BUILD.gn
++++ b/clay/shell/platform/darwin/macos/BUILD.gn
+@@ -13,7 +13,7 @@ import("../../../gpu/gpu.gni")
+ 
+ shell_gpu_configuration("macos_gpu_configuration") {
+   enable_software = true
+-  enable_gl = true
++  enable_gl = shell_enable_gl
+   enable_metal = shell_enable_metal
+ }
+ 

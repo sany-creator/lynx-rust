@@ -8,7 +8,7 @@
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/libquick.so,manifest.json}
+#   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/,manifest.json}
 #   .deps/lynx-sdk/<TAG>/host-<os>-<arch>/{lynx-cssc[.exe],manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
@@ -275,12 +275,17 @@ build_macos() {
   cat >"$out_dir/args.gn" <<'EOF'
 desktop_enable_embedder_layer = true
 enable_clay_standalone = true
-disable_visibility_hidden = true
+disable_visibility_hidden = false
+disable_cpp_exceptions = true
+use_standard_stack_protector = true
 use_ndk_static_cxx = false
 enable_linker_map = false
 enable_clay = true
 is_headless = true
 skia_enable_flutter_defines = true
+skia_enable_optimize_size = true
+skia_enable_precompile = false
+skia_enable_sksl_in_raster_pipeline = false
 skia_use_dng_sdk = false
 skia_use_sfntly = false
 skia_enable_pdf = false
@@ -291,11 +296,24 @@ skia_use_x11 = false
 skia_use_wuffs = true
 skia_use_expat = false
 skia_use_fontconfig = false
+skia_use_perfetto = false
+skia_use_piex = false
+skia_use_libwebp_encode = false
+skia_use_no_webp_encode = true
+skia_use_libjpeg_turbo_encode = false
+skia_use_no_jpeg_encode = true
 clay_enable_skshaper = true
 skia_use_icu = true
 skia_gl_standard = ""
+skia_use_gl = false
+shell_enable_gl = false
 skia_use_metal = true
 shell_enable_metal = true
+use_net_loader = false
+enable_clay_map = false
+enable_clay_bounce = false
+enable_clay_nested_scroll = false
+enable_non_builtin_views = false
 allow_deprecated_api_calls = true
 stripped_symbols = true
 is_official_build = true
@@ -303,6 +321,7 @@ use_clang_static_analyzer = false
 enable_lite = true
 enable_lite_production = true
 enable_embedder_lite = false
+enable_native_renderer_only = true
 enable_lto = true
 enable_v8 = false
 enable_lepusng_worklet = false
@@ -442,7 +461,8 @@ build_android() {
       -Penable_napi_binding=false \
       -Penable_lepusng_worklet=false \
       -Penable_v8=false \
-      -Penable_native_renderer_only=false \
+      -Penable_native_renderer_only=true \
+      -Penable_packrel=true \
       -Penable_trace=none \
       -PbuildLynxDebugSo=true \
       -Pcompiler_optimization_level=Oz \
@@ -504,15 +524,32 @@ build_android() {
       exit 1
     fi
   fi
+  local readelf_bin=""
+  if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+    readelf_bin="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$readelf_bin" ]] && command -v llvm-readelf >/dev/null 2>&1; then
+    readelf_bin="llvm-readelf"
+  elif [[ -z "$readelf_bin" ]] && command -v readelf >/dev/null 2>&1; then
+    readelf_bin="readelf"
+  fi
+  if [[ -z "$readelf_bin" ]]; then
+    rm -f -- "$tmp_so"
+    printf 'ERROR: neither llvm-readelf nor readelf is available to verify %s\n' "$android_aar" >&2
+    exit 1
+  fi
+  local dynamic_section
+  dynamic_section="$("$readelf_bin" -d "$tmp_so")"
+  if grep -q "libquick\.so" <<<"$dynamic_section"; then
+    rm -f -- "$tmp_so"
+    printf 'ERROR: liblynx.so in %s unexpectedly depends on libquick.so\n' "$android_aar" >&2
+    exit 1
+  fi
   rm -f -- "$tmp_so"
 
   publish_android_aar "$maven_dir" lynx-native-renderer \
     "$android_aar" \
     "$native_deps"
-
-  local primjs_src="$LYNX_SOURCE_DIR/platform/android/lynx_android/build/jniLibs/primjs/jni/arm64-v8a"
-  [[ -f "$primjs_src/libquick.so" ]] || { printf 'Missing %s\n' "$primjs_src/libquick.so" >&2; exit 1; }
-  cp -- "$primjs_src/libquick.so" "$jni_dir/libquick.so"
 
   write_manifest "$dst" "android-arm64"
   update_current_symlink
@@ -558,11 +595,15 @@ build_linux() {
   cat >"$out_dir/args.gn" <<EOF
 target_cpu = "$target_cpu"
 enable_clay_standalone = true
+disable_cpp_exceptions = true
 use_ndk_static_cxx = false
 enable_linker_map = false
 enable_clay = true
 is_headless = true
 skia_enable_flutter_defines = true
+skia_enable_optimize_size = true
+skia_enable_precompile = false
+skia_enable_sksl_in_raster_pipeline = false
 skia_use_dng_sdk = false
 skia_use_sfntly = false
 skia_enable_pdf = false
@@ -574,9 +615,21 @@ skia_use_wuffs = true
 skia_use_expat = false
 skia_use_fontconfig = true
 flutter_use_fontconfig = true
+use_system_freetype = true
+skia_use_perfetto = false
+skia_use_piex = false
+skia_use_libwebp_encode = false
+skia_use_no_webp_encode = true
+skia_use_libjpeg_turbo_encode = false
+skia_use_no_jpeg_encode = true
 clay_enable_skshaper = true
 skia_use_icu = true
 skia_gl_standard = ""
+use_net_loader = false
+enable_clay_map = false
+enable_clay_bounce = false
+enable_clay_nested_scroll = false
+enable_non_builtin_views = false
 allow_deprecated_api_calls = true
 stripped_symbols = true
 is_official_build = true
@@ -584,6 +637,7 @@ use_clang_static_analyzer = false
 enable_lite = true
 enable_lite_production = true
 enable_embedder_lite = false
+enable_native_renderer_only = true
 enable_lto = true
 enable_v8 = false
 enable_lepusng_worklet = false
@@ -634,7 +688,7 @@ EOF
   mkdir -p -- "$dst"
   cp -- "$lib_src" "$dst/liblynx.so"
   if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded "$dst/liblynx.so"
+    strip --strip-unneeded -R .comment -R .note.gnu.gold-version "$dst/liblynx.so"
   fi
   cp -- "$icu_src" "$dst/icudtl.dat"
   write_manifest "$dst" "$platform_id"
@@ -683,6 +737,9 @@ enable_linker_map = false
 enable_clay = true
 is_headless = true
 skia_enable_flutter_defines = true
+skia_enable_optimize_size = true
+skia_enable_precompile = false
+skia_enable_sksl_in_raster_pipeline = false
 skia_use_dng_sdk = false
 skia_use_sfntly = false
 skia_enable_pdf = false
@@ -693,15 +750,27 @@ skia_use_x11 = false
 skia_use_wuffs = true
 skia_use_expat = false
 skia_use_fontconfig = false
+skia_use_perfetto = false
+skia_use_piex = false
+skia_use_libwebp_encode = false
+skia_use_no_webp_encode = true
+skia_use_libjpeg_turbo_encode = false
+skia_use_no_jpeg_encode = true
 clay_enable_skshaper = true
 skia_use_icu = true
 skia_gl_standard = ""
+use_net_loader = false
+enable_clay_map = false
+enable_clay_bounce = false
+enable_clay_nested_scroll = false
+enable_non_builtin_views = false
 allow_deprecated_api_calls = true
 stripped_symbols = true
 is_official_build = true
 enable_lite = true
 enable_lite_production = true
 enable_embedder_lite = false
+enable_native_renderer_only = true
 enable_lto = false
 enable_v8 = false
 enable_lepusng_worklet = false

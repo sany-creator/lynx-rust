@@ -1,0 +1,61 @@
+Subject: [PATCH] Add opt-in desktop no-exceptions flag
+
+Android and HarmonyOS already enable //build/config/gcc:no_exceptions in
+BUILDCONFIG.gn, while macOS and Linux leave C++ exceptions enabled. Add an
+opt-in disable_cpp_exceptions GN arg for desktop release libraries while
+keeping host tools (such as lynx-cssc) unaffected by default.
+
+On Linux with use_flutter_cxx = true and disable_cpp_exceptions = true,
+compile libcxxabi with cxa_noexception.cpp and cxa_thread_atexit.cpp instead
+of cxa_exception.cpp and cxa_personality.cpp so libcxxabi builds without
+C++ exceptions and drops libunwind from liblynx.so.
+
+diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+index f85ec1c..cc44cfb 100644
+--- a/build/config/BUILDCONFIG.gn
++++ b/build/config/BUILDCONFIG.gn
+@@ -219,6 +219,11 @@ declare_args() {
+ 
+   # Whether to set -fvisibility=hidden
+   disable_visibility_hidden = false
++
++  # Whether to pass -fno-exceptions on desktop (macOS/Linux) builds.
++  # Kept false by default so host tools such as lynx-cssc that link parser
++  # targets using throw continue to compile unchanged.
++  disable_cpp_exceptions = false
+ }
+ 
+ declare_args() {
+@@ -469,8 +474,14 @@ if (is_posix || is_wasm) {
+ 
+ if (is_linux) {
+   _native_compiler_configs += [ "//build/config/linux:sdk" ]
++  if (disable_cpp_exceptions) {
++    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++  }
+ } else if (is_mac) {
+   _native_compiler_configs += [ "//build/config/mac:sdk" ]
++  if (disable_cpp_exceptions) {
++    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++  }
+ } else if (is_ios) {
+   _native_compiler_configs += [ "//build/config/ios:sdk" ]
+ } else if (is_tvos) {
+diff --git a/build/secondary/third_party/libcxxabi/BUILD.gn b/build/secondary/third_party/libcxxabi/BUILD.gn
+index be23efb..c12aa02 100644
+--- a/build/secondary/third_party/libcxxabi/BUILD.gn
++++ b/build/secondary/third_party/libcxxabi/BUILD.gn
+@@ -49,7 +49,12 @@ source_set("libcxxabi") {
+   # No translation units in the engine are built with exceptions. But, using
+   # Objective-C exceptions requires some infrastructure setup for exceptions.
+   # Build support for the same in cxxabi on Darwin.
+-  if (is_apple || is_android || is_linux) {
++  if (is_linux && disable_cpp_exceptions) {
++    sources += [
++      "src/cxa_noexception.cpp",
++      "src/cxa_thread_atexit.cpp",
++    ]
++  } else if (is_apple || is_android || is_linux) {
+     sources += [
+       "src/cxa_exception.cpp",
+       "src/cxa_personality.cpp",
