@@ -1,3 +1,6 @@
+From cbe6b86ca1eee8a76acc445c0bb9f3d9430c6ae1 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:06:02 +0800
 Subject: [PATCH] Add opt-in desktop no-exceptions flag
 
 Android and HarmonyOS already enable //build/config/gcc:no_exceptions in
@@ -9,11 +12,15 @@ On Linux with use_flutter_cxx = true and disable_cpp_exceptions = true,
 compile libcxxabi with cxa_noexception.cpp and cxa_thread_atexit.cpp instead
 of cxa_exception.cpp and cxa_personality.cpp so libcxxabi builds without
 C++ exceptions and drops libunwind from liblynx.so.
+---
+ config/BUILDCONFIG.gn                    | 11 +++++++++++
+ secondary/third_party/libcxxabi/BUILD.gn |  7 ++++++-
+ 2 files changed, 17 insertions(+), 1 deletion(-)
 
-diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+diff --git a/config/BUILDCONFIG.gn b/config/BUILDCONFIG.gn
 index f85ec1c..cc44cfb 100644
---- a/build/config/BUILDCONFIG.gn
-+++ b/build/config/BUILDCONFIG.gn
+--- a/config/BUILDCONFIG.gn
++++ b/config/BUILDCONFIG.gn
 @@ -219,6 +219,11 @@ declare_args() {
  
    # Whether to set -fvisibility=hidden
@@ -41,10 +48,10 @@ index f85ec1c..cc44cfb 100644
  } else if (is_ios) {
    _native_compiler_configs += [ "//build/config/ios:sdk" ]
  } else if (is_tvos) {
-diff --git a/build/secondary/third_party/libcxxabi/BUILD.gn b/build/secondary/third_party/libcxxabi/BUILD.gn
+diff --git a/secondary/third_party/libcxxabi/BUILD.gn b/secondary/third_party/libcxxabi/BUILD.gn
 index be23efb..c12aa02 100644
---- a/build/secondary/third_party/libcxxabi/BUILD.gn
-+++ b/build/secondary/third_party/libcxxabi/BUILD.gn
+--- a/secondary/third_party/libcxxabi/BUILD.gn
++++ b/secondary/third_party/libcxxabi/BUILD.gn
 @@ -49,7 +49,12 @@ source_set("libcxxabi") {
    # No translation units in the engine are built with exceptions. But, using
    # Objective-C exceptions requires some infrastructure setup for exceptions.

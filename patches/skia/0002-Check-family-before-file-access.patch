@@ -1,0 +1,25 @@
+From b4272f26fbb874b4d50c36cacd88d73bfe2acac0 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 22 Dec 2026 03:31:55 +0800
+Subject: [PATCH] Check font file access only for matching families
+
+Check FontFamilyNameMatches() before FontAccessible() in
+SkFontMgr_fontconfig so non-matching fonts do not incur filesystem
+access() syscalls during family matching.
+---
+ src/ports/SkFontMgr_fontconfig.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ports/SkFontMgr_fontconfig.cpp b/src/ports/SkFontMgr_fontconfig.cpp
+index 58f085d194..ba3e40ad58 100644
+--- a/src/ports/SkFontMgr_fontconfig.cpp
++++ b/src/ports/SkFontMgr_fontconfig.cpp
+@@ -827,7 +827,7 @@ protected:
+ 
+             for (int fontIndex = 0; fontIndex < allFonts->nfont; ++fontIndex) {
+                 FcPattern* font = allFonts->fonts[fontIndex];
+-                if (FontAccessible(font) && FontFamilyNameMatches(font, matchPattern)) {
++                if (FontFamilyNameMatches(font, matchPattern) && FontAccessible(font)) {
+                     FcFontSetAdd(matches, FcFontRenderPrepare(fFC, pattern, font));
+                 }
+             }

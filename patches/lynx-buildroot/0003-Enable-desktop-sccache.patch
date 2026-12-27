@@ -1,4 +1,4 @@
-From 49d472e5a508077529b9f448a95778b3d7dbd57e Mon Sep 17 00:00:00 2001
+From c5381438926529e6e70220a56d3ed05a52f2eb15 Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
 Date: Tue, 22 Dec 2026 02:44:49 +0800
 Subject: [PATCH] Enable opt-in sccache across desktop GN toolchains
@@ -11,10 +11,10 @@ Goma precedence and unconfigured builds unchanged.
  toolchain/win/BUILD.gn | 9 ++++++---
  2 files changed, 7 insertions(+), 4 deletions(-)
 
-diff --git a/build/toolchain/sccache.gni b/build/toolchain/sccache.gni
+diff --git a/toolchain/sccache.gni b/toolchain/sccache.gni
 index 71c7a18..c7b2fb1 100644
---- a/build/toolchain/sccache.gni
-+++ b/build/toolchain/sccache.gni
+--- a/toolchain/sccache.gni
++++ b/toolchain/sccache.gni
 @@ -3,5 +3,5 @@
  # LICENSE file in the root directory of this source tree.
  
@@ -22,10 +22,10 @@ index 71c7a18..c7b2fb1 100644
 -  use_sccache = false
 +  use_sccache = getenv("LYNX_USE_SCCACHE") == "1"
  }
-diff --git a/build/toolchain/win/BUILD.gn b/build/toolchain/win/BUILD.gn
+diff --git a/toolchain/win/BUILD.gn b/toolchain/win/BUILD.gn
 index db7f130..56642a4 100644
---- a/build/toolchain/win/BUILD.gn
-+++ b/build/toolchain/win/BUILD.gn
+--- a/toolchain/win/BUILD.gn
++++ b/toolchain/win/BUILD.gn
 @@ -13,6 +13,7 @@ declare_args() {
  
  import("//build/config/win/visual_studio_version.gni")

@@ -1,0 +1,25 @@
+From 398b3718f59a31b34ef7e7c103de4d8a9c4db953 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 09:39:58 +0800
+Subject: [PATCH] Disable Skia tracing when enable_trace is none
+
+Define SK_DISABLE_TRACING on non-Android Skia builds when
+enable_trace == "none" to strip unused trace instrumentation and strings.
+---
+ BUILD.gn | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 2869843333..0fd1ea385a 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -133,6 +133,9 @@ config("skia_public") {
+     }
+   } else {
+     defines += [ "SK_FREETYPE_DLOPEN=1" ]
++    if (enable_trace == "none") {
++      defines += [ "SK_DISABLE_TRACING" ]
++    }
+   }
+ 
+   if (enable_skity) {

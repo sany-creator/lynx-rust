@@ -1,8 +1,21 @@
+From 2c76ef47d0b7b071a5d6a665e1e63b5cd8c3e8c3 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Thu, 24 Dec 2026 02:13:38 +0800
+Subject: [PATCH] Align single-line input placeholder with caret gutter and
+ paragraph height
+
+Offset single-line input placeholders by the leading caret width and
+center them using the shaped paragraph height so placeholder text
+shares the baseline and horizontal start position of entered text.
+---
+ clay/ui/rendering/editable/render_editable.cc | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
 diff --git a/clay/ui/rendering/editable/render_editable.cc b/clay/ui/rendering/editable/render_editable.cc
-index 0b04e19..0bc3e50 100644
+index de37b5a..f4d0721 100644
 --- a/clay/ui/rendering/editable/render_editable.cc
 +++ b/clay/ui/rendering/editable/render_editable.cc
-@@ -322,8 +322,10 @@ void RenderEditable::EnsurePlaceholderCenterInVertical(const FloatRect& content,
+@@ -326,8 +326,10 @@ void RenderEditable::EnsurePlaceholderCenterInVertical(const FloatRect& content,
                                                         const FloatRect& caret) {
    // centering the text and  cursor in the input type
    if (!is_multiline_) {

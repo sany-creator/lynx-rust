@@ -1,9 +1,21 @@
-Subject: [PATCH] Provide the system Fontconfig dependency for Linux Skia and txt
+From 2487a37e7ca4ba322e6febc92bf90aa1655c6653 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 22 Dec 2026 03:31:55 +0800
+Subject: [PATCH] Provide the system Fontconfig dependency for Linux Skia and
+ txt
 
-diff --git a/build/secondary/third_party/fontconfig/BUILD.gn b/build/secondary/third_party/fontconfig/BUILD.gn
+Add //build/secondary/third_party/fontconfig/BUILD.gn so Linux Skia and
+Clay text builds can link against the system Fontconfig library.
+---
+ secondary/third_party/fontconfig/BUILD.gn | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+ create mode 100644 secondary/third_party/fontconfig/BUILD.gn
+
+diff --git a/secondary/third_party/fontconfig/BUILD.gn b/secondary/third_party/fontconfig/BUILD.gn
 new file mode 100644
+index 0000000..c5046c8
 --- /dev/null
-+++ b/build/secondary/third_party/fontconfig/BUILD.gn
++++ b/secondary/third_party/fontconfig/BUILD.gn
 @@ -0,0 +1,11 @@
 +# Copyright 2026 The Lynx Authors. All rights reserved.
 +# Licensed under the Apache License Version 2.0 that can be found in the

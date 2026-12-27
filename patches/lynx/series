@@ -6,7 +6,6 @@
 0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch
 0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch
 0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch
-0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch
 0010-Add-napi-env-dependency-for-Windows-lite-builds.patch
 0011-Add-Linux-symbol-export-filter-for-liblynx.patch
 0012-Port-lynx-cssc-binary-writer-to-Windows.patch
@@ -20,8 +19,8 @@
 0020-Align-single-line-input-placeholder.patch
 0021-Linux-single-line-Home-End.patch
 0022-Support-Linux-arm64-hosts-in-Habitat-DEPS.patch
-0023-Decouple-Clay-from-BoringSSL-and-unused-Darwin-frame.patch
+0023-Decouple-Clay-from-BoringSSL.patch
 0024-Add-native-renderer-only-build-option-without-QuickJ.patch
 0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch
-0026-Skip-Clay-JS-native-module-registration-when-native-.patch
 0027-Support-native-renderer-only-builds-without-libquick.patch
+0028-Gate-unused-macOS-frameworks-and-napi_binding_jsc.patch

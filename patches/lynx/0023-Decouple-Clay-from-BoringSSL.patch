@@ -1,24 +1,19 @@
-From 1cf4db3792037986ae5df4124fc2654b087624f6 Mon Sep 17 00:00:00 2001
+From 2bcff143e6716ffbe1f06169fabd77adbed9ddcc Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
 Date: Sun, 27 Dec 2026 11:02:30 +0800
-Subject: [PATCH] Decouple Clay from BoringSSL and unused Darwin frameworks
+Subject: [PATCH] Decouple Clay from BoringSSL when use_net_loader is disabled
 
 When use_net_loader is disabled on desktop builds, Clay no longer needs
 BoringSSL: gate LynxWebSocketModule and BoringSSL deps on use_net_loader
 and replace the BoringSSL SHA-1 call in clay/common/sha1.cc with a
 self-contained RFC 3174 SHA-1 implementation.
-
-On macOS desktop embedder builds, also gate napi_binding_jsc on
-enable_napi_binding and avoid linking unused CoreData, WebKit, and
-JavaScriptCore frameworks.
 ---
  clay/common/BUILD.gn                          |   7 +-
  clay/common/sha1.cc                           | 107 ++++++++++++++++++
  clay/lynx_adaptor/BUILD.gn                    |   7 +-
  clay/lynx_adaptor/native_module/build.gni     |   4 +-
  .../native_module/lynx_module_factory.cc      |   6 +-
- platform/darwin/macos/BUILD.gn                |  20 ++--
- 6 files changed, 136 insertions(+), 15 deletions(-)
+ 5 files changed, 123 insertions(+), 8 deletions(-)
 
 diff --git a/clay/common/BUILD.gn b/clay/common/BUILD.gn
 index 9f22b65..bee7a32 100644
@@ -230,44 +225,3 @@ index 8ebfebf..2f0450b 100644
    module_factory->RegisterCreator(LynxWebSocketModule::GetName(),
                                    LynxWebSocketModule::Create);
  #endif
-diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
-index 719412c..9e3c19e 100644
---- a/platform/darwin/macos/BUILD.gn
-+++ b/platform/darwin/macos/BUILD.gn
-@@ -19,12 +19,16 @@ shared_library("lynx_shared_library") {
-         rebase_path("exported_symbols.sym", root_build_dir),
-   ]
- 
--  frameworks = [
--    "CoreData.framework",
--    "QuartzCore.framework",
--    "WebKit.framework",
--    "JavaScriptCore.framework",
--  ]
-+  frameworks = [ "QuartzCore.framework" ]
-+  if (!enable_lite_production) {
-+    frameworks += [
-+      "CoreData.framework",
-+      "WebKit.framework",
-+    ]
-+  }
-+  if (enable_napi_binding || jsengine_type == "jsc") {
-+    frameworks += [ "JavaScriptCore.framework" ]
-+  }
- }
- 
- group("lynx_common_deps") {
-@@ -33,10 +37,12 @@ group("lynx_common_deps") {
-     "../../../clay/lynx_adaptor:lynx_adaptor",
-     "../../../clay/shell/platform/darwin/macos:flutter_framework_source",
-     "../../../clay/shell/platform/embedder:embedder",
--    "../../../core/runtime/common/napi:napi_binding_jsc",
-     "../../embedder:embedder",
-     "common:common",
-   ]
-+  if (enable_napi_binding) {
-+    deps += [ "../../../core/runtime/common/napi:napi_binding_jsc" ]
-+  }
-   if (enable_testbench_replay) {
-     deps += [ "../../../core/services/replay" ]
-   }

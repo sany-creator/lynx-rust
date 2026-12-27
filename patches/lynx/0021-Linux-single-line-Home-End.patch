@@ -1,3 +1,14 @@
+From 096037f53b1bbd171d4f4c356583bb69f44be95f Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Thu, 24 Dec 2026 02:44:37 +0800
+Subject: [PATCH] Handle Home and End keys in Linux single-line editable views
+
+Move the caret to the start or end of text on Home and End key presses
+in single-line EditableView instances on Linux headless builds.
+---
+ clay/ui/component/editable/editable_view.cc | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
 diff --git a/clay/ui/component/editable/editable_view.cc b/clay/ui/component/editable/editable_view.cc
 index e415e25..b6b4c97 100644
 --- a/clay/ui/component/editable/editable_view.cc

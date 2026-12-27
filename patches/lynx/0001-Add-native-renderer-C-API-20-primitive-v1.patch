@@ -1,5 +1,52 @@
+From 32cb383241a868f7420195702eecabab00142af0 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 14:11:19 +0800
+Subject: [PATCH] Add native renderer C API (20-primitive v1)
+
+Add core/public/lynx_renderer.h and export lynx_renderer_get_api(1) to
+drive Lynx's Fiber ElementManager directly through 20 orthogonal C
+primitives without a duplicate handle table:
+
+- Lifecycle & extension seam: acquire, release, get_extension, and the
+  read-only "lynx.element_query" v1 extension.
+- Tree & O(1) topology operations: create_element, create_raw_text,
+  set_raw_text, append_child, insert_before, remove_node, destroy_node,
+  and get_related_node.
+- Typed attributes, O(1) inline style updates (set_style), and
+  per-handle compiled CSS stylesheets (add_style_sheet /
+  remove_style_sheet) with strict DecodedCSSFragmentEnd validation.
+- Events with capture/bubble/catch flags and dynamic propagation
+  control, async UI method invocation (invoke), flush, and thread-safe
+  post with exactly-once delivery.
+- Default PageConfig enabling modern CSS and layout features
+  (z-index, text-overflow, text-refactor, fixed-new, CSS inline
+  variables, grid placement shorthands, flex-basis 0%, event-through)
+  when no template.js pageConfig is present.
+- Unit tests in core/renderer/native_renderer_unittest.cc.
+---
+ core/event/event_listener.h                   |    3 +-
+ core/public/BUILD.gn                          |    1 +
+ core/public/lynx_renderer.h                   |  521 ++++
+ core/renderer/BUILD.gn                        |    1 +
+ core/renderer/build.gni                       |    2 +
+ core/renderer/css/css_fragment_decorator.cc   |   21 +-
+ core/renderer/dom/BUILD.gn                    |    2 +
+ core/renderer/native_renderer.cc              | 2430 +++++++++++++++++
+ core/renderer/native_renderer.h               |   36 +
+ core/renderer/native_renderer_unittest.cc     |  833 ++++++
+ core/renderer/template_assembler.cc           |   12 +
+ core/renderer/template_assembler.h            |    3 +
+ .../lynx_binary_base_css_reader.cc            |    2 +
+ .../lynx_binary_base_css_reader.h             |    4 +
+ .../template_codec/compile_options.h          |   12 +
+ 15 files changed, 3876 insertions(+), 7 deletions(-)
+ create mode 100644 core/public/lynx_renderer.h
+ create mode 100644 core/renderer/native_renderer.cc
+ create mode 100644 core/renderer/native_renderer.h
+ create mode 100644 core/renderer/native_renderer_unittest.cc
+
 diff --git a/core/event/event_listener.h b/core/event/event_listener.h
-index 03b068afc..978fc6fe2 100644
+index 03b068a..978fc6f 100644
 --- a/core/event/event_listener.h
 +++ b/core/event/event_listener.h
 @@ -41,7 +41,8 @@ class EventListener {
@@ -13,7 +60,7 @@ index 03b068afc..978fc6fe2 100644
  
    struct Options {
 diff --git a/core/public/BUILD.gn b/core/public/BUILD.gn
-index 8ecfdecf4..666c7060c 100644
+index 8ecfdec..666c706 100644
 --- a/core/public/BUILD.gn
 +++ b/core/public/BUILD.gn
 @@ -31,6 +31,7 @@ lynx_core_source_set("public") {
@@ -26,7 +73,7 @@ index 8ecfdecf4..666c7060c 100644
      "page_options.h",
 diff --git a/core/public/lynx_renderer.h b/core/public/lynx_renderer.h
 new file mode 100644
-index 000000000..4f1cf75d3
+index 0000000..4f1cf75
 --- /dev/null
 +++ b/core/public/lynx_renderer.h
 @@ -0,0 +1,521 @@
@@ -552,7 +599,7 @@ index 000000000..4f1cf75d3
 +
 +#endif /* LYNX_RENDERER_H_ */
 diff --git a/core/renderer/BUILD.gn b/core/renderer/BUILD.gn
-index fc956d89e..fc0697717 100644
+index fc956d8..fc06977 100644
 --- a/core/renderer/BUILD.gn
 +++ b/core/renderer/BUILD.gn
 @@ -36,6 +36,7 @@ lynx_core_source_set("tasm") {
@@ -564,7 +611,7 @@ index fc956d89e..fc0697717 100644
      "../runtime/lepus/bindings:bindings",
      "../services/event_report",
 diff --git a/core/renderer/build.gni b/core/renderer/build.gni
-index e190021f2..5254a14ed 100644
+index e190021..5254a14 100644
 --- a/core/renderer/build.gni
 +++ b/core/renderer/build.gni
 @@ -21,6 +21,8 @@ lynx_tasm_shared_sources = [
@@ -577,7 +624,7 @@ index e190021f2..5254a14ed 100644
                               "page_proxy.h",
                               "tasm/config.cc",
 diff --git a/core/renderer/css/css_fragment_decorator.cc b/core/renderer/css/css_fragment_decorator.cc
-index 76d94de2a..6b031d70c 100644
+index 76d94de..6b031d7 100644
 --- a/core/renderer/css/css_fragment_decorator.cc
 +++ b/core/renderer/css/css_fragment_decorator.cc
 @@ -231,24 +231,33 @@ GET_PARSER_TOKEN_STYLE(Universal)
@@ -621,7 +668,7 @@ index 76d94de2a..6b031d70c 100644
        return false;
      }
 diff --git a/core/renderer/dom/BUILD.gn b/core/renderer/dom/BUILD.gn
-index e648157b9..845cee9f2 100644
+index e648157..845cee9 100644
 --- a/core/renderer/dom/BUILD.gn
 +++ b/core/renderer/dom/BUILD.gn
 @@ -85,6 +85,7 @@ unittest_set("dom_testset") {
@@ -642,10 +689,10 @@ index e648157b9..845cee9f2 100644
    public_deps = [ ":dom" ]
 diff --git a/core/renderer/native_renderer.cc b/core/renderer/native_renderer.cc
 new file mode 100644
-index 000000000..d06dcc32b
+index 0000000..bf30878
 --- /dev/null
 +++ b/core/renderer/native_renderer.cc
-@@ -0,0 +1,2417 @@
+@@ -0,0 +1,2430 @@
 +// Copyright 2026 The Lynx Authors. All rights reserved.
 +// Licensed under the Apache License Version 2.0 that can be found in the
 +// LICENSE file in the root directory of this source tree.
@@ -1341,6 +1388,27 @@ index 000000000..d06dcc32b
 +    }
 +  }
 +
++  static std::shared_ptr<PageConfig> CreateDefaultPageConfig() {
++    auto config = std::make_shared<PageConfig>();
++    config->SetTargetSDKVersion(Config::GetCurrentLynxVersion());
++    config->SetEnableFiberArch(true);
++    config->SetEnableEventHandleRefactor(true);
++    config->SetEnableCSSParser(true);
++    config->SetEnableStandardCSSSelector(true);
++    config->SetEnableCSSInvalidation(true);
++    config->SetEnableCSSRule(true);
++    config->SetEnableCSSInheritance(true);
++    config->SetEnableZIndex(true);
++    config->SetEnableTextOverflow(true);
++    config->SetEnableTextRefactor(true);
++    config->SetEnableFixedNew(true);
++    config->SetEnableCSSInlineVariables(true);
++    config->SetEnableGridPlacementShorthands(true);
++    config->SetEnableFlexBasisZeroPercent(true);
++    config->SetEnableEventThrough(true);
++    return config;
++  }
++
 +  Status Initialize(LynxSign* out_root) {
 +    if (tasm_ == nullptr || tasm_->page_proxy() == nullptr) {
 +      return kHostError;
@@ -1357,15 +1425,7 @@ index 000000000..d06dcc32b
 +    release_options_->pipeline_origin = "native_renderer_release";
 +
 +    previous_page_config_ = tasm_->GetPageConfig();
-+    auto config = std::make_shared<PageConfig>();
-+    config->SetTargetSDKVersion(Config::GetCurrentLynxVersion());
-+    config->SetEnableFiberArch(true);
-+    config->SetEnableEventHandleRefactor(true);
-+    config->SetEnableCSSParser(true);
-+    config->SetEnableStandardCSSSelector(true);
-+    config->SetEnableCSSInvalidation(true);
-+    config->SetEnableCSSRule(true);
-+    config->SetEnableCSSInheritance(true);
++    auto config = CreateDefaultPageConfig();
 +    page_config_replaced_ = true;
 +    tasm_->SetPageConfig(config);
 +    tasm_->SetPageConfigClient();
@@ -3065,7 +3125,7 @@ index 000000000..d06dcc32b
 +}
 diff --git a/core/renderer/native_renderer.h b/core/renderer/native_renderer.h
 new file mode 100644
-index 000000000..a3b7fed57
+index 0000000..a3b7fed
 --- /dev/null
 +++ b/core/renderer/native_renderer.h
 @@ -0,0 +1,36 @@
@@ -3107,7 +3167,7 @@ index 000000000..a3b7fed57
 +#endif  // CORE_RENDERER_NATIVE_RENDERER_H_
 diff --git a/core/renderer/native_renderer_unittest.cc b/core/renderer/native_renderer_unittest.cc
 new file mode 100644
-index 000000000..3faccf78c
+index 0000000..3faccf7
 --- /dev/null
 +++ b/core/renderer/native_renderer_unittest.cc
 @@ -0,0 +1,833 @@
@@ -3945,7 +4005,7 @@ index 000000000..3faccf78c
 +}  // namespace tasm
 +}  // namespace lynx
 diff --git a/core/renderer/template_assembler.cc b/core/renderer/template_assembler.cc
-index 22f7dd289..fb278e5ba 100644
+index 22f7dd2..fb278e5 100644
 --- a/core/renderer/template_assembler.cc
 +++ b/core/renderer/template_assembler.cc
 @@ -836,6 +836,18 @@ void TemplateAssembler::DidRenderTemplate(
@@ -3968,7 +4028,7 @@ index 22f7dd289..fb278e5ba 100644
    // exec callback
    // Pending post js when pre_painting_ is enabled
 diff --git a/core/renderer/template_assembler.h b/core/renderer/template_assembler.h
-index 8eb40638e..6d1a1d4a3 100644
+index 8eb4063..6d1a1d4 100644
 --- a/core/renderer/template_assembler.h
 +++ b/core/renderer/template_assembler.h
 @@ -892,6 +892,9 @@ class TemplateAssembler final : public TemplateEntryHolder,
@@ -3982,7 +4042,7 @@ index 8eb40638e..6d1a1d4a3 100644
    void SyncRecordIdToElementManager();
  
 diff --git a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
-index bec999c18..9ffd5635b 100644
+index bec999c..9ffd563 100644
 --- a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
 +++ b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.cc
 @@ -260,11 +260,13 @@ bool LynxBinaryBaseCSSReader::DecodeCSSRules(SharedCSSFragment* fragment) {
@@ -4000,7 +4060,7 @@ index bec999c18..9ffd5635b 100644
      switch (static_cast<CSSRuleType>(rule_type)) {
        case CSSRuleType::kStyle:
 diff --git a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
-index 1ea0af0c8..743aafc66 100644
+index 1ea0af0..743aafc 100644
 --- a/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
 +++ b/core/template_bundle/template_codec/binary_decoder/lynx_binary_base_css_reader.h
 @@ -51,6 +51,9 @@ class LynxBinaryBaseCSSReader : public lepus::BaseBinaryReader,
@@ -4022,7 +4082,7 @@ index 1ea0af0c8..743aafc66 100644
  
  }  // namespace tasm
 diff --git a/core/template_bundle/template_codec/compile_options.h b/core/template_bundle/template_codec/compile_options.h
-index 7e4e015ed..231e4bc2e 100644
+index 7e4e015..231e4bc 100644
 --- a/core/template_bundle/template_codec/compile_options.h
 +++ b/core/template_bundle/template_codec/compile_options.h
 @@ -114,6 +114,18 @@ struct CompileOptions {

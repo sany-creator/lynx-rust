@@ -1,16 +1,19 @@
+From 342497d297bbb376517079c1842fa038629b4b9c Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:06:02 +0800
 Subject: [PATCH] Allow linking system FreeType2 on Linux
 
-Add an opt-in use_system_freetype GN arg (default false) to
-third_party/freetype2/BUILD.gn so Linux builds can dynamically link
-libfreetype.so.6 from the Debian sysroot (or host system) instead of
-embedding static FreeType2 into liblynx.so. Drop the redundant hardcoded
-include_dirs override in third_party/skia/BUILD.gn so Skia inherits the
-public_configs include path from //third_party/freetype2 in both modes.
+Add an opt-in use_system_freetype GN arg (default false) to BUILD.gn so
+Linux builds can dynamically link libfreetype.so.6 from the Debian
+sysroot (or host system) instead of embedding static FreeType2.
+---
+ BUILD.gn | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
 
-diff --git a/third_party/freetype2/BUILD.gn b/third_party/freetype2/BUILD.gn
+diff --git a/BUILD.gn b/BUILD.gn
 index ca426efc1..9c5ba48ab 100644
---- a/third_party/freetype2/BUILD.gn
-+++ b/third_party/freetype2/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
 @@ -26,12 +26,28 @@
  # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
@@ -63,15 +66,3 @@ index ca426efc1..9c5ba48ab 100644
  
  config("freetypelite_config") {
    include_dirs = [
-diff --git a/third_party/skia/BUILD.gn b/third_party/skia/BUILD.gn
-index 0fd1ea385a..5ee83bf64c 100644
---- a/third_party/skia/BUILD.gn
-+++ b/third_party/skia/BUILD.gn
-@@ -1502,7 +1502,6 @@ optional("typeface_freetype") {
-     include_dirs = [ "//third_party/freetypelite/include" ]
-   } else {
-     deps = [ "//third_party/freetype2" ]
--    include_dirs = [ "//third_party/freetype2/include" ]
-   }
-   sources = [
-     "src/ports/SkFontHost_FreeType.cpp",

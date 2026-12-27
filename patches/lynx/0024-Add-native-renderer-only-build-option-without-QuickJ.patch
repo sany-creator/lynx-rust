@@ -1,4 +1,4 @@
-From f9a1c16cffb574a6080a75fc8bdb84c203a3fc8a Mon Sep 17 00:00:00 2001
+From 525263f81cc177c0c998aa960d231d4957f98c1c Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
 Date: Sun, 27 Dec 2026 11:02:30 +0800
 Subject: [PATCH] Add native-renderer-only build option without QuickJS
@@ -14,10 +14,12 @@ When enabled:
   empty_renderer_functions.cc) and guard QuickJS/BTS/libregexp/profiler
   entry points so zero QuickJS or libregexp symbols are referenced even on
   non-LTO targets such as Windows.
+- Skip Clay JS native module factory registration when no JS runtime exists.
 - Use minimal native-renderer symbol export lists (declared as GN inputs)
   on macOS and Linux so dead-stripping eliminates unreachable template and
   JS subsystems.
 ---
+ .../native_module/lynx_module_factory.cc      |   5 +
  config.gni                                    |   4 +
  core/BUILD.gn                                 |   1 +
  core/renderer/page_proxy.cc                   |   8 +
@@ -47,10 +49,33 @@ When enabled:
  platform/linux/BUILD.gn                       |   9 +-
  .../exported_symbols_native_renderer.sym      |  83 ++++++++++
  third_party/quickjs/BUILD.gn                  |  11 +-
- 29 files changed, 725 insertions(+), 23 deletions(-)
+ 30 files changed, 730 insertions(+), 23 deletions(-)
  create mode 100644 platform/darwin/macos/exported_symbols_native_renderer.sym
  create mode 100644 platform/linux/exported_symbols_native_renderer.sym
 
+diff --git a/clay/lynx_adaptor/native_module/lynx_module_factory.cc b/clay/lynx_adaptor/native_module/lynx_module_factory.cc
+index 2f0450b..e5fc882 100644
+--- a/clay/lynx_adaptor/native_module/lynx_module_factory.cc
++++ b/clay/lynx_adaptor/native_module/lynx_module_factory.cc
+@@ -21,6 +21,10 @@ namespace lynx {
+ 
+ lynx::runtime::NativeModuleFactory* LynxModuleFactory::CreateModuleFactory(
+     clay::ViewContext* view_context) {
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)view_context;
++  return nullptr;
++#else
+   auto module_factory = new LynxModuleFactory(view_context);
+   module_factory->RegisterCreator(LynxConfigModule::GetName(),
+                                   LynxConfigModule::Create);
+@@ -40,6 +44,7 @@ lynx::runtime::NativeModuleFactory* LynxModuleFactory::CreateModuleFactory(
+                                   LynxWebSocketModule::Create);
+ #endif
+   return module_factory;
++#endif
+ }
+ 
+ LynxModuleFactory::LynxModuleFactory(clay::ViewContext* view_context)
 diff --git a/config.gni b/config.gni
 index 998ebf2..14d7b57 100644
 --- a/config.gni
@@ -1217,7 +1242,7 @@ index 79fbd78..80929b7 100644
  
  void TemplateBinaryReader::CopyForAsyncDecode(TemplateBinaryReader& other) {
 diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
-index 9e3c19e..060fb69 100644
+index 719412c..e43e6d8 100644
 --- a/platform/darwin/macos/BUILD.gn
 +++ b/platform/darwin/macos/BUILD.gn
 @@ -13,10 +13,17 @@ shared_library("lynx_shared_library") {
@@ -1238,7 +1263,7 @@ index 9e3c19e..060fb69 100644
 +        rebase_path(exported_symbols_file, root_build_dir),
    ]
  
-   frameworks = [ "QuartzCore.framework" ]
+   frameworks = [
 diff --git a/platform/darwin/macos/exported_symbols_native_renderer.sym b/platform/darwin/macos/exported_symbols_native_renderer.sym
 new file mode 100644
 index 0000000..77c3587

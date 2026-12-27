@@ -1,16 +1,19 @@
-From 4c6e0b2ee5f4292e57585ea5bc831fb2a28ee001 Mon Sep 17 00:00:00 2001
+From 2085fadfe2e22b79d45319b0dae57bbd31552ded Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
 Date: Tue, 15 Dec 2026 13:05:39 +0800
 Subject: [PATCH] Enable Oz and ThinLTO for Linux release builds
 
+Add a Linux branch to the release optimize config using -Oz, -faddrsig,
+ThinLTO, ld.lld ICF, and -O2 LTO link optimization while keeping
+enable_optimize_with_O2 = true as an opt-out.
 ---
- build/config/compiler/BUILD.gn | 16 ++++++++++++++++
+ config/compiler/BUILD.gn | 16 ++++++++++++++++
  1 file changed, 16 insertions(+)
 
-diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+diff --git a/config/compiler/BUILD.gn b/config/compiler/BUILD.gn
 index 012d8a9..c1203c3 100644
---- a/build/config/compiler/BUILD.gn
-+++ b/build/config/compiler/BUILD.gn
+--- a/config/compiler/BUILD.gn
++++ b/config/compiler/BUILD.gn
 @@ -1098,6 +1098,22 @@ config("optimize") {
        # Refer to https://releases.llvm.org/7.0.0/tools/lld/docs/ReleaseNotes.html
        lto_ldflags += ["-O2"]
@@ -34,6 +37,3 @@ index 012d8a9..c1203c3 100644
    } else {
      cflags = [ "-O2" ] + common_optimize_on_cflags
    }
--- 
-2.56.112
-

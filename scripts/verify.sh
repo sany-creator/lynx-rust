@@ -7,6 +7,8 @@ readonly ROOT_DIR
 readonly LYNX_SHA="fb3beae2f0d2f7e536b686fb551f1d4723d14eef"
 readonly LYNX_PATCH_DIR="$ROOT_DIR/patches/lynx"
 readonly BUILDROOT_PATCH_DIR="$ROOT_DIR/patches/lynx-buildroot"
+readonly SKIA_PATCH_DIR="$ROOT_DIR/patches/skia"
+readonly FREETYPE2_PATCH_DIR="$ROOT_DIR/patches/freetype2"
 readonly SCRIPTS=(
   "$ROOT_DIR/scripts/android-build-utils.sh"
   "$ROOT_DIR/scripts/build-lynx-sdk.sh"
@@ -63,15 +65,19 @@ verify_submodules_and_locks() {
   fi
 }
 
-verify_lynx_patches() {
+verify_patch_series() {
+  local label="$1"
+  local patch_dir="$2"
+  local target_repo="$3"
+  local check_renderer_header="$4"
   local apply_status=0
   local verification_status=0
-  local i patch_file patch_name tracked_changes
+  local i patch_file patch_name tracked_changes existing_patch listed found
   local -a applied_patch_files=()
   local -a patch_files=()
 
-  [[ -s "$LYNX_PATCH_DIR/series" ]] || {
-    printf 'verify: missing Lynx patch series\n' >&2
+  [[ -s "$patch_dir/series" ]] || {
+    printf 'verify: missing %s patch series\n' "$label" >&2
     return 1
   }
   while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
@@ -83,42 +89,61 @@ verify_lynx_patches() {
       */../* | */./*) return 1 ;;
     esac
     [[ "$patch_name" != /* ]] || return 1
-    patch_file="$LYNX_PATCH_DIR/$patch_name"
+    patch_file="$patch_dir/$patch_name"
     [[ -f "$patch_file" ]] || {
-      printf 'verify: missing patch listed in series: %s\n' "$patch_file" >&2
+      printf 'verify: missing patch listed in %s/series: %s\n' "$label" "$patch_file" >&2
       return 1
     }
     git patch-id --stable < "$patch_file" | grep -Eq '^[0-9a-f]{40} [0-9a-f]{40}$'
     patch_files+=("$patch_file")
-  done < "$LYNX_PATCH_DIR/series"
+  done < "$patch_dir/series"
   ((${#patch_files[@]} > 0)) || return 1
 
-  if [[ ! -d "$ROOT_DIR/third_party/lynx/.git" && ! -f "$ROOT_DIR/third_party/lynx/.git" ]]; then
-    printf 'verify: third_party/lynx submodule not initialized; skipping live apply check\n'
+  for existing_patch in "$patch_dir"/*.patch; do
+    [[ -e "$existing_patch" ]] || continue
+    found=0
+    for listed in "${patch_files[@]}"; do
+      if [[ "$existing_patch" == "$listed" ]]; then
+        found=1
+        break
+      fi
+    done
+    if ((found == 0)); then
+      printf 'verify: unlisted patch file in %s: %s\n' "$label" "$existing_patch" >&2
+      return 1
+    fi
+  done
+
+  if [[ ! -d "$target_repo/.git" && ! -f "$target_repo/.git" ]]; then
+    printf 'verify: %s checkout not initialized; skipping live apply check\n' "$label"
     return 0
   fi
 
-  tracked_changes="$(git -C "$ROOT_DIR/third_party/lynx" status --porcelain=v1 --untracked-files=no)"
+  tracked_changes="$(git -C "$target_repo" status --porcelain=v1 --untracked-files=no)"
   if [[ -n "$tracked_changes" ]]; then
-    printf 'verify: third_party/lynx already has local edits; verifying public header match\n'
-    cmp -s \
-      "$ROOT_DIR/third_party/lynx/core/public/lynx_renderer.h" \
-      "$ROOT_DIR/include/lynx_renderer.h" || {
-      printf 'verify: third_party/lynx/core/public/lynx_renderer.h differs from include/lynx_renderer.h\n' >&2
-      return 1
-    }
+    if [[ "$check_renderer_header" == "1" ]]; then
+      printf 'verify: third_party/lynx already has local edits; verifying public header match\n'
+      cmp -s \
+        "$ROOT_DIR/third_party/lynx/core/public/lynx_renderer.h" \
+        "$ROOT_DIR/include/lynx_renderer.h" || {
+        printf 'verify: third_party/lynx/core/public/lynx_renderer.h differs from include/lynx_renderer.h\n' >&2
+        return 1
+      }
+    else
+      printf 'verify: %s checkout already has local edits; skipping live apply check\n' "$label"
+    fi
     return 0
   fi
 
   for patch_file in "${patch_files[@]}"; do
-    if ! git -C "$ROOT_DIR/third_party/lynx" apply --check "$patch_file" \
-        || ! git -C "$ROOT_DIR/third_party/lynx" apply "$patch_file"; then
+    if ! git -C "$target_repo" apply --check "$patch_file" \
+        || ! git -C "$target_repo" apply "$patch_file"; then
       apply_status=1
       break
     fi
     applied_patch_files+=("$patch_file")
   done
-  if ((apply_status == 0)) &&
+  if ((apply_status == 0)) && [[ "$check_renderer_header" == "1" ]] &&
       ! cmp -s \
         "$ROOT_DIR/third_party/lynx/core/public/lynx_renderer.h" \
         "$ROOT_DIR/include/lynx_renderer.h"; then
@@ -126,40 +151,14 @@ verify_lynx_patches() {
     verification_status=1
   fi
   for ((i = ${#applied_patch_files[@]} - 1; i >= 0; --i)); do
-    if ! git -C "$ROOT_DIR/third_party/lynx" apply --reverse \
+    if ! git -C "$target_repo" apply --reverse \
         "${applied_patch_files[$i]}"; then
-      printf 'verify: failed to revert temporary Lynx patch %s\n' \
-        "${applied_patch_files[$i]}" >&2
+      printf 'verify: failed to revert temporary %s patch %s\n' \
+        "$label" "${applied_patch_files[$i]}" >&2
       apply_status=1
     fi
   done
   ((apply_status == 0 && verification_status == 0))
-}
-
-verify_buildroot_patches() {
-  local series="$BUILDROOT_PATCH_DIR/series"
-  local patch_name patch_file
-
-  [[ -s "$series" ]] || {
-    printf 'verify: missing buildroot patch series\n' >&2
-    return 1
-  }
-  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
-    patch_name="${patch_name%$'\r'}"
-    case "$patch_name" in
-      '' | \#*) continue ;;
-    esac
-    case "/$patch_name/" in
-      */../* | */./*) return 1 ;;
-    esac
-    [[ "$patch_name" != /* ]] || return 1
-    patch_file="$BUILDROOT_PATCH_DIR/$patch_name"
-    [[ -f "$patch_file" ]] || {
-      printf 'verify: missing patch listed in series: %s\n' "$patch_file" >&2
-      return 1
-    }
-    git patch-id --stable < "$patch_file" | grep -Eq '^[0-9a-f]{40} [0-9a-f]{40}$'
-  done < "$series"
 }
 
 printf '==> Checking shell scripts\n'
@@ -175,10 +174,12 @@ printf '==> Checking submodules and lock metadata\n'
 verify_submodules_and_locks
 
 printf '==> Checking pinned Lynx patch series\n'
-verify_lynx_patches
+verify_patch_series lynx "$LYNX_PATCH_DIR" "$ROOT_DIR/third_party/lynx" 1
 
-printf '==> Checking pinned Lynx buildroot patch series\n'
-verify_buildroot_patches
+printf '==> Checking pinned Habitat patch series (lynx-buildroot, skia, freetype2)\n'
+verify_patch_series lynx-buildroot "$BUILDROOT_PATCH_DIR" "$ROOT_DIR/third_party/lynx/build" 0
+verify_patch_series skia "$SKIA_PATCH_DIR" "$ROOT_DIR/third_party/lynx/third_party/skia" 0
+verify_patch_series freetype2 "$FREETYPE2_PATCH_DIR" "$ROOT_DIR/third_party/lynx/third_party/freetype2" 0
 
 printf '==> Checking crate architecture boundaries\n'
 "$ROOT_DIR/scripts/check-architecture.sh"

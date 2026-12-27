@@ -1,0 +1,32 @@
+From c67d444cdf0377967af0dd0532c60ed1691a1db2 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 09:39:58 +0800
+Subject: [PATCH] Guard SK_ENABLE_OPTIMIZE_SIZE macros with ifndef
+
+Guard SK_FORCE_RASTER_PIPELINE_BLITTER and SK_DISABLE_SDF_TEXT with
+#ifndef in include/core/SkTypes.h so skia_enable_optimize_size = true
+compiles without macro redefinition warnings alongside
+skia_enable_flutter_defines.
+---
+ include/core/SkTypes.h | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/include/core/SkTypes.h b/include/core/SkTypes.h
+index 5530cc4463..1fe1994489 100644
+--- a/include/core/SkTypes.h
++++ b/include/core/SkTypes.h
+@@ -125,8 +125,12 @@
+ 
+ // The top-level define SK_ENABLE_OPTIMIZE_SIZE can be used to remove several large features at once
+ #if defined(SK_ENABLE_OPTIMIZE_SIZE)
+-#   define SK_FORCE_RASTER_PIPELINE_BLITTER
+-#   define SK_DISABLE_SDF_TEXT
++#   ifndef SK_FORCE_RASTER_PIPELINE_BLITTER
++#       define SK_FORCE_RASTER_PIPELINE_BLITTER
++#   endif
++#   ifndef SK_DISABLE_SDF_TEXT
++#       define SK_DISABLE_SDF_TEXT
++#   endif
+ #endif
+ 
+ #ifndef SK_DISABLE_LEGACY_SHADERCONTEXT

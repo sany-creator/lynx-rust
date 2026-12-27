@@ -1,5 +1,22 @@
+From 3e4caa9543cb53247dd67f20ab242911a9992ba2 Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 14:11:19 +0800
+Subject: [PATCH] Add Clay embedder native renderer host C API
+
+Expose lynx_view_register_native_renderer_host and
+lynx_view_unregister_native_renderer_host in the Clay embedder C API,
+wire automatic host teardown into LynxTemplateRenderer's Reset and
+destructor, and export _lynx_renderer_* from the macOS shared library.
+---
+ platform/darwin/macos/exported_symbols.sym    |  1 +
+ .../embedder/core/lynx_template_renderer.cc   | 38 +++++++++++++++++++
+ .../embedder/core/lynx_template_renderer.h    |  4 ++
+ platform/embedder/lynx_view.cc                | 17 +++++++++
+ .../embedder/public/capi/lynx_view_capi.h     | 12 ++++++
+ 5 files changed, 72 insertions(+)
+
 diff --git a/platform/darwin/macos/exported_symbols.sym b/platform/darwin/macos/exported_symbols.sym
-index 416fa93aa..a2cdaa92f 100644
+index 416fa93..a2cdaa9 100644
 --- a/platform/darwin/macos/exported_symbols.sym
 +++ b/platform/darwin/macos/exported_symbols.sym
 @@ -2,6 +2,7 @@
@@ -11,7 +28,7 @@ index 416fa93aa..a2cdaa92f 100644
  _lynx_view_*
  _lynx_group_*
 diff --git a/platform/embedder/core/lynx_template_renderer.cc b/platform/embedder/core/lynx_template_renderer.cc
-index 1672a825d..6071c6b19 100644
+index 1672a82..6071c6b 100644
 --- a/platform/embedder/core/lynx_template_renderer.cc
 +++ b/platform/embedder/core/lynx_template_renderer.cc
 @@ -8,6 +8,7 @@
@@ -81,7 +98,7 @@ index 1672a825d..6071c6b19 100644
      // For some scenarios, we need to wait for runtime detach to complete before
      // resetting the shell. Post an empty sync task to ensure that.
 diff --git a/platform/embedder/core/lynx_template_renderer.h b/platform/embedder/core/lynx_template_renderer.h
-index 066ff0dbd..3e59555ef 100644
+index 066ff0d..3e59555 100644
 --- a/platform/embedder/core/lynx_template_renderer.h
 +++ b/platform/embedder/core/lynx_template_renderer.h
 @@ -330,6 +330,9 @@ class LynxTemplateRenderer : public devtool::LynxDevToolProxy {
@@ -103,7 +120,7 @@ index 066ff0dbd..3e59555ef 100644
  
  }  // namespace embedder
 diff --git a/platform/embedder/lynx_view.cc b/platform/embedder/lynx_view.cc
-index 03c74b4d0..2690fdb97 100644
+index 03c74b4..2690fdb 100644
 --- a/platform/embedder/lynx_view.cc
 +++ b/platform/embedder/lynx_view.cc
 @@ -725,6 +725,23 @@ LYNX_EXTERN_C void lynx_view_register_native_view(
@@ -131,7 +148,7 @@ index 03c74b4d0..2690fdb97 100644
                                                    void* ime_handler,
                                                    void* opaque) {
 diff --git a/platform/embedder/public/capi/lynx_view_capi.h b/platform/embedder/public/capi/lynx_view_capi.h
-index 420bfc7ed..ea63f364e 100644
+index 420bfc7..ea63f36 100644
 --- a/platform/embedder/public/capi/lynx_view_capi.h
 +++ b/platform/embedder/public/capi/lynx_view_capi.h
 @@ -266,6 +266,18 @@ LYNX_CAPI_EXPORT void lynx_view_register_native_view(

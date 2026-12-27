@@ -1,4 +1,4 @@
-From 07840bc20e4127aae54a467184803f86cd0ca80e Mon Sep 17 00:00:00 2001
+From a42b9b156b5f9ba4e9333be2ccd9f1d9e345193a Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
 Date: Sun, 27 Dec 2026 11:03:11 +0800
 Subject: [PATCH] Support native-renderer-only builds without libquick on
@@ -7,9 +7,9 @@ Subject: [PATCH] Support native-renderer-only builds without libquick on
 Wire enable_native_renderer_only into the Android build so liblynx.so can
 be built and loaded without libquick.so:
 
-- Guard QuickjsContextWrapper::register_wasm_func_ in Android'\''s
+- Guard QuickjsContextWrapper::register_wasm_func_ in Android's
   webassembly_bridge.cc.
-- Expose enable_native_renderer_only in platform/android/lynx_android'\''s
+- Expose enable_native_renderer_only in platform/android/lynx_android's
   gradle.properties, BuildConfig, and GN build args.
 - Skip linking -lquick in platform/android/lynx_android/BUILD.gn and skip
   loading libquick.so in LynxLiteConfigs.requireQuickSharedLibrary() when
