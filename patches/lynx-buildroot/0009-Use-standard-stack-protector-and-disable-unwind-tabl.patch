@@ -1,0 +1,80 @@
+From b248b8dab1d3f31bffbe8c9efd313eee91dc19bb Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 09:39:58 +0800
+Subject: [PATCH] Use standard stack protector and disable unwind tables on
+ size builds
+
+When disable_cpp_exceptions is enabled on desktop builds:
+- Apply a dedicated //build/config/gcc:no_unwind_tables config
+  (-fno-unwind-tables, -fno-asynchronous-unwind-tables) on macOS and Linux
+  without changing Android or HarmonyOS.
+- Switch macOS from -fstack-protector-all to -fstack-protector
+  --param=ssp-buffer-size=4 (matching Linux) to avoid emitting stack canary
+  prologues into every leaf function.
+---
+ config/BUILDCONFIG.gn    | 10 ++++++++--
+ config/compiler/BUILD.gn |  9 ++++++++-
+ config/gcc/BUILD.gn      |  8 ++++++++
+ 3 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+index cc44cfb..e2ff583 100644
+--- a/build/config/BUILDCONFIG.gn
++++ b/build/config/BUILDCONFIG.gn
+@@ -475,12 +475,18 @@ if (is_posix || is_wasm) {
+ if (is_linux) {
+   _native_compiler_configs += [ "//build/config/linux:sdk" ]
+   if (disable_cpp_exceptions) {
+-    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++    _native_compiler_configs += [
++      "//build/config/gcc:no_exceptions",
++      "//build/config/gcc:no_unwind_tables",
++    ]
+   }
+ } else if (is_mac) {
+   _native_compiler_configs += [ "//build/config/mac:sdk" ]
+   if (disable_cpp_exceptions) {
+-    _native_compiler_configs += [ "//build/config/gcc:no_exceptions" ]
++    _native_compiler_configs += [
++      "//build/config/gcc:no_exceptions",
++      "//build/config/gcc:no_unwind_tables",
++    ]
+   }
+ } else if (is_ios) {
+   _native_compiler_configs += [ "//build/config/ios:sdk" ]
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index c856c0f..a8d7d30 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -118,7 +118,14 @@ config("compiler") {
+ 
+     # Stack protection.
+     if (is_mac) {
+-      cflags += [ "-fstack-protector-all" ]
++      if (disable_cpp_exceptions) {
++        cflags += [
++          "-fstack-protector",
++          "--param=ssp-buffer-size=4",
++        ]
++      } else {
++        cflags += [ "-fstack-protector-all" ]
++      }
+     } else if (is_linux) {
+       cflags += [
+         "-fstack-protector",
+diff --git a/build/config/gcc/BUILD.gn b/build/config/gcc/BUILD.gn
+index 176cdee..8390d30 100644
+--- a/build/config/gcc/BUILD.gn
++++ b/build/config/gcc/BUILD.gn
+@@ -49,3 +49,11 @@ config("no_exceptions") {
+   cflags_cc = no_exceptions_flags
+   cflags_objcc = no_exceptions_flags
+ }
++
++config("no_unwind_tables") {
++  no_unwind_flags = [
++    "-fno-unwind-tables",
++    "-fno-asynchronous-unwind-tables",
++  ]
++  cflags = no_unwind_flags
++}
