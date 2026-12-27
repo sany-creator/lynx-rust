@@ -1,4 +1,4 @@
-From 525263f81cc177c0c998aa960d231d4957f98c1c Mon Sep 17 00:00:00 2001
+From 42d80f62a5a27cbe7086ebf58fc5510583245744 Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
 Date: Sun, 27 Dec 2026 11:02:30 +0800
 Subject: [PATCH] Add native-renderer-only build option without QuickJS
@@ -28,6 +28,7 @@ When enabled:
  core/runtime/BUILD.gn                         |  14 +-
  core/runtime/js/BUILD.gn                      |   9 +-
  core/runtime/js/bytecode/js_cache_manager.cc  |   4 +
+ .../js/bytecode/js_cache_manager_facade.cc    |  11 +-
  core/runtime/js/js_realm_manager.cc           |  27 +++-
  core/runtime/js/jsi/quickjs/BUILD.gn          |   8 +-
  core/runtime/lepus/bindings/BUILD.gn          |   9 +-
@@ -49,7 +50,7 @@ When enabled:
  platform/linux/BUILD.gn                       |   9 +-
  .../exported_symbols_native_renderer.sym      |  83 ++++++++++
  third_party/quickjs/BUILD.gn                  |  11 +-
- 30 files changed, 730 insertions(+), 23 deletions(-)
+ 31 files changed, 740 insertions(+), 24 deletions(-)
  create mode 100644 platform/darwin/macos/exported_symbols_native_renderer.sym
  create mode 100644 platform/linux/exported_symbols_native_renderer.sym
 
@@ -312,6 +313,36 @@ index 2908581..a873437 100644
  }
  
  void JsCacheManager::DoPostTask(base::closure task) {
+diff --git a/core/runtime/js/bytecode/js_cache_manager_facade.cc b/core/runtime/js/bytecode/js_cache_manager_facade.cc
+index e23e921..6199732 100644
+--- a/core/runtime/js/bytecode/js_cache_manager_facade.cc
++++ b/core/runtime/js/bytecode/js_cache_manager_facade.cc
+@@ -11,7 +11,9 @@
+ 
+ #include "core/runtime/js/bindings/js_app.h"
+ #include "core/runtime/js/bytecode/js_cache_manager.h"
++#if !ENABLE_NATIVE_RENDERER_ONLY
+ #include "core/runtime/js/bytecode/quickjs/quickjs_cache_generator.h"
++#endif
+ #include "core/runtime/js/jsi/jsi.h"
+ #include "core/runtime/js/runtime_constant.h"
+ #include "core/template_bundle/lynx_template_bundle.h"
+@@ -89,7 +91,14 @@ inline void JsCacheManagerFacade::PostCacheGenerationTaskQuickJs(
+     const std::string& template_url,
+     std::unordered_map<std::string, JsContent> js_contents,
+     std::unique_ptr<BytecodeGenerateCallback> callback) {
+-#ifdef QUICKJS_CACHE_UNITTEST
++#if ENABLE_NATIVE_RENDERER_ONLY
++  (void)template_url;
++  (void)js_contents;
++  if (callback) {
++    (*callback)("generate bytecode not supported in native renderer only mode",
++                {});
++  }
++#elif defined(QUICKJS_CACHE_UNITTEST)
+   post_cache_generation_task_quickjs_for_testing(template_url, js_contents);
+ #else
+   std::vector<std::unique_ptr<cache::CacheGenerator> > generators;
 diff --git a/core/runtime/js/js_realm_manager.cc b/core/runtime/js/js_realm_manager.cc
 index 89ab598..64e3b50 100644
 --- a/core/runtime/js/js_realm_manager.cc
