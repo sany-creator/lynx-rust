@@ -1,117 +1,52 @@
-# Lynx native renderer patch series
+# LynxEngine Patch Series (`patches/lynx/`)
 
-This directory contains the clean-slate native renderer patch series applied to
-the pinned upstream Lynx source. The maintained series is the ordered list in
-`series`.
+Quilt-style patch series applied to `third_party/lynx` (pinned upstream
+`lynx-family/lynx` commit `fb3beae2f0d2f7e536b686fb551f1d4723d14eef`). Follow
+[`../AGENTS.md`](../AGENTS.md) for patch granularity, stable numbering, and
+formatting rules. [`series`](series) is the single source of truth for active
+patches and application order.
 
-## Base Revision
+## Patch Summary and Upstream Status
 
-- Upstream: <https://github.com/lynx-family/lynx>
-- Commit: `fb3beae2f0d2f7e536b686fb551f1d4723d14eef`
+| Patch | Category | Summary | Upstream Status |
+| --- | --- | --- | --- |
+| `0001-Add-native-renderer-C-API-20-primitive-v1.patch` | Feature | Core 20-primitive native renderer C ABI (`core/public/lynx_renderer.h`, byte-identical to `include/lynx_renderer.h`), `"lynx.element_query"` v1 extension, default modern `PageConfig` flags, and unit tests. | Upstreamable |
+| `0002-Add-lynx-cssc-host-tool.patch` | Feature | Standalone host `lynx-cssc` CSS fragment compiler and `lynx_cssc_native_test_exec` test target. | Depends on `0001` |
+| `0003-Add-Android-native-renderer-host-LynxJNI.patch` | Feature | `LynxShell::CanRunOnTasmThreadNow()`, `LynxJNI` bindings, and Android `LynxView` / `LynxTemplateRender` host registration and teardown. | Depends on `0001` |
+| `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` | Feature | Clay embedder host C API (`lynx_view_register_native_renderer_host` / `unregister`) and macOS `_lynx_renderer_*` symbol export. | Depends on `0001`, `0003` |
+| `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch` | Bugfix | Downgrade routine teardown logs (`ElementManager::WillDestroy`, `LayoutContext::UnlinkNode*`) from `LOGE`. | Upstreamable |
+| `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch` | Bugfix | Downgrade missing-view log in Clay `ViewContext::RemoveView` to `FML_DLOG` matching `DestroyView`. | Upstreamable |
+| `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` | Bugfix | Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` destroys on a live task runner. | Upstreamable |
+| `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` | Bugfix | Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`. | Upstreamable |
+| `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` | Build | Link `third_party/napi:env` into Windows lite builds when `enable_napi_binding = false`. | Upstreamable |
+| `0011-Add-Linux-symbol-export-filter-for-liblynx.patch` | Build | Add GNU version script (`platform/linux/exported_symbols.sym`) to export only the public C API from `liblynx.so`. | Upstreamable |
+| `0012-Port-lynx-cssc-binary-writer-to-Windows.patch` | Bugfix | Port POSIX directory helpers in `template_binary_writer.cc` to Win32 and `#undef GetObject` for rapidjson. | Upstreamable |
+| `0013-Enable-host-tool-sources-on-Windows.patch` | Build | Add opt-in `enable_host_tool` GN arg so Windows host tool builds keep Lepus compiler and default `LynxEnv` sources. | Upstreamable |
+| `0014-Use-Google-Maven-mirror-for-Jacoco.patch` | Workaround | Fetch JaCoCo from Google's Maven Central mirror to avoid HTTP 429 rate limits from `repo1.maven.org` on CI runners. | Local-Only |
+| `0015-Cache-Linux-default-font-manager.patch` | Bugfix | Cache Linux `txt::GetDefaultFontManager()` as a process-wide singleton to avoid repeated font scans per text node. | Upstreamable |
+| `0016-Redraw-replaced-GLDirect-surfaces.patch` | Feature | Replay the last matching layer tree (or request a paint fallback) when an asynchronous GLDirect host replaces its surface without resizing. | Upstreamable |
+| `0017-Prewarm-Linux-font-manager.patch` | Feature | Export `lynx_windowless_preload_fonts()` on Linux Skia+Fontconfig builds so hosts can prewarm the shared font manager during startup. | Depends on `0015` |
+| `0018-Reuse-Linux-system-family-check.patch` | Bugfix | Cache the most recent successful system font family lookup per thread in `FontCollection::IfSystemFontFamily()` on Linux Skia builds. | Upstreamable |
+| `0019-Report-painted-Linux-caret.patch` | Bugfix | Report Linux headless caret geometry after `EditableView::PostPaint()` with horizontal scroll and text-alignment offsets applied. | Upstreamable |
+| `0020-Align-single-line-input-placeholder.patch` | Bugfix | Align single-line input placeholders using the leading caret gutter and measured paragraph height. | Upstreamable |
+| `0021-Linux-single-line-Home-End.patch` | Feature | Handle `Home` and `End` keys in Linux headless single-line editable views. | Upstreamable |
+| `0022-Support-Linux-arm64-hosts-in-Habitat-DEPS.patch` | Build | Normalize `aarch64` to `arm64` in Habitat `DEPS` / `DEPS.clay` and fetch Linux arm64 prebuilts and Debian sid sysroot. | Upstreamable |
+| `0023-Decouple-Clay-from-BoringSSL.patch` | Build | Gate `LynxWebSocketModule` and BoringSSL deps on `use_net_loader` and provide a self-contained RFC 3174 SHA-1 fallback in `clay/common/sha1.cc`. | Upstreamable |
+| `0024-Add-native-renderer-only-build-option-without-QuickJ.patch` | Feature | Add opt-in `enable_native_renderer_only` GN arg dropping QuickJS, LepusNG VM, BTS JS runtime, and Clay JS module registration with minimal desktop symbol exports. | Depends on `0001`, `0004`, `0011`, `0023` |
+| `0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch` | Build | Allow disabling `shell_enable_gl` / `skia_use_gl` on macOS Metal Clay builds and guard `CGLImageRepresentation`. | Upstreamable |
+| `0027-Support-native-renderer-only-builds-without-libquick.patch` | Feature | Wire `enable_native_renderer_only` into Android Gradle/`BuildConfig`/GN so `liblynx.so` builds and loads without `libquick.so`. | Depends on `0024` |
+| `0028-Gate-unused-macOS-frameworks-and-napi_binding_jsc.patch` | Build | Gate `CoreData`, `WebKit`, `JavaScriptCore`, and `napi_binding_jsc` in `platform/darwin/macos/BUILD.gn` behind `enable_lite_production` / `enable_napi_binding`. | Upstreamable |
 
-## Patches
-
-1. `0001-Add-native-renderer-C-API-20-primitive-v1.patch`
-   - Adds `core/public/lynx_renderer.h` (byte-identical to
-     `include/lynx_renderer.h`) and exports `lynx_renderer_get_api(1)`.
-   - Implements all 20 core orthogonal primitives over Lynx's Fiber
-     `ElementManager` as Single Source of Truth (SSOT), identifying elements
-     directly by Lynx Core's native `LynxSign` (`Element::impl_id()`,
-     `LYNX_INVALID_SIGN = -1`) without a duplicate handle table:
-     - Lifecycle & extension seam: `acquire`, `release`, `get_extension`.
-     - Standard `"lynx.element_query"` v1 read-only query extension backed
-       directly by upstream `LynxElementQuery` (`is_alive`, `get_identity`,
-       `get_children`, `find_by_id`, `get_position_info`, `get_attribute`,
-       `get_attributes_json`, `get_dataset_json`, `to_json`).
-     - Tree & O(1) topology queries: `create_element`, `create_raw_text`,
-       `set_raw_text`, `append_child`, `insert_before`, `remove_node`,
-       `destroy_node`, `get_related_node`.
-     - Typed attributes (`id`, `class`, `style`, `data-*`, typed `lepus::Value`
-       including JSON) and O(1) single-property inline style (`set_style`).
-     - Per-handle compiled CSS stylesheets (`add_style_sheet`,
-       `remove_style_sheet`) using `ElementManager::AdoptStyleSheet` /
-       `RemoveStyleSheet` and strict `DecodedCSSFragmentEnd` validation.
-     - Events (`add_event_listener`, `remove_event_listener`) with
-       capture/bubble/catch flags, `target` / `current_target` / `phase` /
-       `timestamp_ms`, and dynamic `stop_propagation` /
-       `stop_immediate_propagation`.
-     - Native UI method invocation (`invoke` -> async `LYNX_EVENT_INVOKE_RESULT`).
-     - Frame commit (`flush`) and thread-safe `post` with guaranteed
-       exactly-once live/cancel delivery.
-   - Adds `core/renderer/native_renderer_unittest.cc`.
-2. `0002-Add-lynx-cssc-host-tool.patch`
-   - Adds the standalone host `lynx-cssc` executable and the focused
-     `lynx_cssc_native_test_exec` C++ unit test target. The executable links the
-     renderer DOM, AES, and rapidjson targets so the encoder's vtable and
-     element references resolve on every host platform. Windows links with
-     `/FORCE:MULTIPLE` because `dom:dom` and the template generator both
-     define `lynx::tasm::Fragment`.
-3. `0003-Add-Android-native-renderer-host-LynxJNI.patch`
-   - Adds `LynxShell::CanRunOnTasmThreadNow()`, `LynxJNI` native bindings, and
-     `LynxView` / `LynxTemplateRender` host registration and teardown adapted
-     to upstream's `LynxJNI.java` and `mNativeShellLifecycleLock` lifecycle.
-4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch`
-   - Adds Clay embedder host C API (`lynx_view_register_native_renderer_host`)
-     and exports `lynx_renderer_*` from the macOS dylib.
-5. `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch`
-   - Downgrades routine teardown lifecycle logs (`ElementManager::WillDestroy`,
-     `LayoutContext::UnlinkNode*`) from `LOGE`.
-6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch`
-   - Downgrades the missing-view log in Clay `ViewContext::RemoveView` to
-     `FML_DLOG`.
-7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch`
-   - Releases the Clay `ServiceManager` before `EmbedderThreadHost` teardown so
-     `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`.
-8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch`
-   - Drains and destroys pending closures in
-     `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting
-     `thread_host_destroyed_ = true`.
-9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch`
-   - Enables default `PageConfig` CSS and layout features in `NativeRenderer`.
-10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch`
-    - Links `third_party/napi:env` into the Windows lite build so `core/shell`'s
-      `Napi::` wrapper references resolve when `enable_napi_binding = false`.
-11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch`
-    - Adds the GNU version script for exporting only the public C API from
-      `liblynx.so` and links the Linux target with it.
-12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch`
-    - Replaces the POSIX-only directory helpers in the template binary writer
-      (`dirent.h`, `lstat`, `unistd.h`) with Win32 equivalents and neutralizes
-      the `windows.h` `GetObject` macro that collides with rapidjson.
-13. `0013-Enable-host-tool-sources-on-Windows.patch`
-    - Adds an opt-in `enable_host_tool` arg so `lynx-cssc` keeps the Lepus
-      encoder sources, QuickJS, and the default `LynxEnv` implementation that
-      Windows runtime builds strip, while `lynx.dll` stays unchanged.
-14. `0014-Use-Google-Maven-mirror-for-Jacoco.patch`
-    - Switches the JaCoCo dependency download to Google's Maven Central mirror
-      to avoid HTTP 429 responses from `repo1.maven.org` on shared CI runners.
-15. `0015-Cache-Linux-default-font-manager.patch`
-    - Reuses the default Linux font manager across text nodes.
-16. `0016-Redraw-replaced-GLDirect-surfaces.patch`
-    - Lets an asynchronous GLDirect host request a frame after replacing its
-      surface. Clay replays the last layer tree if the viewport size matches
-      and requests a paint if replay is unavailable or fails.
-17. `0017-Prewarm-Linux-font-manager.patch`
-    - Exports `lynx_windowless_preload_fonts` in Linux Skia builds with
-      Fontconfig so the host can initialize the shared manager before layout.
-18. `0018-Reuse-Linux-system-family-check.patch`
-    - Caches one successful system font family lookup per thread on Linux
-      with Skia. Sibling text nodes can reuse the result for the same family.
-19. `0019-Report-painted-Linux-caret.patch`
-    - Report Linux caret geometry after text alignment and scrolling.
-20. `0020-Align-single-line-input-placeholder.patch`
-    - Uses the leading caret gutter and measured paragraph height to align
-      single-line placeholders with entered text.
-21. `0021-Linux-single-line-Home-End.patch`
-    - Handle Home and End in Linux windowless single-line fields.
-
-Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout
-are kept in [`../lynx-buildroot/`](../lynx-buildroot/).
+Habitat dependency patches live in their own repository directories:
+[`../lynx-buildroot/`](../lynx-buildroot/README.md),
+[`../skia/`](../skia/README.md), and
+[`../freetype2/`](../freetype2/README.md).
 
 ## Applying & Testing
 
 ```bash
 while IFS= read -r patch; do
+  [[ -z "$patch" || "$patch" == \#* ]] && continue
   git -C third_party/lynx apply "../../patches/lynx/$patch"
 done < patches/lynx/series
 

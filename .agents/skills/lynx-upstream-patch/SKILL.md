@@ -1,146 +1,203 @@
 ---
 name: lynx-upstream-patch
 description: >-
-  Manage the Quilt-style LynxEngine patch series in `patches/lynx/` against `third_party/lynx`.
-  Use when adding or editing a LynxEngine patch, rebuilding and pinning a prebuilt SDK release in
-  `crates/lynx-host/build.rs`, submitting a patch upstream to `lynx-family/lynx`, or bumping the
-  `third_party/lynx` submodule and dropping/rebasing patches.
+  Manage the per-repository Quilt-style upstream patch series under `patches/`
+  (`patches/lynx/`, `patches/lynx-buildroot/`, `patches/skia/`,
+  `patches/freetype2/`). Use when adding, editing, splitting, or merging an
+  upstream patch, rebuilding and pinning a prebuilt SDK release in
+  `crates/lynx-build-support/src/sdk.rs`, submitting a patch upstream, or
+  bumping `third_party/lynx` and dropping/rebasing patches.
 ---
 
-# Lynx Upstream Patch Workflow
+# Upstream Patch Workflow
 
-All native changes to `third_party/lynx` live as ordered, single-concern patches listed in `patches/lynx/series` (one feature or fix per file, numbered `0001-...`, `0002-...`, etc.). Treat `patches/lynx/series` as the source of truth for the current patch list and numbering.
+Follow [`patches/AGENTS.md`](../../patches/AGENTS.md) for patch placement,
+split/merge rules, numbering stability, commit formatting, and README status
+tracking. Each upstream repository has its own patch directory whose `series`
+file is the source of truth:
+
+| Patch Directory | Target Checkout (`TARGET_REPO`) |
+| --- | --- |
+| `patches/lynx` | `third_party/lynx` |
+| `patches/lynx-buildroot` | `third_party/lynx/build` |
+| `patches/skia` | `third_party/lynx/third_party/skia` |
+| `patches/freetype2` | `third_party/lynx/third_party/freetype2` |
 
 Pick the branch that matches the task:
 
-1. **Add or edit a patch** — create a new numbered patch or update an existing one.
-2. **Verify, publish SDK & pin checksums** — build locally or via CI, then update `crates/lynx-host/build.rs`.
-3. **Submit a patch upstream** — turn a single `.patch` into a clean PR against `lynx-family/lynx`.
+1. **Add, edit, split, or merge a patch** — update a repository's patch series cleanly.
+2. **Verify, publish SDK & pin checksums** — build locally or via CI, then update `crates/lynx-build-support/src/sdk.rs`.
+3. **Submit a patch upstream** — turn a single `.patch` into a clean PR against its upstream repository.
 4. **Bump `third_party/lynx`** — advance the submodule, drop upstream-merged patches, and rebase the rest.
 
 ---
 
-## Branch 1: Add or edit a patch
+## Branch 1: Add, edit, split, or merge a patch
 
-### 1. Prepare a clean patch stack in `third_party/lynx`
+Set `PATCH_DIR` (e.g. `patches/lynx`) and `TARGET_REPO` (e.g. `third_party/lynx`)
+from the table above.
 
-Start from the pinned upstream commit and apply the existing series as real commits so `git format-patch` preserves clean commit metadata without touching untracked `habitat` dependencies (never run `git add -A` inside `third_party/lynx`):
+### 1. Prepare a clean patch stack in `$TARGET_REPO`
+
+Start from the pinned upstream commit and apply the existing series as real
+commits so `git format-patch` preserves clean metadata without touching
+untracked Habitat checkouts (never run `git add -A` inside `third_party/lynx`):
 
 ```bash
-git -C third_party/lynx reset --hard HEAD
-base_sha="$(git -C third_party/lynx rev-parse HEAD)"
+git -C "$TARGET_REPO" reset --hard HEAD
+base_sha="$(git -C "$TARGET_REPO" rev-parse HEAD)"
 while IFS= read -r patch; do
   [[ -z "$patch" || "$patch" == \#* ]] && continue
-  git -C third_party/lynx apply --index "../../patches/lynx/$patch"
-  git -C third_party/lynx -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -m "${patch%.patch}"
-done < patches/lynx/series
+  git -C "$TARGET_REPO" apply --index "$PWD/$PATCH_DIR/$patch"
+  git -C "$TARGET_REPO" -c user.name="$(git config user.name)" -c user.email="$(git config user.email)" commit -m "${patch%.patch}"
+done < "$PATCH_DIR/series"
 ```
 
-### 2. Implement and commit a single concern
+### 2. Implement, fold, or split along single-concern boundaries
 
-- **New feature or fix**: make edits in `third_party/lynx`, stage them, and commit on top of the stack with a clear upstream-style subject and body (explain *why*, not test logs). Keep unrelated fixes out of existing patches.
-- **Edit an existing patch**: use `git -C third_party/lynx rebase -i "$base_sha"` (or amend the target commit) so only that patch changes.
-- **Header sync**: if `third_party/lynx/core/public/lynx_renderer.h` changes, copy it to `include/lynx_renderer.h` and verify `cmp -s third_party/lynx/core/public/lynx_renderer.h include/lynx_renderer.h`.
+- **New concern**: stage edits in `$TARGET_REPO` and commit on top of the stack
+  with an English upstream-style `Subject:` and body explaining *what* and
+  *why* (no test logs, no `Upstream-Status` trailers).
+- **Follow-up to an unmerged patch** (editing files created by an earlier patch
+  or completing a new GN arg/macro it introduced): amend/squash into that
+  earlier commit via `git -C "$TARGET_REPO" rebase -i "$base_sha"` instead of
+  appending a fixup patch.
+- **Header sync**: if `third_party/lynx/core/public/lynx_renderer.h` changes,
+  copy it to `include/lynx_renderer.h` and verify
+  `cmp -s third_party/lynx/core/public/lynx_renderer.h include/lynx_renderer.h`.
 
-### 3. Export patch(es) and update `patches/lynx/series`
+### 3. Export patch(es), update `series` and `README.md`
 
-- For a **new patch** on top of the stack, pick the next sequence number from `patches/lynx/series` (e.g. `0009`):
+- **New patch**: pick the next unused 4-digit sequence number in `$PATCH_DIR/series`
+  (do not renumber untouched existing patches):
   ```bash
-  git -C third_party/lynx format-patch -1 --start-number=<N> --no-signature -o ../../patches/lynx HEAD
+  git -C "$TARGET_REPO" format-patch -1 --start-number=<N> --no-signature -o "$PWD/$PATCH_DIR" HEAD
   ```
-  Append the generated filename to `patches/lynx/series`.
-- For **re-exporting an edited stack**, export the affected commit(s) and keep filenames in `patches/lynx/series` aligned.
+  Append the filename to `$PATCH_DIR/series`.
+- **Edited / split / folded patch**: export only the affected commit(s) using
+  `--start-number=<N> --no-signature`, keeping untouched patch numbers intact
+  (gaps are allowed). Remove deleted patch files and update `$PATCH_DIR/series`.
+- Update the categorized summary & upstream-status table in `$PATCH_DIR/README.md`.
 
-### 4. Restore `third_party/lynx` and dry-run verify
+### 4. Restore `$TARGET_REPO` and dry-run verify
 
-Reset the submodule back to the pinned commit before committing to the main repository (never leave a dirty `third_party/lynx` or commit its working tree). Because step 1 applied patches as commits via `git am`, `reset --hard` removes both edits and patch-created files while keeping untracked `habitat` dependencies intact:
+Reset `$TARGET_REPO` back to `$base_sha` before committing to the main repo:
 
 ```bash
-git -C third_party/lynx reset --hard "$base_sha"
+git -C "$TARGET_REPO" reset --hard "$base_sha"
 ```
 
-(If patches were previously applied without committing—for example by `scripts/build-lynx-sdk.sh`—also remove any leftover patch-created untracked directories such as `third_party/lynx/tools/lynx-cssc` without wiping `third_party/` habitat deps.)
-
-Verify the entire `patches/lynx/series` applies cleanly in order from scratch, then restore `$base_sha` (applying with `--index` ensures later patches can modify files created by earlier patches, and `reset --hard` removes all patch-created files cleanly while keeping untracked `habitat` dependencies intact):
+Verify the full `$PATCH_DIR/series` applies cleanly in order from scratch and
+reverses cleanly, then restore `$base_sha`:
 
 ```bash
 while IFS= read -r p; do
   [[ -z "$p" || "$p" == \#* ]] && continue
-  git -C third_party/lynx apply --index "../../patches/lynx/$p"
-done < patches/lynx/series
-git -C third_party/lynx reset --hard "$base_sha"
+  git -C "$TARGET_REPO" apply --index "$PWD/$PATCH_DIR/$p"
+done < "$PATCH_DIR/series"
+git -C "$TARGET_REPO" reset --hard "$base_sha"
 ```
 
-Check `git status -sb` in the main repo: only `patches/lynx/...` (and `include/lynx_renderer.h` if changed) should be modified.
+Check `git status -sb` in the main repo: `third_party/lynx` must be clean.
 
-**Done when**: the new/updated `.patch` is listed in `patches/lynx/series`, dry-run apply succeeds on a clean `third_party/lynx`, and `third_party/lynx` is reset to `$base_sha`.
+**Done when**: every updated/added `.patch` uses `git format-patch --no-signature`
+with repo-relative paths, `$PATCH_DIR/series` and `$PATCH_DIR/README.md` are in
+sync, dry-run apply passes on a clean `$TARGET_REPO`, and `$TARGET_REPO` is
+reset to `$base_sha`.
 
 ---
 
 ## Branch 2: Verify, publish SDK & pin checksums
 
-Modifying `patches/lynx/**` or `third_party/lynx` changes the content-addressed SDK tag computed by `scripts/lynx-sdk-tag.sh`.
+Modifying any file under `patches/` or `third_party/lynx` changes the
+content-addressed SDK tag computed by `scripts/lynx-sdk-tag.sh`.
 
 ### 1. Local verification (when testing before pushing)
 
-Build the target platform locally (automatically applies `patches/lynx/series` and stages `.deps/lynx-sdk/current/`):
+Build the target platform locally (automatically applies all patch series and
+stages `.deps/lynx-sdk/<TAG>/`):
 
 ```bash
 ./scripts/build-lynx-sdk.sh --platform macos --skip-sync
 ```
 
-Run the affected example or test against the staged SDK, then reset `third_party/lynx` back to the pinned commit (`git -C third_party/lynx reset --hard HEAD`) before committing.
+Run the affected example or test against the staged SDK, then reset
+`third_party/lynx` (and any patched Habitat checkouts) back to clean upstream
+HEAD before committing.
 
 ### 2. Publish prebuilt SDK via GitHub Actions
 
-1. Commit and push the `patches/lynx/` changes to `main`.
-2. `.github/workflows/build-lynx-sdk.yml` triggers automatically on pushes touching `patches/lynx/**`, `third_party/lynx`, or `scripts/build-lynx-sdk.sh` (or trigger manually via `gh workflow run build-lynx-sdk.yml`).
-3. Confirm the expected tag with `./scripts/lynx-sdk-tag.sh` and wait for the workflow run to finish publishing the GitHub Release for that tag.
+1. Commit and push the `patches/` changes to `main`.
+2. `.github/workflows/build-lynx-sdk.yml` triggers automatically on pushes
+   touching `patches/**`, `third_party/lynx`, or `scripts/build-lynx-sdk.sh`
+   (or trigger manually via `gh workflow run build-lynx-sdk.yml`).
+3. Confirm the expected tag with `./scripts/lynx-sdk-tag.sh` and wait for the
+   workflow run to finish publishing the GitHub Release for that tag.
 
 ### 3. Pin the new tag and SHA-256 checksums
 
-Fetch the release asset checksums from the published release (e.g. `gh release view <TAG> --json assets` or download and run `shasum -a 256`), then update `crates/lynx-host/build.rs`:
+Fetch the release asset checksums from the published release (e.g.
+`gh release view <TAG> --json assets` or `SHA256SUMS.txt`), then update
+`crates/lynx-build-support/src/sdk.rs`:
 
 - `DEFAULT_SDK_TAG`
-- `MACOS_ARM64_SHA256`
-- `LINUX_X86_64_SHA256`
+- Platform SDK and `lynx-cssc` SHA-256 constants
 
-Validate by running `cargo check -p lynx-host` (with no local `LYNX_DYLIB_PATH` override if testing auto-fetch) and commit the `crates/lynx-host/build.rs` update.
+Validate with `cargo check --workspace` and commit the `sdk.rs` update.
 
-**Done when**: the GitHub Release for `./scripts/lynx-sdk-tag.sh` contains the rebuilt platform archives, `crates/lynx-build-support/src/sdk.rs` pins the matching tag and SHA-256s, and `cargo check --workspace` passes.
+**Done when**: the GitHub Release for `./scripts/lynx-sdk-tag.sh` contains the
+rebuilt platform archives, `crates/lynx-build-support/src/sdk.rs` pins the
+matching tag and SHA-256s, and `cargo check --workspace` passes.
 
 ---
 
-## Branch 3: Submit a patch upstream to `lynx-family/lynx`
+## Branch 3: Submit a patch upstream
 
-Each file in `patches/lynx/series` maps to one upstream PR.
+Each `.patch` file is repo-relative and maps to one upstream PR.
 
-1. In a clean clone or worktree of `lynx-family/lynx` (or a branch from `origin/develop` / `origin/main` matching upstream's default branch), apply the target patch:
+1. In a clean clone or worktree of the upstream repository (`lynx-family/lynx`,
+   `lynx-family/buildroot`, `skia`, or `freetype2`), apply the target patch:
    ```bash
-   git am --3way /path/to/lynx-rust/patches/lynx/<NNNN-name>.patch
+   git am --3way /path/to/lynx-rust/<PATCH_DIR>/<NNNN-name>.patch
    ```
-   If the patch depends on an earlier unmerged patch in `series`, apply prerequisites first or split the dependency clearly in the PR description.
+   If the patch depends on an earlier unmerged patch in `series`, apply
+   prerequisites first and note the dependency in the PR description.
 2. Run upstream's relevant unit test or build target for the touched component.
-3. Push the branch to your fork and open a PR against `lynx-family/lynx` (English title and body, scoped to that single change).
+3. Push the branch to your fork and open an upstream PR (English title and body,
+   scoped to that single change).
+4. Record `Submitted (<PR URL>)` in `$PATCH_DIR/README.md`.
 
-**Done when**: the branch applies cleanly on upstream HEAD with a single focused commit and the upstream PR is opened.
+**Done when**: the branch applies cleanly on upstream HEAD with a single focused
+commit, the upstream PR is opened, and `$PATCH_DIR/README.md` records the URL.
 
 ---
 
 ## Branch 4: Bump `third_party/lynx` submodule
 
-When advancing `third_party/lynx` to a newer upstream commit (especially after one or more patches land upstream):
+When advancing `third_party/lynx` to a newer upstream commit (especially after
+one or more patches land upstream):
 
 1. Fetch and checkout the target upstream commit in `third_party/lynx`:
    ```bash
    git -C third_party/lynx fetch origin
    git -C third_party/lynx checkout <NEW_UPSTREAM_SHA>
    ```
-2. For each patch in `patches/lynx/series`:
-   - If the change is **already merged upstream**, delete the `.patch` file and remove it from `patches/lynx/series`.
-   - Otherwise, apply it with `git -C third_party/lynx am --3way "../../patches/lynx/$patch"`, resolve any conflicts, and re-export the updated `.patch` file.
-3. Keep `include/lynx_renderer.h` in sync with `third_party/lynx/core/public/lynx_renderer.h`.
-4. Reset `third_party/lynx` back to `<NEW_UPSTREAM_SHA>` (`git -C third_party/lynx reset --hard <NEW_UPSTREAM_SHA>`), verify dry-run apply of the full updated `series`, and commit the submodule pointer + `patches/lynx/` updates together.
-5. Follow **Branch 2** to rebuild/publish the prebuilt SDK for the new tag and update `crates/lynx-host/build.rs`.
+2. For each patch in `patches/lynx/series` (and, after `hab sync`, each Habitat
+   patch series whose pinned revision moved):
+   - If the change is **already merged upstream**, delete the `.patch` file,
+     remove it from `series`, and drop it from `README.md` (do **not** renumber
+     remaining patches).
+   - Otherwise, apply it with `git -C "$TARGET_REPO" am --3way`, resolve any
+     conflicts, and re-export the updated `.patch` file keeping its existing
+     number.
+3. Keep `include/lynx_renderer.h` in sync with
+   `third_party/lynx/core/public/lynx_renderer.h`.
+4. Reset `third_party/lynx` (and Habitat checkouts) back to clean upstream
+   commits, verify dry-run apply of every updated `series`, and commit the
+   submodule pointer + `patches/` updates together.
+5. Follow **Branch 2** to rebuild/publish the prebuilt SDK for the new tag and
+   update `crates/lynx-build-support/src/sdk.rs`.
 
-**Done when**: `third_party/lynx` points to `<NEW_UPSTREAM_SHA>`, merged patches are removed, all remaining patches apply cleanly on `<NEW_UPSTREAM_SHA>`, and the prebuilt SDK + `crates/lynx-host/build.rs` are updated to the new tag.
+**Done when**: `third_party/lynx` points to `<NEW_UPSTREAM_SHA>`, merged patches
+are removed without renumbering survivors, all remaining series apply cleanly,
+and the prebuilt SDK + `crates/lynx-build-support/src/sdk.rs` are updated.

@@ -1,0 +1,25 @@
+From 3203074f5648661a232ac2d57184357f07802ed6 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:06:02 +0800
+Subject: [PATCH] Inherit FreeType2 include dirs from public_configs
+
+Drop the redundant hardcoded //third_party/freetype2/include override
+in optional("typeface_freetype") so Skia inherits the include path from
+//third_party/freetype2's public_configs in both bundled and system
+FreeType2 builds.
+---
+ BUILD.gn | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 0fd1ea385a..5ee83bf64c 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1502,7 +1502,6 @@ optional("typeface_freetype") {
+     include_dirs = [ "//third_party/freetypelite/include" ]
+   } else {
+     deps = [ "//third_party/freetype2" ]
+-    include_dirs = [ "//third_party/freetype2/include" ]
+   }
+   sources = [
+     "src/ports/SkFontHost_FreeType.cpp",

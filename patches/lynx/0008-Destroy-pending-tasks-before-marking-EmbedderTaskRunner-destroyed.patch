@@ -1,5 +1,8 @@
+From 794aafb4f347ad225a3d30f6863448e6e5832eaa Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
-Subject: [PATCH] Destroy pending tasks before marking EmbedderTaskRunner destroyed
+Date: Tue, 15 Dec 2026 14:11:19 +0800
+Subject: [PATCH] Destroy pending tasks before marking EmbedderTaskRunner
+ destroyed
 
 In EmbedderTaskRunner::OnThreadHostDestroyed(), thread_host_destroyed_ was set
 to true before draining and destroying pending_tasks_. When a pending closure
@@ -15,7 +18,7 @@ still false so Actor destructors running synchronously on the host thread can
 complete teardown cleanly, then mark thread_host_destroyed_ = true and discard
 any remaining tasks outside the lock.
 ---
- .../platform/embedder/embedder_task_runner.cc      | 36 ++++++++++++++--------
+ .../platform/embedder/embedder_task_runner.cc | 36 ++++++++++++-------
  1 file changed, 24 insertions(+), 12 deletions(-)
 
 diff --git a/clay/shell/platform/embedder/embedder_task_runner.cc b/clay/shell/platform/embedder/embedder_task_runner.cc

@@ -1,6 +1,18 @@
-Subject: [PATCH] Allow Linux embedders to initialize the shared font manager early
+From 3e89a996021ce678f171244eb9c27a059d13acca Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 22 Dec 2026 03:31:55 +0800
+Subject: [PATCH] Allow Linux embedders to initialize the shared font manager
+ early
+
+Export lynx_windowless_preload_fonts() in Linux Skia builds with
+Fontconfig so a windowless embedder can initialize the shared
+SkFontMgr during startup before the first text layout runs.
+---
+ clay/third_party/txt/src/txt/platform_linux.cc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
 
 diff --git a/clay/third_party/txt/src/txt/platform_linux.cc b/clay/third_party/txt/src/txt/platform_linux.cc
+index d0f1527..046f2af 100644
 --- a/clay/third_party/txt/src/txt/platform_linux.cc
 +++ b/clay/third_party/txt/src/txt/platform_linux.cc
 @@ -13,6 +13,15 @@

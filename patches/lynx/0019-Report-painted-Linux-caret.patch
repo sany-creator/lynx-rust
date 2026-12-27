@@ -1,4 +1,20 @@
+From ab3720455d29f77670b38bc0dc35513a9ec573fe Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Thu, 24 Dec 2026 02:44:37 +0800
+Subject: [PATCH] Report painted Linux caret geometry after alignment and
+ scrolling
+
+In Linux headless builds, defer reporting the text-input caret rect
+until EditableView::PostPaint() and include the horizontal scroll
+and text-alignment offsets computed during RenderEditable::Paint().
+---
+ clay/ui/component/editable/editable_view.cc   | 12 ++++++++++++
+ clay/ui/rendering/editable/render_editable.cc |  4 ++++
+ clay/ui/rendering/editable/render_editable.h  |  7 +++++++
+ 3 files changed, 23 insertions(+)
+
 diff --git a/clay/ui/component/editable/editable_view.cc b/clay/ui/component/editable/editable_view.cc
+index c09ba43..e415e25 100644
 --- a/clay/ui/component/editable/editable_view.cc
 +++ b/clay/ui/component/editable/editable_view.cc
 @@ -631,7 +631,9 @@ void EditableView::OnValueChanged(const TextEditingValue& value,
@@ -29,6 +45,7 @@ diff --git a/clay/ui/component/editable/editable_view.cc b/clay/ui/component/edi
    UpdateComposingRectIfNeeded();
  }
 diff --git a/clay/ui/rendering/editable/render_editable.cc b/clay/ui/rendering/editable/render_editable.cc
+index 0b04e19..de37b5a 100644
 --- a/clay/ui/rendering/editable/render_editable.cc
 +++ b/clay/ui/rendering/editable/render_editable.cc
 @@ -83,6 +83,7 @@ void RenderEditable::Paint(PaintingContext& context, const FloatPoint& offset) {
@@ -50,6 +67,7 @@ diff --git a/clay/ui/rendering/editable/render_editable.cc b/clay/ui/rendering/e
                            show_selection,
                            paint_caret](PaintingContext& clip_context,
 diff --git a/clay/ui/rendering/editable/render_editable.h b/clay/ui/rendering/editable/render_editable.h
+index f104568..d1e000b 100644
 --- a/clay/ui/rendering/editable/render_editable.h
 +++ b/clay/ui/rendering/editable/render_editable.h
 @@ -119,6 +119,12 @@ class RenderEditable : public RenderBox {

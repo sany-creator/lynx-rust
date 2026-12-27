@@ -87,25 +87,31 @@ STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
 
 printf '==> Lynx SDK tag: %s\n' "$SDK_TAG"
 
-apply_lynx_patches() {
-  local series="$ROOT_DIR/patches/lynx/series"
-  printf '==> Ensuring patches/lynx/series are applied to third_party/lynx\n'
+apply_patch_series() {
+  local series_name="$1"
+  local target_dir="$2"
+  local series="$ROOT_DIR/patches/$series_name/series"
+  printf '==> Ensuring patches/%s/series are applied to %s\n' "$series_name" "$target_dir"
   while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
     patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
     patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
     [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
-    local patch_file="$ROOT_DIR/patches/lynx/$patch_name"
-    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
+    local patch_file="$ROOT_DIR/patches/$series_name/$patch_name"
+    if git -C "$target_dir" apply --check "$patch_file" 2>/dev/null; then
       printf '    applying %s\n' "$patch_name"
-      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
-    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
+      git -C "$target_dir" apply "$patch_file"
+    elif git -C "$target_dir" apply --reverse --check "$patch_file" 2>/dev/null; then
       printf '    already applied: %s\n' "$patch_name"
     else
-      printf 'ERROR: failed to apply patch %s\n' "$patch_name" >&2
-      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
+      printf 'ERROR: failed to apply %s patch %s\n' "$series_name" "$patch_name" >&2
+      git -C "$target_dir" apply --check "$patch_file"
       exit 1
     fi
   done <"$series"
+}
+
+apply_lynx_patches() {
+  apply_patch_series lynx "$LYNX_SOURCE_DIR"
 }
 
 hab_file_sha256() {
@@ -144,25 +150,10 @@ prepare_hab_windows() {
   printf 'Locked Habitat executable (Windows): %s\n' "$output"
 }
 
-apply_buildroot_patches() {
-  local series="$ROOT_DIR/patches/lynx-buildroot/series"
-  printf '==> Ensuring patches/lynx-buildroot/series are applied to third_party/lynx/build\n'
-  while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
-    patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
-    patch_name="${patch_name%"${patch_name##*[![:space:]]}"}"
-    [[ -z "$patch_name" || "$patch_name" == \#* ]] && continue
-    local patch_file="$ROOT_DIR/patches/lynx-buildroot/$patch_name"
-    if git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file" 2>/dev/null; then
-      printf '    applying %s\n' "$patch_name"
-      git -C "$LYNX_SOURCE_DIR" apply "$patch_file"
-    elif git -C "$LYNX_SOURCE_DIR" apply --reverse --check "$patch_file" 2>/dev/null; then
-      printf '    already applied: %s\n' "$patch_name"
-    else
-      printf 'ERROR: failed to apply buildroot patch %s\n' "$patch_name" >&2
-      git -C "$LYNX_SOURCE_DIR" apply --check "$patch_file"
-      exit 1
-    fi
-  done <"$series"
+apply_habitat_patches() {
+  apply_patch_series lynx-buildroot "$LYNX_SOURCE_DIR/build"
+  apply_patch_series skia "$LYNX_SOURCE_DIR/third_party/skia"
+  apply_patch_series freetype2 "$LYNX_SOURCE_DIR/third_party/freetype2"
 }
 
 sync_lynx_deps() {
@@ -268,7 +259,7 @@ build_macos() {
 
   apply_lynx_patches
   sync_lynx_deps --target clay
-  apply_buildroot_patches
+  apply_habitat_patches
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_macos"
   mkdir -p -- "$out_dir"
@@ -588,7 +579,7 @@ build_linux() {
 
   apply_lynx_patches
   sync_lynx_deps --target clay
-  apply_buildroot_patches
+  apply_habitat_patches
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_linux"
   mkdir -p -- "$out_dir"
@@ -723,7 +714,7 @@ build_windows() {
 
   apply_lynx_patches
   sync_lynx_deps --target clay
-  apply_buildroot_patches
+  apply_habitat_patches
 
   local out_dir="$LYNX_SOURCE_DIR/out/clay_windows"
   mkdir -p -- "$out_dir"

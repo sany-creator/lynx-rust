@@ -1,9 +1,23 @@
+From b347b78961a3eb6b79cf11381e29d3964f8b0f7b Mon Sep 17 00:00:00 2001
+From: sany <sany77940@gmail.com>
+Date: Tue, 22 Dec 2026 03:31:55 +0800
 Subject: [PATCH] Reuse consecutive Linux system font family checks
 
+Cache the most recent successful system font family lookup per thread
+in clay::FontCollection::IfSystemFontFamily() on Linux Skia builds so
+sibling text nodes sharing the same font family avoid redundant
+Fontconfig queries.
+---
+ clay/ui/resource/font_collection.cc | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
 diff --git a/clay/ui/resource/font_collection.cc b/clay/ui/resource/font_collection.cc
+index a15ebd7..016bc52 100644
 --- a/clay/ui/resource/font_collection.cc
 +++ b/clay/ui/resource/font_collection.cc
-@@ -168,8 +168,22 @@
+@@ -166,10 +166,24 @@ void FontCollection::OnLoadFontEnd(const std::string& font_family) {
+ }
+ 
  bool FontCollection::IfSystemFontFamily(std::string& font_family) {
 +#if defined(OS_LINUX) && !defined(ENABLE_SKITY)
 +  // Siblings commonly inherit the same family. The Linux default manager

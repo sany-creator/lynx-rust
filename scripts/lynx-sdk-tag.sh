@@ -38,7 +38,7 @@ lynx_commit_sha() {
 patches_sha256() {
   local patch_dir series patch_file patch_name
   {
-    for patch_dir in lynx lynx-buildroot; do
+    for patch_dir in lynx lynx-buildroot skia freetype2; do
       series="$ROOT_DIR/patches/$patch_dir/series"
       if [[ ! -f "$series" ]]; then
         printf 'Missing %s\n' "$series" >&2

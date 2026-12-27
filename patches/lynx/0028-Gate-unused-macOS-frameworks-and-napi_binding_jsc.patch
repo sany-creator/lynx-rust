@@ -1,0 +1,54 @@
+From 6ec82a010dc13df8b9790d7f38368e1554c70fc9 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:02:30 +0800
+Subject: [PATCH] Gate unused macOS frameworks and napi_binding_jsc
+
+On macOS desktop embedder builds, gate CoreData.framework and
+WebKit.framework behind !enable_lite_production, gate
+JavaScriptCore.framework behind enable_napi_binding || jsengine_type == "jsc",
+and gate napi_binding_jsc behind enable_napi_binding.
+---
+ platform/darwin/macos/BUILD.gn | 20 +++++++++++++-------
+ 1 file changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
+index e43e6d8..060fb69 100644
+--- a/platform/darwin/macos/BUILD.gn
++++ b/platform/darwin/macos/BUILD.gn
+@@ -26,12 +26,16 @@ shared_library("lynx_shared_library") {
+         rebase_path(exported_symbols_file, root_build_dir),
+   ]
+ 
+-  frameworks = [
+-    "CoreData.framework",
+-    "QuartzCore.framework",
+-    "WebKit.framework",
+-    "JavaScriptCore.framework",
+-  ]
++  frameworks = [ "QuartzCore.framework" ]
++  if (!enable_lite_production) {
++    frameworks += [
++      "CoreData.framework",
++      "WebKit.framework",
++    ]
++  }
++  if (enable_napi_binding || jsengine_type == "jsc") {
++    frameworks += [ "JavaScriptCore.framework" ]
++  }
+ }
+ 
+ group("lynx_common_deps") {
+@@ -40,10 +44,12 @@ group("lynx_common_deps") {
+     "../../../clay/lynx_adaptor:lynx_adaptor",
+     "../../../clay/shell/platform/darwin/macos:flutter_framework_source",
+     "../../../clay/shell/platform/embedder:embedder",
+-    "../../../core/runtime/common/napi:napi_binding_jsc",
+     "../../embedder:embedder",
+     "common:common",
+   ]
++  if (enable_napi_binding) {
++    deps += [ "../../../core/runtime/common/napi:napi_binding_jsc" ]
++  }
+   if (enable_testbench_replay) {
+     deps += [ "../../../core/services/replay" ]
+   }

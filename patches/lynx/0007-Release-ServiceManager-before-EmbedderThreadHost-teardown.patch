@@ -1,4 +1,6 @@
+From 8915beab480bfee18441466cfe75b4189afdce85 Mon Sep 17 00:00:00 2001
 From: sany <sany77940@gmail.com>
+Date: Tue, 15 Dec 2026 14:11:19 +0800
 Subject: [PATCH] Release ServiceManager before EmbedderThreadHost teardown
 
 During ClayHeadlessEngine::StopEngine(), engine_ (and its EmbedderThreadHost)
@@ -19,13 +21,13 @@ StopEngine(), and declare EmbedderEngine::service_manager_ after thread_host_
 and task_runners_ so ServiceManager always tears down while its task runners
 and thread host are still alive.
 ---
- clay/shell/platform/embedder/embedder_engine.cc   | 4 ++--
- clay/shell/platform/embedder/embedder_engine.h    | 2 +-
+ clay/shell/platform/embedder/embedder_engine.cc      | 4 ++--
+ clay/shell/platform/embedder/embedder_engine.h       | 2 +-
  clay/shell/platform/headless/clay_headless_engine.cc | 1 +
  3 files changed, 4 insertions(+), 3 deletions(-)
 
 diff --git a/clay/shell/platform/embedder/embedder_engine.cc b/clay/shell/platform/embedder/embedder_engine.cc
-index 1111111111..2222222222 100644
+index 39e799a..9c4a420 100644
 --- a/clay/shell/platform/embedder/embedder_engine.cc
 +++ b/clay/shell/platform/embedder/embedder_engine.cc
 @@ -220,9 +220,9 @@ EmbedderEngine::EmbedderEngine(
@@ -41,7 +43,7 @@ index 1111111111..2222222222 100644
                                                on_create_rasterizer)) {}
  
 diff --git a/clay/shell/platform/embedder/embedder_engine.h b/clay/shell/platform/embedder/embedder_engine.h
-index 1111111111..2222222222 100644
+index 11311eb..92b4a98 100644
 --- a/clay/shell/platform/embedder/embedder_engine.h
 +++ b/clay/shell/platform/embedder/embedder_engine.h
 @@ -102,9 +102,9 @@ class EmbedderEngine {
@@ -56,7 +58,7 @@ index 1111111111..2222222222 100644
    std::unique_ptr<Shell> shell_;
  
 diff --git a/clay/shell/platform/headless/clay_headless_engine.cc b/clay/shell/platform/headless/clay_headless_engine.cc
-index 1111111111..2222222222 100644
+index 52628de..dd7e39c 100644
 --- a/clay/shell/platform/headless/clay_headless_engine.cc
 +++ b/clay/shell/platform/headless/clay_headless_engine.cc
 @@ -357,6 +357,7 @@ bool ClayHeadlessEngine::StopEngine() {

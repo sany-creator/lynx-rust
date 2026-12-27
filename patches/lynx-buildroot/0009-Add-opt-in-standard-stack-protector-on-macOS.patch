@@ -1,15 +1,21 @@
+From f3374e5aa72c13f68352210a27c60f500b7b1876 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 11:06:02 +0800
 Subject: [PATCH] Add opt-in standard stack protector on macOS
 
 Add an opt-in use_standard_stack_protector GN arg (default false) to
-build/config/compiler/BUILD.gn so macOS size-optimized builds can switch
-from -fstack-protector-all to -fstack-protector --param=ssp-buffer-size=4
+config/compiler/BUILD.gn so macOS size-optimized builds can switch from
+-fstack-protector-all to -fstack-protector --param=ssp-buffer-size=4
 (matching Linux) without conflating stack hardening with exception or
 unwind-table flags.
+---
+ config/compiler/BUILD.gn | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
 
-diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+diff --git a/config/compiler/BUILD.gn b/config/compiler/BUILD.gn
 index c856c0f..4d485b1 100644
---- a/build/config/compiler/BUILD.gn
-+++ b/build/config/compiler/BUILD.gn
+--- a/config/compiler/BUILD.gn
++++ b/config/compiler/BUILD.gn
 @@ -25,6 +25,10 @@ import("//build/toolchain/clang.gni")
  import("//build/toolchain/wasm.gni")
  

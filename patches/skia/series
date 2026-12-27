@@ -1,0 +1,6 @@
+0001-Read-Fontconfig-bindings-directly.patch
+0002-Check-family-before-file-access.patch
+0003-Gate-macOS-OpenGL-framework-on-skia_use_gl.patch
+0004-Disable-Skia-tracing-when-enable_trace-is-none.patch
+0005-Guard-SK_ENABLE_OPTIMIZE_SIZE-macros-with-ifndef.patch
+0006-Inherit-FreeType2-include-dirs-from-public-config.patch

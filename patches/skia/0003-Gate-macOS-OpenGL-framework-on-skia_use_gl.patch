@@ -1,0 +1,30 @@
+From aa02b8de67ef46bae08038d3f71f7d230b999f20 Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Sun, 27 Dec 2026 09:39:58 +0800
+Subject: [PATCH] Gate macOS OpenGL.framework on skia_use_gl
+
+Only link OpenGL.framework into macOS Skia builds when skia_use_gl is
+enabled so Metal-only builds do not retain an unused OpenGL dependency.
+---
+ BUILD.gn | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 1da9dafc53..2869843333 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1762,10 +1762,10 @@ skia_component("skia") {
+         "src/ports/SkDebug_stdio.cpp",
+         "src/ports/SkImageGeneratorCG.cpp",
+       ]
+-      frameworks = [
+-        "ApplicationServices.framework",
+-        "OpenGL.framework",
+-      ]
++      frameworks = [ "ApplicationServices.framework" ]
++      if (skia_use_gl) {
++        frameworks += [ "OpenGL.framework" ]
++      }
+     }
+ 
+     if (is_ios || is_tvos) {

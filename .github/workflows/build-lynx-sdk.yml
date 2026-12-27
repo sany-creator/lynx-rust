@@ -7,8 +7,14 @@ on:
       - feat/native-renderer-v1
     paths:
       - third_party/lynx
-      - patches/lynx/**
-      - patches/lynx-buildroot/**
+      - patches/lynx/series
+      - patches/lynx/*.patch
+      - patches/lynx-buildroot/series
+      - patches/lynx-buildroot/*.patch
+      - patches/skia/series
+      - patches/skia/*.patch
+      - patches/freetype2/series
+      - patches/freetype2/*.patch
       - scripts/build-lynx-sdk.sh
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh

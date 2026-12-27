@@ -163,39 +163,29 @@ that would shape any extension to this contract.
 | **SDK Delivery** | [`scripts/fetch-lynx-sdk.sh`](../scripts/fetch-lynx-sdk.sh), [`scripts/build-lynx-sdk.sh`](../scripts/build-lynx-sdk.sh) | Prebuilt macOS, Linux, Windows & Android LynxEngine SDK download and CI/local build scripts | [Size Optimization Plan](lynx-sdk-size-optimization.md) |
 | **Examples** | [`examples/`](../examples/) | `window-modal-demo`, `dioxus-calculator`, `dialect-demo`, `dioxus-native-demo`, `lynx-explorer`, `android` | — |
 
-## LynxEngine Patch Series
+## Upstream Patch Series
 
-All native engine changes are maintained as an ordered Quilt-style patch series under [`patches/lynx/`](../patches/lynx/README.md) (listed in [`patches/lynx/series`](../patches/lynx/series)), with one feature or bugfix per patch so each change can be upstreamed independently:
+All native engine and Habitat dependency changes are maintained as per-repository
+Quilt-style patch series under [`patches/`](../patches/AGENTS.md), with one
+logical concern per `.patch` file so each change can be reviewed and upstreamed
+independently:
 
-1. `0001-Add-native-renderer-C-API-20-primitive-v1.patch` — Core 20-primitive C ABI & `"lynx.element_query"` v1
-2. `0002-Add-lynx-cssc-host-tool.patch` — Build-time `lynx-cssc` compiler
-3. `0003-Add-Android-native-renderer-host-LynxJNI.patch` — Android `LynxView` host registration
-4. `0004-Add-Clay-embedder-native-renderer-host-CAPI.patch` — Clay embedder host CAPI (`lynx_view_register_native_renderer_host`)
-5. `0005-Downgrade-teardown-lifecycle-logs-from-LOGE.patch` — Downgrade routine teardown lifecycle logs (`ElementManager::WillDestroy`, `LayoutContext::UnlinkNode*`) from `LOGE`
-6. `0006-Downgrade-missing-view-log-in-ViewContext-RemoveView.patch` — Downgrade missing-view log in Clay `ViewContext::RemoveView` to `FML_DLOG`
-7. `0007-Release-ServiceManager-before-EmbedderThreadHost-teardown.patch` — Release Clay `ServiceManager` before `EmbedderThreadHost` teardown so `Actor<UIFrameService>` shuts down on a live `EmbedderTaskRunner`
-8. `0008-Destroy-pending-tasks-before-marking-EmbedderTaskRunner-destroyed.patch` — Drain and destroy pending closures in `EmbedderTaskRunner::OnThreadHostDestroyed()` before setting `thread_host_destroyed_ = true`
-9. `0009-Enable-default-PageConfig-CSS-and-layout-features-in.patch` — Enable default `PageConfig` CSS and layout features in the native renderer
-10. `0010-Add-napi-env-dependency-for-Windows-lite-builds.patch` — Link `third_party/napi:env` into the Windows lite build so `core/shell`'s `Napi::` wrapper references resolve when `enable_napi_binding = false`
-11. `0011-Add-Linux-symbol-export-filter-for-liblynx.patch` — Restrict Linux `liblynx.so` dynamic exports to the public C API via a GNU version script
-12. `0012-Port-lynx-cssc-binary-writer-to-Windows.patch` — Port the template binary writer's directory helpers to Win32 and neutralize the `windows.h` `GetObject` macro
-13. `0013-Enable-host-tool-sources-on-Windows.patch` — Let Windows host tools keep the Lepus encoder, QuickJS, and default `LynxEnv` sources via `enable_host_tool`
-14. `0014-Use-Google-Maven-mirror-for-Jacoco.patch` — Download JaCoCo from Google's Maven Central mirror to avoid CI 429s
-15. `0015-Cache-Linux-default-font-manager.patch` — Reuse the Linux default font manager across text nodes
-16. `0016-Redraw-replaced-GLDirect-surfaces.patch` — Request a frame for a replacement GLDirect surface without changing the viewport
-17. `0017-Prewarm-Linux-font-manager.patch` — Expose an optional hook to initialize the shared Fontconfig font manager during Linux host startup
-18. `0018-Reuse-Linux-system-family-check.patch` — Cache the most recent successful Linux system font family lookup per thread
-19. `0019-Report-painted-Linux-caret.patch` — Report the painted Linux caret after alignment and scrolling
-20. `0020-Align-single-line-input-placeholder.patch` — Align single-line placeholder text with the caret gutter and shaped line height
-21. `0021-Linux-single-line-Home-End.patch` — Support Home and End in Linux windowless single-line inputs
+| Patch Directory | Target Checkout | Series / Status |
+| --- | --- | --- |
+| [`patches/lynx/`](../patches/lynx/README.md) | `third_party/lynx` | [`series`](../patches/lynx/series) · [`README.md`](../patches/lynx/README.md) |
+| [`patches/lynx-buildroot/`](../patches/lynx-buildroot/README.md) | `third_party/lynx/build` | [`series`](../patches/lynx-buildroot/series) · [`README.md`](../patches/lynx-buildroot/README.md) |
+| [`patches/skia/`](../patches/skia/README.md) | `third_party/lynx/third_party/skia` | [`series`](../patches/skia/series) · [`README.md`](../patches/skia/README.md) |
+| [`patches/freetype2/`](../patches/freetype2/README.md) | `third_party/lynx/third_party/freetype2` | [`series`](../patches/freetype2/series) · [`README.md`](../patches/freetype2/README.md) |
 
-The canonical list is always [`patches/lynx/series`](../patches/lynx/series); update this summary whenever the series changes. Compiler-config patches for the Habitat-synced `third_party/lynx/build` checkout are kept separately in [`patches/lynx-buildroot/`](../patches/lynx-buildroot/) and applied by the SDK build script after `hab sync`.
+Each directory's `series` file is the single source of truth for active patches;
+see [`patches/AGENTS.md`](../patches/AGENTS.md) for split/merge boundaries,
+stable numbering, formatting, and upstream tracking conventions.
 
 ## Prebuilt SDK Delivery & CI
 
-`scripts/lynx-sdk-tag.sh` computes a content-addressed SDK tag (`lynx-sdk-<lynx_sha8>-<patches_sha8>`) from `third_party/lynx` HEAD plus `patches/lynx/` and `patches/lynx-buildroot/` series and all listed patches.
+`scripts/lynx-sdk-tag.sh` computes a content-addressed SDK tag (`lynx-sdk-<lynx_sha8>-<patches_sha8>`) from `third_party/lynx` HEAD plus every patch directory's `series` and listed patches (`patches/lynx/`, `patches/lynx-buildroot/`, `patches/skia/`, `patches/freetype2/`).
 
-- On changes to `third_party/lynx`, `patches/lynx/`, or `patches/lynx-buildroot/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
+- On changes to `third_party/lynx` or any active patch series under `patches/`, GitHub Actions ([`.github/workflows/build-lynx-sdk.yml`](../.github/workflows/build-lynx-sdk.yml)) builds and publishes prebuilt SDK archives to GitHub Releases.
 - `crates/lynx-build-support/src/sdk.rs` is the single source of truth for the pinned `DEFAULT_SDK_TAG` and release SHA-256 checksums for all desktop runtimes, `lynx-cssc` host compilers, and the Android runtime. `lynx-host`, `lynx-css-build`, `xtask`, and `examples/android` (via `cargo xtask fetch-sdk`) all resolve and fetch through it.
 - Inside this repository, `.cargo/config.toml` sets `LYNX_CACHE_DIR` to `.deps` so all build scripts share one `.deps/lynx-sdk/<TAG>/` cache. Standalone crates.io applications default to Cargo's `$OUT_DIR/lynx-sdk/<TAG>/` and can optionally set `LYNX_CACHE_DIR` to share one cache across multiple crates or projects. Set `LYNX_SDK_NO_AUTO_FETCH=1` or `LYNX_OFFLINE=1` / `CARGO_NET_OFFLINE=1` to disable network access, or override individual artifacts with `LYNX_DYLIB_PATH`, `LYNX_ICU_DATA_PATH`, and `LYNX_CSSC`.
 - `scripts/check-architecture.sh` enforces crate dependency boundaries (run as part of `scripts/verify.sh`), and `crates/lynx-renderer-sys/tests/header_layout.rs` compiles a C probe against `include/lynx_renderer.h` to catch Rust FFI layout/constant drift.
