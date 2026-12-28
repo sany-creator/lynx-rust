@@ -198,3 +198,29 @@ traits in optional crates (similar to `raw-window-handle`):
   must go through the [public API review](architecture.md#public-api-review)
   before landing.
 
+## Per-window software / hardware rendering selection
+
+**Status: proposed TODO.** Add a backend-agnostic rendering preference on
+`WindowConfig` (e.g., `Auto`, `Software`, `Hardware`) so callers can select
+CPU software rendering or GPU rendering per window instead of relying on
+platform-specific environment variables (`LYNX_LINUX_RENDERER`).
+
+- **Planned scope:** Wire the option into Linux's existing EGL / software
+  selection, add a `lynx_windowless_renderer` software window path on macOS,
+  and define fallback vs `Unsupported` semantics for Windows (software-only)
+  and Android (native `LynxView`). Requires a
+  [public API review](architecture.md#public-api-review).
+- **Potential conflicts with SPA multi-window rendering:**
+  - **Single LynxEngine tree with mixed backends:** A single LynxEngine / Clay
+    tree currently binds `enable_software_rendering`, `Rasterizer` and
+    `RasterCache` at the `Shell`/`Engine` level; supporting mixed CPU and GPU
+    windows under one tree requires per-window `Rasterizer`/`RasterCache`
+    isolation and backend-agnostic `ImageResource` handling (avoiding
+    GPU-only `SkImage` textures bound to a single `GrDirectContext`).
+  - **Process-wide GPU initialization:** Mixing CPU and GPU windows in the same
+    process still triggers platform GPU driver initialization (and transient
+    driver memory overhead on macOS Metal) as soon as any GPU window opens.
+  - **Multi-`LynxView` portal alternative:** Using one `LynxView` per window
+    avoids engine-side backend decoupling, but requires page runtimes to route
+    portal subtrees, stylesheets and window lifecycle across multiple
+    `DomBridge`/`Host` instances.
