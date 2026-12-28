@@ -48,13 +48,6 @@ pub fn launch_with_config(config: WindowConfig, app: DioxusApp) -> ! {
 pub mod __private {
     pub use crate::runtime::mount_handler;
     pub use lynx_renderer;
-    #[cfg(not(target_arch = "wasm32"))]
-    pub use lynx_renderer::{HostId, Renderer, RendererApi, sys};
-
-    /// Reports a mount failure that occurs behind a C ABI that can only return a null handle.
-    pub fn report_mount_error(symbol: &str, err: &lynx_renderer::Error) {
-        eprintln!("[lynx-dioxus] export `{symbol}` failed to mount: {err}");
-    }
 }
 
 /// Exports native C entry points (on non-wasm targets) or `lynx_wasm_*` guest entry points
@@ -79,83 +72,14 @@ pub mod __private {
 /// ```
 #[macro_export]
 macro_rules! export {
-    ($app:path) => {
-        $crate::export!(
-            $app,
-            options = $crate::MountOptions::default(),
-            mount = lynx_dioxus_mount,
-            destroy = lynx_dioxus_destroy
+    ($($args:tt)*) => {
+        $crate::__private::lynx_renderer::__export_dsl!(
+            $crate::__private::mount_handler,
+            $crate::MountOptions::default(),
+            lynx_dioxus_mount,
+            lynx_dioxus_destroy;
+            $($args)*
         );
-    };
-    ($app:path, options = $options:expr $(,)?) => {
-        $crate::export!(
-            $app,
-            options = $options,
-            mount = lynx_dioxus_mount,
-            destroy = lynx_dioxus_destroy
-        );
-    };
-    ($app:path, mount = $mount_sym:ident, destroy = $destroy_sym:ident $(,)?) => {
-        $crate::export!(
-            $app,
-            options = $crate::MountOptions::default(),
-            mount = $mount_sym,
-            destroy = $destroy_sym
-        );
-    };
-    (
-        $app:path,
-        options = $options:expr,
-        mount = $mount_sym:ident,
-        destroy = $destroy_sym:ident $(,)?
-    ) => {
-        #[cfg(not(target_arch = "wasm32"))]
-        #[allow(unsafe_code)]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $mount_sym(
-            host_token: u64,
-            get_api: $crate::__private::sys::LynxRendererGetApiFn,
-        ) -> *mut ::std::ffi::c_void {
-            let Some(host) = $crate::__private::HostId::new(host_token) else {
-                return ::std::ptr::null_mut();
-            };
-            let Ok(api) = (unsafe { $crate::__private::RendererApi::from_get_api(get_api) }) else {
-                return ::std::ptr::null_mut();
-            };
-            match $crate::mount_with_options(&api, host, $app, $options) {
-                Ok(renderer) => ::std::boxed::Box::into_raw(::std::boxed::Box::new(renderer))
-                    .cast::<::std::ffi::c_void>(),
-                Err(err) => {
-                    $crate::__private::report_mount_error(stringify!($mount_sym), &err);
-                    ::std::ptr::null_mut()
-                }
-            }
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        #[allow(unsafe_code)]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $destroy_sym(renderer_ptr: *mut ::std::ffi::c_void) {
-            if renderer_ptr.is_null() {
-                return;
-            }
-            let renderer = unsafe {
-                ::std::boxed::Box::from_raw(
-                    renderer_ptr.cast::<$crate::__private::Renderer<$crate::DioxusHandler>>(),
-                )
-            };
-            let _ = renderer.destroy();
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        #[allow(unsafe_code)]
-        mod __lynx_dioxus_wasm_exports {
-            use super::*;
-
-            $crate::__private::lynx_renderer::export_wasm_guest!(|ctx, dispatcher| {
-                $crate::__private::mount_handler(ctx, dispatcher, $app, $options)
-            });
-        }
     };
 }
 

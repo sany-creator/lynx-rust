@@ -409,3 +409,58 @@ fn context_input_value_stop_propagation_and_bridge_post() {
 
     renderer.destroy().unwrap();
 }
+
+mod exported_apps {
+    use lynx_leptos::{html::*, prelude::*};
+
+    fn exported_root() -> impl IntoView {
+        let prefix = use_context::<String>().unwrap_or_else(|| "default:".to_owned());
+        p().child(format!("{prefix}ready"))
+    }
+
+    fn custom_options() -> MountOptions {
+        MountOptions::default()
+            .with_css(".card { color: #111; }")
+            .with_context("custom:".to_owned())
+    }
+
+    lynx_leptos::export!(exported_root);
+    lynx_leptos::export!(
+        exported_root,
+        options = custom_options(),
+        mount = test_leptos_custom_mount,
+        destroy = test_leptos_custom_destroy
+    );
+}
+
+#[test]
+fn export_macro_mounts_and_destroys_native_c_entry_points() {
+    let host = MockHost::new();
+    let get_api = MockHost::get_api_fn();
+
+    // Null host token returns null; null destroy handle is a safe no-op.
+    unsafe {
+        assert!(exported_apps::lynx_leptos_mount(0, get_api).is_null());
+        exported_apps::lynx_leptos_destroy(std::ptr::null_mut());
+    }
+
+    let handle = unsafe { exported_apps::lynx_leptos_mount(host.id().get(), get_api) };
+    assert!(!handle.is_null());
+    let snap = host.snapshot().unwrap();
+    assert_eq!(
+        snap.children[0].children[0].raw_text.as_deref(),
+        Some("default:ready")
+    );
+    unsafe { exported_apps::lynx_leptos_destroy(handle) };
+
+    let host2 = MockHost::new();
+    let handle2 = unsafe { exported_apps::test_leptos_custom_mount(host2.id().get(), get_api) };
+    assert!(!handle2.is_null());
+    assert_eq!(host2.style_sheets().len(), 1);
+    let snap2 = host2.snapshot().unwrap();
+    assert_eq!(
+        snap2.children[0].children[0].raw_text.as_deref(),
+        Some("custom:ready")
+    );
+    unsafe { exported_apps::test_leptos_custom_destroy(handle2) };
+}

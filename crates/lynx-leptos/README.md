@@ -39,3 +39,19 @@ fn main() {
     lynx_leptos::launch(counter);
 }
 ```
+
+## Export Dynamic Artifact (`wasm32` / Native `cdylib`)
+
+Export standard `lynx_wasm_*` guest entry points on `wasm32`, or C entry points (`lynx_leptos_mount` / `lynx_leptos_destroy`) on native targets without writing any `unsafe` in your app crate:
+
+```rust
+#![deny(unsafe_code)]
+
+mod app;
+
+lynx_leptos::export!(app::root);
+// Or with MountOptions:
+// lynx_leptos::export!(app::root, options = app::mount_options());
+```
+
+Build Wasm guests with `--release` (`cargo build --lib --target wasm32-unknown-unknown --release`). In debug builds, upstream `reactive_graph` diagnostic warnings (such as reading a signal outside a tracking scope) call `web_sys::console::warn_1`, which traps inside non-browser Wasm hosts like `lynx-wasm`.
