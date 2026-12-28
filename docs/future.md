@@ -98,6 +98,55 @@ Use concrete examples to decide:
 
 These questions do not reserve ABI names or commit the project to a new API.
 
+### Proposed unification: `wasm32` as a `lynx-host` backend
+
+**Status: proposed plan.** Keep the native platform layer and the Wasm guest
+environment consistent by treating `wasm32` as a fifth `lynx-host` backend
+alongside macOS, Linux, Windows and Android. Applications can then share a
+single `fn main()` entry point (`lynx_host::run_window`, `HostApp`,
+`WindowConfig`, `WindowHandle`, `HostCapabilities` and `#![forbid(unsafe_code)]`)
+across native and Wasm targets without `cdylib` splits, `#[cfg(target_arch = "wasm32")]`
+guards or per-DSL `export!` macros.
+
+- **Cross-platform `Mountable` and static Wasm exports (`lynx-renderer`):**
+  Unify `Mountable` around `mount_handler(self, ctx, dispatcher)` on both native
+  and `wasm32`. Move the 8 `lynx_wasm_*` ABI exports directly into
+  `lynx-renderer`'s `wasm32` guest module backed by a guest registration slot so
+  ordinary `[[bin]]` crates export them automatically when linking
+  `lynx-renderer`.
+- **`wasm32` host backend (`lynx-host`):** Add a `#[cfg(target_arch = "wasm32")]`
+  backend with zero OS windowing dependencies and skip native SDK fetching in
+  `build.rs`. Change `run_window` and DSL `launch` helpers from `-> !` to
+  `-> ()` so `fn main()` registers the root `Mountable` (and `WindowConfig`) and
+  returns cleanly to the host. Expose granted features via `HostCapabilities`
+  (starting with single-window mount and in-place `WindowHandle::replace`,
+  returning `Status::Unsupported` for ungranted capabilities such as
+  `MULTI_WINDOW`, `OVERLAY`, `SNAPSHOT` or `HEADLESS`).
+- **Host startup sequence (`lynx-wasm`):** After instantiating a guest and
+  checking `lynx_wasm_abi_version()`, invoke the standard compiler-exported
+  `main(0, 0)` (when present) before `lynx_wasm_mount(root_sign)`. Treating
+  `main` as optional preserves compatibility with existing v1 macro-exported
+  `.wasm` guests during migration.
+- **Zero-macro DSL runtimes (`lynx-dioxus`, `lynx-leptos`, future DSLs):**
+  Remove `#[cfg(not(target_arch = "wasm32"))]` from `DioxusApp`, `LeptosApp`
+  and `launch*`, and retire per-DSL `export!` macros once migrated. Any new DSL
+  implementing `Mountable` automatically runs on macOS, Linux, Windows, Android
+  and Wasm.
+
+Open items before implementation:
+
+- **Release/LTO export regression tests:** Add CI coverage verifying that
+  `[[bin]]` Wasm builds under `--release` and `lto = "fat"` reliably export both
+  `main` and all `lynx_wasm_*` symbols from `lynx-renderer`.
+- **Advisory `WindowConfig` delivery:** Decide whether Phase 1 keeps
+  `WindowConfig` guest-local or adds a capability-gated Wasm export/import so
+  standalone Wasm hosts can apply title and initial size hints while embedded
+  hosts ignore them.
+- **Breaking-change review:** Changing `run_window` / `launch` from `!` to `()`
+  and reshaping `Mountable` require a
+  [public API review](architecture.md#public-api-review) and a documented
+  migration note.
+
 ## Host window focus / activation API
 
 **Status: proposed TODO.** Add a best-effort `focus` / `activate` method on
