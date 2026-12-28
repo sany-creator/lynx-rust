@@ -1224,3 +1224,69 @@ unsafe extern "C" fn task_trampoline<H, F>(
         }
     }
 }
+
+#[doc(hidden)]
+pub mod __native_export {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    use crate::{Context, Dispatcher, Error, Handler, HostId, RendererApi, sys};
+
+    struct BoxedRenderer {
+        destroy: Box<dyn FnOnce()>,
+    }
+
+    /// Mounts a handler behind the opaque C ABI handle returned by [`crate::export_handler!`].
+    ///
+    /// # Safety
+    ///
+    /// `get_api` must satisfy the `include/lynx_renderer.h` contract required by
+    /// [`RendererApi::from_get_api`].
+    pub unsafe fn mount<H, F>(
+        symbol: &str,
+        host_token: u64,
+        get_api: sys::LynxRendererGetApiFn,
+        init: F,
+    ) -> *mut c_void
+    where
+        H: Handler,
+        F: FnOnce(&mut Context, Dispatcher<H>) -> Result<H, Error> + Send + 'static,
+    {
+        let Some(host) = HostId::new(host_token) else {
+            return ptr::null_mut();
+        };
+        // SAFETY: Forwarded caller obligation.
+        let Ok(api) = (unsafe { RendererApi::from_get_api(get_api) }) else {
+            return ptr::null_mut();
+        };
+        match api.create_renderer(host, init) {
+            Ok(renderer) => {
+                let boxed = Box::new(BoxedRenderer {
+                    destroy: Box::new(move || {
+                        let _ = renderer.destroy();
+                    }),
+                });
+                Box::into_raw(boxed).cast::<c_void>()
+            }
+            Err(err) => {
+                eprintln!("[lynx-renderer] export `{symbol}` failed to mount: {err}");
+                ptr::null_mut()
+            }
+        }
+    }
+
+    /// Destroys a handle previously returned by [`mount`]. Null is a safe no-op.
+    ///
+    /// # Safety
+    ///
+    /// `renderer_ptr` must be either null or a live handle returned by [`mount`] that has not
+    /// already been destroyed.
+    pub unsafe fn destroy(renderer_ptr: *mut c_void) {
+        if renderer_ptr.is_null() {
+            return;
+        }
+        // SAFETY: Forwarded caller obligation.
+        let boxed = unsafe { Box::from_raw(renderer_ptr.cast::<BoxedRenderer>()) };
+        (boxed.destroy)();
+    }
+}

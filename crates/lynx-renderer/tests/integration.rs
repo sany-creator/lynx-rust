@@ -990,3 +990,74 @@ fn reentrant_native_events_are_queued_and_delivered() {
 
     renderer.destroy().unwrap();
 }
+
+mod exported_handlers {
+    use lynx_renderer::{Context, Dispatcher, Error, Event, Handler, Status};
+
+    struct StaticBanner;
+
+    impl Handler for StaticBanner {
+        fn on_event(&mut self, _ctx: &mut Context, _event: Event<'_>) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    fn mount_banner(
+        ctx: &mut Context,
+        _dispatcher: Dispatcher<StaticBanner>,
+        label: &str,
+    ) -> Result<StaticBanner, Error> {
+        let text = ctx.create_element("text")?;
+        let raw = ctx.create_raw_text(label)?;
+        ctx.append_child(text, raw)?;
+        ctx.append_child(ctx.root(), text)?;
+        ctx.flush()?;
+        Ok(StaticBanner)
+    }
+
+    lynx_renderer::export_handler!(|ctx, dispatcher| mount_banner(ctx, dispatcher, "default"));
+    lynx_renderer::export_handler!(
+        mount = test_renderer_custom_mount,
+        destroy = test_renderer_custom_destroy,
+        |ctx, dispatcher| mount_banner(ctx, dispatcher, "custom")
+    );
+    lynx_renderer::export_handler!(
+        mount = test_renderer_failing_mount,
+        destroy = test_renderer_failing_destroy,
+        |_ctx, _dispatcher| -> Result<StaticBanner, Error> {
+            Err(Error::new(Status::InvalidOperation, "expected mount error"))
+        }
+    );
+}
+
+#[test]
+fn export_handler_macro_mounts_and_destroys_native_c_entry_points() {
+    let host = MockHost::new();
+    let get_api = MockHost::get_api_fn();
+
+    unsafe {
+        assert!(exported_handlers::lynx_renderer_mount(0, get_api).is_null());
+        exported_handlers::lynx_renderer_destroy(std::ptr::null_mut());
+        assert!(exported_handlers::test_renderer_failing_mount(host.id().get(), get_api).is_null());
+    }
+
+    let handle = unsafe { exported_handlers::lynx_renderer_mount(host.id().get(), get_api) };
+    assert!(!handle.is_null());
+    let snap = host.snapshot().unwrap();
+    assert_eq!(
+        snap.children[0].children[0].raw_text.as_deref(),
+        Some("default")
+    );
+    unsafe { exported_handlers::lynx_renderer_destroy(handle) };
+
+    let host2 = MockHost::new();
+    let handle2 =
+        unsafe { exported_handlers::test_renderer_custom_mount(host2.id().get(), get_api) };
+    assert!(!handle2.is_null());
+    let snap2 = host2.snapshot().unwrap();
+    assert_eq!(
+        snap2.children[0].children[0].raw_text.as_deref(),
+        Some("custom")
+    );
+    unsafe { exported_handlers::test_renderer_custom_destroy(handle2) };
+}

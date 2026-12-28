@@ -62,12 +62,38 @@ where
 pub mod __private {
     pub use crate::runtime::mount_handler;
     pub use lynx_renderer;
-    #[cfg(not(target_arch = "wasm32"))]
-    pub use lynx_renderer::{HostId, Renderer, RendererApi, sys};
+}
 
-    pub fn report_mount_error(symbol: &str, err: &lynx_renderer::Error) {
-        eprintln!("[lynx-leptos] export `{symbol}` failed to mount: {err}");
-    }
+/// Exports native C entry points (on non-wasm targets) or `lynx_wasm_*` guest entry points
+/// (on `wasm32`) for a Leptos root view without exposing any FFI or `unsafe` code to the app crate.
+///
+/// # Examples
+///
+/// Default entry points (`lynx_leptos_mount` / `lynx_leptos_destroy` on native, `lynx_wasm_*` on wasm32):
+/// ```ignore
+/// lynx_leptos::export!(app::root);
+/// ```
+///
+/// With custom [`MountOptions`] (e.g. precompiled Lynx CSS fragments):
+/// ```ignore
+/// lynx_leptos::export!(app::root, options = app::mount_options());
+/// ```
+///
+/// Custom native symbol names (for hosting multiple apps in one dynamic library):
+/// ```ignore
+/// lynx_leptos::export!(app::root, mount = my_app_mount, destroy = my_app_destroy);
+/// ```
+#[macro_export]
+macro_rules! export {
+    ($($args:tt)*) => {
+        $crate::__private::lynx_renderer::__export_dsl!(
+            $crate::__private::mount_handler,
+            $crate::MountOptions::default(),
+            lynx_leptos_mount,
+            lynx_leptos_destroy;
+            $($args)*
+        );
+    };
 }
 
 pub mod prelude {
