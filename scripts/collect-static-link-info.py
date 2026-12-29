@@ -472,7 +472,7 @@ def parse_macos(
                 raise CollectError(
                     f"macOS framework search path `{framework_dir}` is not supported in a static SDK manifest"
                 )
-            if token in {"-lazy_library", "-lazy_framework"} or token.startswith("-lazy_"):
+            if token in {"-lazy_library", "-lazy_framework"} or token.startswith("-lazy"):
                 raise CollectError(
                     f"macOS lazy framework/library option {token!r} is not supported in a static SDK manifest"
                 )

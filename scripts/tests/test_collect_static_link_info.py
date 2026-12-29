@@ -115,6 +115,7 @@ class CollectorTests(unittest.TestCase):
             ["-Xlinker", "-lazy_framework", "-Xlinker", "Metal"],
             ["-Xlinker", "-lazy_library", "-Xlinker", "foo"],
             ["-Xlinker", "-lazy-foo"],
+            ["-lazy-lfoo"],
         ):
             with self.assertRaises(collector.CollectError):
                 collector.parse_macos({"libs": [], "ldflags": ldflags}, dynamic_lib=None)

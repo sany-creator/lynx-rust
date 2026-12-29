@@ -335,7 +335,7 @@ fn static_desktop_runtime_spec(target_os: &str, target_arch: &str) -> Result<Ass
             pinned_sha256: None,
         }),
         _ => Err(format!(
-            "unsupported static Lynx SDK target `{target_os}-{target_arch}`; set LYNX_STATIC_LIB to provide a custom static archive"
+            "unsupported static Lynx SDK target `{target_os}-{target_arch}` (supported: macos-arm64, macos-x86_64, linux-x86_64, linux-arm64, windows-x64)"
         )),
     }
 }
