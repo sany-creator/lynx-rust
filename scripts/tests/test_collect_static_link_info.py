@@ -110,6 +110,15 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(collector.CollectError):
                 collector.parse_macos(variables, dynamic_lib=None)
 
+    def test_macos_xlinker_lazy_flags_fail_closed(self):
+        for ldflags in (
+            ["-Xlinker", "-lazy_framework", "-Xlinker", "Metal"],
+            ["-Xlinker", "-lazy_library", "-Xlinker", "foo"],
+            ["-Xlinker", "-lazy-foo"],
+        ):
+            with self.assertRaises(collector.CollectError):
+                collector.parse_macos({"libs": [], "ldflags": ldflags}, dynamic_lib=None)
+
     def test_macos_split_library_search_path_is_ignored(self):
         variables = {"libs": ["-L", "."], "ldflags": []}
         link, _, _ = collector.parse_macos(variables, dynamic_lib=None)

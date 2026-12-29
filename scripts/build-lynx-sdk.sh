@@ -503,7 +503,7 @@ EOF
   local deployment_target
   deployment_target="$(mac_effective_deployment_target "$target_arch" "${LYNX_MACOS_DEPLOYMENT_TARGET:-}")"
   local sdk_version="${LYNX_MACOS_SDK_VERSION:-}"
-  if [[ -z "$sdk_version" ]] && ! sdk_version="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null)"; then
+  if [[ -z "$sdk_version" ]] && ! sdk_version="$(xcrun --sdk "$sdk_path" --show-sdk-version 2>/dev/null)"; then
     printf 'Failed to determine macOS SDK version via xcrun\n' >&2
     exit 1
   fi

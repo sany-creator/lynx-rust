@@ -280,7 +280,7 @@ fetch_host_cssc() {
   asset="lynx-cssc-${host_id}.tar.gz"
   dst="$STAGE_ROOT/$slot"
 
-  if (( ! FORCE )) && [[ -f "$dst/$binary" ]]; then
+  if (( ! FORCE )) && [[ -f "$dst/$binary" && -f "$dst/manifest.json" ]]; then
     printf '==> Cached host %s already present: %s\n' "$binary" "$dst"
     return 0
   fi

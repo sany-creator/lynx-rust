@@ -428,15 +428,18 @@ def parse_macos(
                 if i + 1 >= len(tokens):
                     raise CollectError("missing argument after -Xlinker")
                 argument = tokens[i + 1]
+                if (
+                    argument in {"-weak_framework", "-lazy_framework", "-lazy_library"}
+                    or argument.startswith("-lazy")
+                ):
+                    raise CollectError(
+                        f"macOS {argument} is not supported in a static SDK manifest"
+                    )
                 if argument.startswith("-l"):
                     add_lib(normalize_lib_name(argument))
                     ignored.extend(tokens[i : i + 2])
                     i += 2
                     continue
-                if argument in {"-weak_framework", "-lazy_framework", "-lazy_library"}:
-                    raise CollectError(
-                        f"macOS {argument} is not supported in a static SDK manifest"
-                    )
                 if argument == "-framework":
                     if i + 3 < len(tokens) and tokens[i + 2] == "-Xlinker":
                         add_fw(tokens[i + 3])

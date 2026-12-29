@@ -81,11 +81,13 @@ fn static_link_library_name(target_os: &str, archive_name: &str) -> Result<Strin
                 format!("static SDK archive must be named `lib<name>.a`: {archive_name}")
             })?
     };
-    if stem.is_empty()
-        || !stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.'))
-    {
+    let mut bytes = stem.bytes();
+    let valid_first = bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    let valid_rest =
+        bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.'));
+    if !valid_first || !valid_rest || matches!(stem, "." | "..") {
         return Err(format!(
             "static SDK archive name contains unsupported characters: {archive_name}"
         ));
