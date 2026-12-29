@@ -497,7 +497,7 @@ fn show_window(window: &NSWindow, focusable: bool) {
 
 struct WindowInner {
     window_id: u64,
-    dylib: LynxApi,
+    lynx_api: LynxApi,
     window: Option<Retained<NSWindow>>,
     sheet_parent: Option<Retained<NSWindow>>,
     presentation: WindowPresentation,
@@ -542,13 +542,13 @@ impl LynxWindowController {
         mtm: MainThreadMarker,
         window_id: u64,
         config: WindowConfig,
-        dylib: LynxApi,
+        lynx_api: LynxApi,
         page: BoxedMountable,
     ) -> Result<Retained<Self>, Error> {
         let this = mtm.alloc::<Self>().set_ivars(WindowIvars {
             inner: RefCell::new(WindowInner {
                 window_id,
-                dylib,
+                lynx_api,
                 window: None,
                 sheet_parent: None,
                 presentation: config.presentation,
@@ -669,7 +669,7 @@ impl LynxWindowController {
         let mut inner = self.ivars().inner.borrow_mut();
         inner.scale = scale;
 
-        let builder = unsafe { (inner.dylib.view_builder_create)() };
+        let builder = unsafe { (inner.lynx_api.view_builder_create)() };
         if builder.is_null() {
             return Err(Error::new(
                 Status::HostError,
@@ -677,7 +677,7 @@ impl LynxWindowController {
             ));
         }
 
-        if let Some(set_icu) = inner.dylib.view_builder_set_icu_data_path
+        if let Some(set_icu) = inner.lynx_api.view_builder_set_icu_data_path
             && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
             && let Some(icu_str) = icu_path.to_str()
             && let Ok(c_icu) = CString::new(icu_str)
@@ -691,31 +691,31 @@ impl LynxWindowController {
         let h = config.height as f32;
         let s = scale as f32;
         unsafe {
-            (inner.dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
-            (inner.dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
-            (inner.dylib.view_builder_set_parent)(
+            (inner.lynx_api.view_builder_set_screen_size)(builder, &w, &h, &s);
+            (inner.lynx_api.view_builder_set_frame)(builder, &x, &y, &w, &h);
+            (inner.lynx_api.view_builder_set_parent)(
                 builder,
                 Retained::as_ptr(&content_view) as *mut c_void,
             );
-            (inner.dylib.view_builder_set_enable_js_runtime)(builder, false);
+            (inner.lynx_api.view_builder_set_enable_js_runtime)(builder, false);
         }
 
         let view = {
             // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
             // of `lynx_view_create`; the guard releases the host's initial refcount right after.
             let _attached_fetcher = inner
-                .dylib
+                .lynx_api
                 .resource_fetcher
                 .attach_to_builder(builder.cast());
-            unsafe { (inner.dylib.view_create)(builder, std::ptr::null_mut()) }
+            unsafe { (inner.lynx_api.view_create)(builder, std::ptr::null_mut()) }
         };
-        unsafe { (inner.dylib.view_builder_release)(builder) };
+        unsafe { (inner.lynx_api.view_builder_release)(builder) };
         if view.is_null() {
             return Err(Error::new(Status::HostError, "lynx_view_create failed"));
         }
         inner.lynx_view = view;
 
-        let host_token = unsafe { (inner.dylib.view_register_native_renderer_host)(view) };
+        let host_token = unsafe { (inner.lynx_api.view_register_native_renderer_host)(view) };
         let Some(host_id) = HostId::new(host_token) else {
             return Err(Error::new(
                 Status::HostError,
@@ -724,7 +724,7 @@ impl LynxWindowController {
         };
         inner.host_token = host_token;
 
-        let api = unsafe { RendererApi::from_get_api(inner.dylib.renderer_get_api) }?;
+        let api = unsafe { RendererApi::from_get_api(inner.lynx_api.renderer_get_api) }?;
         let mut host = Host::from_api(api, host_id);
         host.mount_erased(page)?;
         inner.host = Some(host);
@@ -749,10 +749,10 @@ impl LynxWindowController {
         let mut defer_reveal = false;
         if sheet_parent.is_none()
             && let (Some(client_create), Some(get_ud), Some(bind_frame_timing), Some(add_client)) = (
-                inner.dylib.view_client_create,
-                inner.dylib.view_client_get_user_data,
-                inner.dylib.view_client_bind_on_frame_timing,
-                inner.dylib.view_add_client,
+                inner.lynx_api.view_client_create,
+                inner.lynx_api.view_client_get_user_data,
+                inner.lynx_api.view_client_bind_on_frame_timing,
+                inner.lynx_api.view_add_client,
             )
         {
             let _ = CLIENT_GET_USER_DATA.set(get_ud);
@@ -883,8 +883,8 @@ impl LynxWindowController {
         let h = size.height as f32;
         let s = inner.scale as f32;
         let view = inner.lynx_view;
-        let update_metrics = inner.dylib.view_update_screen_metrics_v2;
-        let set_frame = inner.dylib.view_set_frame;
+        let update_metrics = inner.lynx_api.view_update_screen_metrics_v2;
+        let set_frame = inner.lynx_api.view_set_frame;
         drop(inner);
 
         unsafe {
@@ -910,10 +910,10 @@ impl LynxWindowController {
         }
         let token = inner.host_token;
         inner.host_token = 0;
-        let unregister = inner.dylib.view_unregister_native_renderer_host;
-        let remove_client = inner.dylib.view_remove_client;
-        let release_client = inner.dylib.view_client_release;
-        let release = inner.dylib.view_release;
+        let unregister = inner.lynx_api.view_unregister_native_renderer_host;
+        let remove_client = inner.lynx_api.view_remove_client;
+        let release_client = inner.lynx_api.view_client_release;
+        let release = inner.lynx_api.view_release;
         let window = inner.window.take();
         let sheet_parent = inner.sheet_parent.take();
         let on_close = inner.on_close.take();
@@ -963,7 +963,7 @@ impl LynxWindowController {
 }
 
 struct MacPlatformApp {
-    dylib: LynxApi,
+    lynx_api: LynxApi,
 }
 
 fn dispatch_on_main(work: Box<dyn FnOnce(MainThreadMarker) + Send + 'static>) {
@@ -990,23 +990,23 @@ impl PlatformApp for MacPlatformApp {
             .union(HostCapabilities::OVERLAY)
             .union(HostCapabilities::NON_ACTIVATING)
             .union(HostCapabilities::MULTI_WINDOW);
-        if self.dylib.view_take_snapshot.is_some() {
+        if self.lynx_api.view_take_snapshot.is_some() {
             caps = caps.union(HostCapabilities::SNAPSHOT);
         }
         caps
     }
 
     fn open(&self, id: u64, config: WindowConfig, page: BoxedMountable) -> Result<(), Error> {
-        let dylib = self.dylib;
+        let lynx_api = self.lynx_api;
         if let Some(mtm) = MainThreadMarker::new() {
-            let controller = LynxWindowController::open(mtm, id, config, dylib, page)?;
+            let controller = LynxWindowController::open(mtm, id, config, lynx_api, page)?;
             MAC_WINDOWS.with(|map| {
                 map.borrow_mut().insert(id, controller);
             });
             return Ok(());
         }
         dispatch_on_main(Box::new(move |mtm| {
-            match LynxWindowController::open(mtm, id, config, dylib, page) {
+            match LynxWindowController::open(mtm, id, config, lynx_api, page) {
                 Ok(controller) => {
                     MAC_WINDOWS.with(|map| {
                         map.borrow_mut().insert(id, controller);
@@ -1081,7 +1081,7 @@ impl PlatformApp for MacPlatformApp {
         max_height: usize,
         callback: SnapshotCallback,
     ) {
-        let Some(take_snapshot) = self.dylib.view_take_snapshot else {
+        let Some(take_snapshot) = self.lynx_api.view_take_snapshot else {
             callback(Err(Error::new(
                 Status::Unsupported,
                 "lynx_view_take_snapshot is not exported by LynxEngine",
@@ -1264,9 +1264,9 @@ pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
 
 fn run_inner(startup: StartupFn) -> ! {
     let mtm = MainThreadMarker::new().expect("lynx_host::run must be called on the main thread");
-    let dylib = LynxApi::load();
+    let lynx_api = LynxApi::load();
 
-    let host_app = HostApp::new(Arc::new(MacPlatformApp { dylib }));
+    let host_app = HostApp::new(Arc::new(MacPlatformApp { lynx_api }));
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
@@ -1359,7 +1359,7 @@ pub(crate) fn render_headless(
     scale: f32,
     page: BoxedMountable,
 ) -> Result<HeadlessFrame, Error> {
-    let dylib = LynxApi::load();
+    let lynx_api = LynxApi::load();
     let (
         Some(set_windowless),
         Some(wl_create),
@@ -1369,13 +1369,13 @@ pub(crate) fn render_headless(
         Some(wl_run_task),
         Some(wl_release),
     ) = (
-        dylib.view_builder_set_windowless_renderer,
-        dylib.windowless_create,
-        dylib.windowless_get_user_data,
-        dylib.windowless_bind_software_present_v2,
-        dylib.windowless_bind_post_task,
-        dylib.windowless_run_task,
-        dylib.windowless_release,
+        lynx_api.view_builder_set_windowless_renderer,
+        lynx_api.windowless_create,
+        lynx_api.windowless_get_user_data,
+        lynx_api.windowless_bind_software_present_v2,
+        lynx_api.windowless_bind_post_task,
+        lynx_api.windowless_run_task,
+        lynx_api.windowless_release,
     )
     else {
         return Err(Error::new(
@@ -1409,7 +1409,7 @@ pub(crate) fn render_headless(
         wl_bind_post(wl, headless_post_task);
     }
 
-    let builder = unsafe { (dylib.view_builder_create)() };
+    let builder = unsafe { (lynx_api.view_builder_create)() };
     if builder.is_null() {
         unsafe { wl_release(wl) };
         return Err(Error::new(
@@ -1423,10 +1423,10 @@ pub(crate) fn render_headless(
     let w = width as f32;
     let h = height as f32;
     unsafe {
-        (dylib.view_builder_set_screen_size)(builder, &w, &h, &scale);
-        (dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
-        (dylib.view_builder_set_enable_js_runtime)(builder, false);
-        if let Some(set_icu) = dylib.view_builder_set_icu_data_path
+        (lynx_api.view_builder_set_screen_size)(builder, &w, &h, &scale);
+        (lynx_api.view_builder_set_frame)(builder, &x, &y, &w, &h);
+        (lynx_api.view_builder_set_enable_js_runtime)(builder, false);
+        if let Some(set_icu) = lynx_api.view_builder_set_icu_data_path
             && let Some(icu_path) = resolve_icu_data_path(None)
             && let Some(s) = icu_path.to_str()
             && let Ok(c_icu) = CString::new(s)
@@ -1436,8 +1436,8 @@ pub(crate) fn render_headless(
         set_windowless(builder, wl);
     }
 
-    let view = unsafe { (dylib.view_create)(builder, std::ptr::null_mut()) };
-    unsafe { (dylib.view_builder_release)(builder) };
+    let view = unsafe { (lynx_api.view_create)(builder, std::ptr::null_mut()) };
+    unsafe { (lynx_api.view_builder_release)(builder) };
     if view.is_null() {
         unsafe { wl_release(wl) };
         return Err(Error::new(
@@ -1446,10 +1446,10 @@ pub(crate) fn render_headless(
         ));
     }
 
-    let token = unsafe { (dylib.view_register_native_renderer_host)(view) };
+    let token = unsafe { (lynx_api.view_register_native_renderer_host)(view) };
     if token == 0 {
         unsafe {
-            (dylib.view_release)(view);
+            (lynx_api.view_release)(view);
             wl_release(wl);
         }
         return Err(Error::new(
@@ -1458,7 +1458,7 @@ pub(crate) fn render_headless(
         ));
     }
 
-    let api = unsafe { RendererApi::from_get_api(dylib.renderer_get_api) }?;
+    let api = unsafe { RendererApi::from_get_api(lynx_api.renderer_get_api) }?;
     let host_id =
         HostId::new(token).ok_or_else(|| Error::new(Status::HostError, "invalid host"))?;
     let mut host = Host::from_api(api, host_id);
@@ -1506,8 +1506,8 @@ pub(crate) fn render_headless(
 
     drop(host);
     unsafe {
-        let _ = (dylib.view_unregister_native_renderer_host)(view, token);
-        (dylib.view_release)(view);
+        let _ = (lynx_api.view_unregister_native_renderer_host)(view, token);
+        (lynx_api.view_release)(view);
         wl_release(wl);
     }
 

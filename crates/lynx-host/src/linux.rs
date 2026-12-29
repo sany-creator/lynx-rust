@@ -540,7 +540,7 @@ impl LynxApi {
                 static_api::lynx_log_set_minimum_level(min_level);
             });
 
-            let dylib = Self {
+            let lynx_api = Self {
                 renderer_get_api: static_api::lynx_renderer_get_api,
                 view_builder_create: static_api::lynx_view_builder_create,
                 view_builder_release: static_api::lynx_view_builder_release,
@@ -626,9 +626,9 @@ impl LynxApi {
                     static_api::lynx_windowless_renderer_send_key_event,
                 resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::load(),
             };
-            let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
+            let _ = RENDERER_GET_USER_DATA.set(lynx_api.windowless_renderer_get_user_data);
             vsync::load();
-            dylib
+            lynx_api
         }
     }
 }
@@ -1207,7 +1207,7 @@ struct MountedLynxView {
 
 #[allow(clippy::too_many_arguments)]
 fn create_windowless_host(
-    dylib: &LynxApi,
+    lynx_api: &LynxApi,
     window: Option<&Arc<Window>>,
     tasks: &TaskQueue,
     proxy: &EventLoopProxy<LinuxEvent>,
@@ -1219,7 +1219,7 @@ fn create_windowless_host(
     scale: f64,
     page: BoxedMountable,
 ) -> Result<MountedLynxView, Error> {
-    let api = unsafe { RendererApi::from_get_api(dylib.renderer_get_api) }?;
+    let api = unsafe { RendererApi::from_get_api(lynx_api.renderer_get_api) }?;
     let gl = egl.is_some();
     let shared = Arc::new(WindowShared {
         wayland_gl_window: window
@@ -1246,7 +1246,7 @@ fn create_windowless_host(
 
     let user_data = Arc::into_raw(Arc::clone(&shared)) as *mut c_void;
     let windowless_renderer = unsafe {
-        (dylib.windowless_renderer_create_with_finalizer)(
+        (lynx_api.windowless_renderer_create_with_finalizer)(
             if gl {
                 K_RENDERER_TYPE_GL_DIRECT
             } else {
@@ -1268,77 +1268,81 @@ fn create_windowless_host(
         if gl {
             // SAFETY (logical): `gl` is only true when `egl` was created, which requires all
             // five `bind_on_gl_*` symbols to be present, so these `expect`s never fire.
-            (dylib
+            (lynx_api
                 .windowless_renderer_bind_on_gl_make_current
                 .expect("bind_on_gl_make_current present"))(
                 windowless_renderer,
                 on_gl_make_current,
             );
-            (dylib
+            (lynx_api
                 .windowless_renderer_bind_on_gl_clear_current
                 .expect("bind_on_gl_clear_current present"))(
                 windowless_renderer,
                 on_gl_clear_current,
             );
-            (dylib
+            (lynx_api
                 .windowless_renderer_bind_on_gl_present
                 .expect("bind_on_gl_present present"))(
                 windowless_renderer, on_gl_present
             );
-            (dylib
+            (lynx_api
                 .windowless_renderer_bind_on_gl_create_fbo
                 .expect("bind_on_gl_create_fbo present"))(
                 windowless_renderer, on_gl_create_fbo
             );
-            (dylib
+            (lynx_api
                 .windowless_renderer_bind_on_gl_proc_resolver
                 .expect("bind_on_gl_proc_resolver present"))(
                 windowless_renderer,
                 on_gl_proc_resolver,
             );
-        } else if let Some(bind_v2) = dylib.windowless_renderer_bind_on_software_present_v2 {
+        } else if let Some(bind_v2) = lynx_api.windowless_renderer_bind_on_software_present_v2 {
             bind_v2(windowless_renderer, on_software_present_v2);
         } else {
-            (dylib.windowless_renderer_bind_on_software_present)(
+            (lynx_api.windowless_renderer_bind_on_software_present)(
                 windowless_renderer,
                 on_software_present,
             );
         }
-        (dylib.windowless_renderer_bind_on_post_task)(windowless_renderer, on_renderer_post_task);
-        if let Some(bind_cursor) = dylib.windowless_renderer_bind_activate_system_cursor {
+        (lynx_api.windowless_renderer_bind_on_post_task)(
+            windowless_renderer,
+            on_renderer_post_task,
+        );
+        if let Some(bind_cursor) = lynx_api.windowless_renderer_bind_activate_system_cursor {
             bind_cursor(windowless_renderer, on_activate_system_cursor);
         }
-        if let Some(bind_get_clipboard) = dylib.windowless_renderer_bind_get_clipboard_data {
+        if let Some(bind_get_clipboard) = lynx_api.windowless_renderer_bind_get_clipboard_data {
             bind_get_clipboard(windowless_renderer, on_get_clipboard_data);
         }
-        if let Some(bind_set_clipboard) = dylib.windowless_renderer_bind_set_clipboard_data {
+        if let Some(bind_set_clipboard) = lynx_api.windowless_renderer_bind_set_clipboard_data {
             bind_set_clipboard(windowless_renderer, on_set_clipboard_data);
         }
-        if let Some(bind_show_text_input) = dylib.windowless_renderer_bind_show_text_input {
+        if let Some(bind_show_text_input) = lynx_api.windowless_renderer_bind_show_text_input {
             bind_show_text_input(windowless_renderer, on_show_text_input);
         }
-        if let Some(bind_update_caret) = dylib.windowless_renderer_bind_update_caret_position {
+        if let Some(bind_update_caret) = lynx_api.windowless_renderer_bind_update_caret_position {
             bind_update_caret(windowless_renderer, on_update_caret_position);
         }
-        if let Some(bind_cursor_pos) = dylib.windowless_renderer_bind_set_cursor_position {
+        if let Some(bind_cursor_pos) = lynx_api.windowless_renderer_bind_set_cursor_position {
             bind_cursor_pos(windowless_renderer, on_set_cursor_position);
         }
-        if let Some(bind_editable_transform) = dylib.windowless_renderer_bind_set_editable_transform
+        if let Some(bind_editable_transform) =
+            lynx_api.windowless_renderer_bind_set_editable_transform
         {
             bind_editable_transform(windowless_renderer, on_set_editable_transform);
         }
     }
 
-    let builder = unsafe { (dylib.view_builder_create)() };
+    let builder = unsafe { (lynx_api.view_builder_create)() };
     if builder.is_null() {
-        unsafe { (dylib.windowless_renderer_release)(windowless_renderer) };
+        unsafe { (lynx_api.windowless_renderer_release)(windowless_renderer) };
         return Err(Error::new(
             Status::HostError,
             "lynx_view_builder_create failed",
         ));
     }
 
-    if let Some(set_icu) = dylib.view_builder_set_icu_data_path
+    if let Some(set_icu) = lynx_api.view_builder_set_icu_data_path
         && let Some(icu_path) = resolve_icu_data_path(config.icu_data_path.as_deref())
         && let Some(icu_str) = icu_path.to_str()
         && let Ok(c_icu) = CString::new(icu_str)
@@ -1348,7 +1352,7 @@ fn create_windowless_host(
 
     let effective_bg = resolved_background_color(config.background_color, config.transparent);
     if let Some(bg) = effective_bg
-        && let Some(set_bg) = dylib.view_builder_set_default_background_color
+        && let Some(set_bg) = lynx_api.view_builder_set_default_background_color
     {
         unsafe { set_bg(builder, bg) };
     }
@@ -1359,30 +1363,30 @@ fn create_windowless_host(
     let h = logical_h as f32;
     let s = scale as f32;
     unsafe {
-        (dylib.view_builder_set_screen_size)(builder, &w, &h, &s);
-        (dylib.view_builder_set_frame)(builder, &x, &y, &w, &h);
-        (dylib.view_builder_set_windowless_renderer)(builder, windowless_renderer);
-        (dylib.view_builder_set_enable_js_runtime)(builder, false);
+        (lynx_api.view_builder_set_screen_size)(builder, &w, &h, &s);
+        (lynx_api.view_builder_set_frame)(builder, &x, &y, &w, &h);
+        (lynx_api.view_builder_set_windowless_renderer)(builder, windowless_renderer);
+        (lynx_api.view_builder_set_enable_js_runtime)(builder, false);
     }
 
     vsync::attach(builder, id, proxy);
     let lynx_view = {
         // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
         // of `lynx_view_create`; the guard releases the host's initial refcount right after.
-        let _attached_fetcher = dylib.resource_fetcher.attach_to_builder(builder.cast());
-        unsafe { (dylib.view_create)(builder, std::ptr::null_mut()) }
+        let _attached_fetcher = lynx_api.resource_fetcher.attach_to_builder(builder.cast());
+        unsafe { (lynx_api.view_create)(builder, std::ptr::null_mut()) }
     };
-    unsafe { (dylib.view_builder_release)(builder) };
+    unsafe { (lynx_api.view_builder_release)(builder) };
     if lynx_view.is_null() {
-        unsafe { (dylib.windowless_renderer_release)(windowless_renderer) };
+        unsafe { (lynx_api.windowless_renderer_release)(windowless_renderer) };
         return Err(Error::new(Status::HostError, "lynx_view_create failed"));
     }
 
-    let host_token = unsafe { (dylib.view_register_native_renderer_host)(lynx_view) };
+    let host_token = unsafe { (lynx_api.view_register_native_renderer_host)(lynx_view) };
     let Some(host_id_token) = HostId::new(host_token) else {
         unsafe {
-            (dylib.view_release)(lynx_view);
-            (dylib.windowless_renderer_release)(windowless_renderer);
+            (lynx_api.view_release)(lynx_view);
+            (lynx_api.windowless_renderer_release)(windowless_renderer);
         }
         return Err(Error::new(
             Status::HostError,
@@ -1394,9 +1398,9 @@ fn create_windowless_host(
     if let Err(err) = host.mount_erased(page) {
         drop(host);
         unsafe {
-            let _ = (dylib.view_unregister_native_renderer_host)(lynx_view, host_token);
-            (dylib.view_release)(lynx_view);
-            (dylib.windowless_renderer_release)(windowless_renderer);
+            let _ = (lynx_api.view_unregister_native_renderer_host)(lynx_view, host_token);
+            (lynx_api.view_release)(lynx_view);
+            (lynx_api.windowless_renderer_release)(windowless_renderer);
         }
         return Err(err);
     }
@@ -1452,7 +1456,7 @@ impl LinuxWindow {
 
     fn teardown(
         self,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         mut session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
     ) {
         let view = self.view;
@@ -1460,9 +1464,10 @@ impl LinuxWindow {
         // Clear the root while Clay's ShadowNodeOwner and the native surface are alive.
         drop(view.host);
         unsafe {
-            let _ = (dylib.view_unregister_native_renderer_host)(view.lynx_view, view.host_token);
-            (dylib.view_release)(view.lynx_view);
-            (dylib.windowless_renderer_release)(view.windowless_renderer);
+            let _ =
+                (lynx_api.view_unregister_native_renderer_host)(view.lynx_view, view.host_token);
+            (lynx_api.view_release)(view.lynx_view);
+            (lynx_api.windowless_renderer_release)(view.windowless_renderer);
         }
         if let Some(egl) = view.shared.egl.as_deref() {
             egl.destroy();
@@ -1529,26 +1534,26 @@ impl MountedLynxView {
         }
     }
 
-    fn ensure_pointer_added(&mut self, dylib: &LynxApi) {
+    fn ensure_pointer_added(&mut self, lynx_api: &LynxApi) {
         if self.pointer_added || self.windowless_renderer.is_null() {
             return;
         }
         self.pointer_added = true;
         let mut ev = self.make_pointer_event(K_POINTER_PHASE_ADD);
         ev.buttons = 0;
-        self.send_pointer(dylib, ev);
+        self.send_pointer(lynx_api, ev);
     }
 
-    fn send_pointer(&self, dylib: &LynxApi, mut ev: LynxPointerEvent) {
+    fn send_pointer(&self, lynx_api: &LynxApi, mut ev: LynxPointerEvent) {
         if self.windowless_renderer.is_null() {
             return;
         }
         unsafe {
-            (dylib.windowless_renderer_send_pointer_event)(self.windowless_renderer, &mut ev)
+            (lynx_api.windowless_renderer_send_pointer_event)(self.windowless_renderer, &mut ev)
         };
     }
 
-    fn update_metrics(&self, dylib: &LynxApi, logical_w: f64, logical_h: f64) {
+    fn update_metrics(&self, lynx_api: &LynxApi, logical_w: f64, logical_h: f64) {
         if self.lynx_view.is_null() || logical_w <= 0.0 || logical_h <= 0.0 {
             return;
         }
@@ -1564,8 +1569,8 @@ impl MountedLynxView {
         let lh = logical_h as f32;
         let sf = s as f32;
         unsafe {
-            (dylib.view_update_screen_metrics_v2)(self.lynx_view, lw, lh, sf);
-            (dylib.view_set_frame)(self.lynx_view, &x, &y, &lw, &lh);
+            (lynx_api.view_update_screen_metrics_v2)(self.lynx_view, lw, lh, sf);
+            (lynx_api.view_set_frame)(self.lynx_view, &x, &y, &lw, &lh);
         }
     }
 
@@ -1578,17 +1583,17 @@ impl MountedLynxView {
         })
     }
 
-    fn pointer_left(&mut self, dylib: &LynxApi) {
+    fn pointer_left(&mut self, lynx_api: &LynxApi) {
         if self.pointer_added && self.pressed_buttons == 0 {
             self.pointer_added = false;
-            self.send_pointer(dylib, self.make_pointer_event(K_POINTER_PHASE_REMOVE));
+            self.send_pointer(lynx_api, self.make_pointer_event(K_POINTER_PHASE_REMOVE));
         }
     }
 
-    fn pointer_moved(&mut self, dylib: &LynxApi, x: f64, y: f64) {
+    fn pointer_moved(&mut self, lynx_api: &LynxApi, x: f64, y: f64) {
         self.cursor_pos = (x, y);
-        self.ensure_pointer_added(dylib);
-        self.send_pointer(dylib, self.make_pointer_event(self.motion_phase()));
+        self.ensure_pointer_added(lynx_api);
+        self.send_pointer(lynx_api, self.make_pointer_event(self.motion_phase()));
     }
 
     fn motion_phase(&self) -> c_int {
@@ -1599,38 +1604,38 @@ impl MountedLynxView {
         }
     }
 
-    fn pointer_button(&mut self, dylib: &LynxApi, mask: i64, pressed: bool) {
+    fn pointer_button(&mut self, lynx_api: &LynxApi, mask: i64, pressed: bool) {
         if mask == 0 {
             return;
         }
-        self.ensure_pointer_added(dylib);
+        self.ensure_pointer_added(lynx_api);
         let phase = update_mouse_buttons(&mut self.pressed_buttons, mask, pressed);
-        self.send_pointer(dylib, self.make_pointer_event(phase));
+        self.send_pointer(lynx_api, self.make_pointer_event(phase));
     }
 
     /// Dispatches a Clay scroll pointer event using Clay's positive-down/right convention.
-    fn scroll(&mut self, dylib: &LynxApi, dx: f64, dy: f64, precise: bool) {
-        self.ensure_pointer_added(dylib);
+    fn scroll(&mut self, lynx_api: &LynxApi, dx: f64, dy: f64, precise: bool) {
+        self.ensure_pointer_added(lynx_api);
         let mut ev = self.make_pointer_event(self.motion_phase());
         ev.signal_kind = K_POINTER_SIGNAL_KIND_SCROLL;
         ev.scroll_delta_x = dx;
         ev.scroll_delta_y = dy;
         ev.is_precise_scroll = usize::from(precise);
-        self.send_pointer(dylib, ev);
+        self.send_pointer(lynx_api, ev);
     }
 
-    fn layer_key(&self, dylib: &LynxApi, input: Input) {
+    fn layer_key(&self, lynx_api: &LynxApi, input: Input) {
         use crate::WindowInput;
         if self.text_requested {
             let renderer = self.windowless_renderer;
             match &input {
                 Input::Window(WindowInput::Text(text)) => {
-                    dispatch_synthesized_text(dylib, renderer, text)
+                    dispatch_synthesized_text(lynx_api, renderer, text)
                 }
                 Input::Window(WindowInput::Ctrl('v')) => {
                     let text = read_clipboard_text(&self.shared);
                     if !text.is_empty() {
-                        dispatch_synthesized_text(dylib, renderer, &text);
+                        dispatch_synthesized_text(lynx_api, renderer, &text);
                     }
                 }
                 _ => {
@@ -1639,7 +1644,7 @@ impl MountedLynxView {
                         for key in [&mut down, &mut up] {
                             key.physical = map_physical_key(PhysicalKey::Code(physical));
                             key.logical = map_logical_key(&Key::Named(logical));
-                            unsafe { (dylib.windowless_renderer_send_key_event)(renderer, key) };
+                            unsafe { (lynx_api.windowless_renderer_send_key_event)(renderer, key) };
                         }
                     }
                 }
@@ -1654,27 +1659,27 @@ impl MountedLynxView {
 
     fn handle_layer_input(
         &mut self,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         input: crate::linux_layer_shell::LayerShellInput,
     ) {
         use crate::linux_layer_shell::LayerShellInput;
         match input {
             LayerShellInput::Keyboard { event, .. } => {
-                self.layer_key(dylib, event);
+                self.layer_key(lynx_api, event);
             }
             LayerShellInput::Enter { x, y, .. } => {
                 self.cursor_pos = (x * self.scale, y * self.scale);
-                self.ensure_pointer_added(dylib);
+                self.ensure_pointer_added(lynx_api);
             }
-            LayerShellInput::Leave { .. } => self.pointer_left(dylib),
+            LayerShellInput::Leave { .. } => self.pointer_left(lynx_api),
             LayerShellInput::Motion { x, y, .. } => {
-                self.pointer_moved(dylib, x * self.scale, y * self.scale)
+                self.pointer_moved(lynx_api, x * self.scale, y * self.scale)
             }
             LayerShellInput::Button {
                 button_mask,
                 pressed,
                 ..
-            } => self.pointer_button(dylib, button_mask, pressed),
+            } => self.pointer_button(lynx_api, button_mask, pressed),
             LayerShellInput::Scroll {
                 dx, dy, precise, ..
             } => {
@@ -1690,7 +1695,7 @@ impl MountedLynxView {
                         * (SCROLL_LINE_PIXELS
                             / crate::linux_layer_shell::WAYLAND_WHEEL_DETENT_UNITS)
                 };
-                self.scroll(dylib, dx * clay_scale, dy * clay_scale, precise)
+                self.scroll(lynx_api, dx * clay_scale, dy * clay_scale, precise)
             }
         }
     }
@@ -1819,10 +1824,10 @@ impl LayerShellWindow {
         Ok(())
     }
 
-    fn resume_presentation(&mut self, view: &mut MountedLynxView, dylib: &LynxApi) {
+    fn resume_presentation(&mut self, view: &mut MountedLynxView, lynx_api: &LynxApi) {
         if view.shared.egl.is_none() {
             view.update_metrics(
-                dylib,
+                lynx_api,
                 self.surface.logical_width,
                 self.surface.logical_height,
             );
@@ -1838,12 +1843,12 @@ impl LayerShellWindow {
         view.revealed = true;
         self.mapped = true;
         view.update_metrics(
-            dylib,
+            lynx_api,
             self.surface.logical_width,
             self.surface.logical_height,
         );
         // A new wl_surface needs a buffer even if Clay skips unchanged metrics.
-        if let Some(redraw) = dylib.windowless_renderer_request_redraw {
+        if let Some(redraw) = lynx_api.windowless_renderer_request_redraw {
             // SAFETY: the mounted view owns the renderer on this platform thread.
             if !unsafe { redraw(view.windowless_renderer) } {
                 eprintln!("[lynx-host] overlay redraw request rejected");
@@ -1854,7 +1859,7 @@ impl LayerShellWindow {
     fn set_visible(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
         visible: bool,
     ) {
@@ -1877,7 +1882,7 @@ impl LayerShellWindow {
                     return;
                 }
             }
-            self.resume_presentation(view, dylib);
+            self.resume_presentation(view, lynx_api);
         } else {
             let mut unmapped = false;
             if let Ok(mut allowed) = view.shared.gl_present_allowed.lock() {
@@ -1902,7 +1907,7 @@ impl LayerShellWindow {
     fn request_resize(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         width: f64,
         height: f64,
     ) {
@@ -1912,13 +1917,13 @@ impl LayerShellWindow {
             return;
         }
         self.surface.set_size_and_commit(width, height);
-        view.update_metrics(dylib, width, height);
+        view.update_metrics(lynx_api, width, height);
     }
 
     fn apply_configure(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         width: u32,
         height: u32,
     ) {
@@ -1934,10 +1939,10 @@ impl LayerShellWindow {
         }
         self.surface.logical_width = lw;
         self.surface.logical_height = lh;
-        view.update_metrics(dylib, lw, lh);
+        view.update_metrics(lynx_api, lw, lh);
     }
 
-    fn apply_scale(&mut self, view: &mut MountedLynxView, dylib: &LynxApi, factor: i32) {
+    fn apply_scale(&mut self, view: &mut MountedLynxView, lynx_api: &LynxApi, factor: i32) {
         let next = factor.max(1);
         if next == self.surface.scale {
             return;
@@ -1945,7 +1950,7 @@ impl LayerShellWindow {
         self.surface.set_buffer_scale(next);
         view.scale = next as f64;
         view.update_metrics(
-            dylib,
+            lynx_api,
             self.surface.logical_width,
             self.surface.logical_height,
         );
@@ -1957,12 +1962,18 @@ struct WinitWindow {
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
 }
 
-fn gl_symbols_present(dylib: &LynxApi) -> bool {
-    dylib.windowless_renderer_bind_on_gl_make_current.is_some()
-        && dylib.windowless_renderer_bind_on_gl_clear_current.is_some()
-        && dylib.windowless_renderer_bind_on_gl_present.is_some()
-        && dylib.windowless_renderer_bind_on_gl_create_fbo.is_some()
-        && dylib.windowless_renderer_bind_on_gl_proc_resolver.is_some()
+fn gl_symbols_present(lynx_api: &LynxApi) -> bool {
+    lynx_api
+        .windowless_renderer_bind_on_gl_make_current
+        .is_some()
+        && lynx_api
+            .windowless_renderer_bind_on_gl_clear_current
+            .is_some()
+        && lynx_api.windowless_renderer_bind_on_gl_present.is_some()
+        && lynx_api.windowless_renderer_bind_on_gl_create_fbo.is_some()
+        && lynx_api
+            .windowless_renderer_bind_on_gl_proc_resolver
+            .is_some()
 }
 
 fn linux_capabilities(transparent_supported: bool, overlay_supported: bool) -> HostCapabilities {
@@ -1993,7 +2004,7 @@ impl WinitWindow {
     fn handle_resize(
         &self,
         view: &mut MountedLynxView,
-        dylib: &LynxApi,
+        lynx_api: &LynxApi,
         size: PhysicalSize<u32>,
         scale: f64,
     ) {
@@ -2002,7 +2013,7 @@ impl WinitWindow {
         }
         view.scale = if scale > 0.0 { scale } else { 1.0 };
         let size = size.to_logical::<f64>(view.scale);
-        view.update_metrics(dylib, size.width, size.height);
+        view.update_metrics(lynx_api, size.width, size.height);
         self.window.request_redraw();
     }
 
@@ -2151,7 +2162,7 @@ impl PlatformApp for LinuxPlatformApp {
 type StartupFn = Box<dyn FnOnce(&HostApp)>;
 
 struct LinuxDesktopApp {
-    dylib: LynxApi,
+    lynx_api: LynxApi,
     host_app: HostApp,
     startup: Option<StartupFn>,
     startup_completed: bool,
@@ -2168,12 +2179,12 @@ struct LinuxDesktopApp {
 }
 
 fn select_egl(
-    dylib: &LynxApi,
+    lynx_api: &LynxApi,
     create: impl FnOnce() -> Result<crate::linux_egl::EglWindow, String>,
 ) -> Option<Arc<crate::linux_egl::EglWindow>> {
     use crate::linux_egl::{RendererMode, configured_renderer_mode};
     let mode = configured_renderer_mode();
-    if mode == RendererMode::ForceSoftware || !gl_symbols_present(dylib) {
+    if mode == RendererMode::ForceSoftware || !gl_symbols_present(lynx_api) {
         return None;
     }
     match create() {
@@ -2216,7 +2227,7 @@ impl LinuxDesktopApp {
         let phys_w = (surface.logical_width * scale).round().max(1.0) as u32;
         let phys_h = (surface.logical_height * scale).round().max(1.0) as u32;
 
-        let egl = select_egl(&self.dylib, || {
+        let egl = select_egl(&self.lynx_api, || {
             crate::linux_egl::EglWindow::from_wayland_handles(
                 surface.wl_display_ptr,
                 surface.wl_surface_ptr,
@@ -2272,7 +2283,7 @@ impl LinuxDesktopApp {
             WindowBackend::LayerShell(_) => None,
         };
         let view = create_windowless_host(
-            &self.dylib,
+            &self.lynx_api,
             window,
             &self.tasks,
             &self.proxy,
@@ -2367,7 +2378,7 @@ impl LinuxDesktopApp {
             config.height
         };
 
-        let egl = select_egl(&self.dylib, || {
+        let egl = select_egl(&self.lynx_api, || {
             crate::linux_egl::EglWindow::new(
                 &window,
                 inner_size.width.max(1),
@@ -2435,7 +2446,7 @@ impl LinuxDesktopApp {
                 self.last_focused_host_id = self.winit_to_host.values().copied().max();
             }
         }
-        win.teardown(&self.dylib, self.layer_shell.as_mut());
+        win.teardown(&self.lynx_api, self.layer_shell.as_mut());
         if self.startup_completed && self.windows.is_empty() {
             event_loop.exit();
         }
@@ -2447,7 +2458,7 @@ impl LinuxDesktopApp {
         windows.sort_by_key(|(id, win)| (win.winit().is_some(), Reverse(*id)));
         self.winit_to_host.clear();
         for (_, win) in windows {
-            win.teardown(&self.dylib, self.layer_shell.as_mut());
+            win.teardown(&self.lynx_api, self.layer_shell.as_mut());
         }
         self.layer_shell.take();
     }
@@ -2456,7 +2467,7 @@ impl LinuxDesktopApp {
         let Some(outcome) = self.layer_shell.as_mut().map(|s| s.dispatch()) else {
             return;
         };
-        let dylib = self.dylib;
+        let lynx_api = self.lynx_api;
         for host_id in outcome.frames {
             if let Some(win) = self.windows.get_mut(&host_id) {
                 win.view.clock.tick(true);
@@ -2469,7 +2480,7 @@ impl LinuxDesktopApp {
                 backend: WindowBackend::LayerShell(layer),
             }) = self.windows.get_mut(&id)
             {
-                layer.apply_scale(view, &dylib, factor);
+                layer.apply_scale(view, &lynx_api, factor);
             }
         }
         for cfg in outcome.configures {
@@ -2478,7 +2489,7 @@ impl LinuxDesktopApp {
                 backend: WindowBackend::LayerShell(layer),
             }) = self.windows.get_mut(&cfg.host_id)
             {
-                layer.apply_configure(view, &dylib, cfg.width, cfg.height);
+                layer.apply_configure(view, &lynx_api, cfg.width, cfg.height);
             }
         }
         for input in outcome.inputs {
@@ -2491,7 +2502,7 @@ impl LinuxDesktopApp {
                 | crate::linux_layer_shell::LayerShellInput::Scroll { host_id, .. } => host_id,
             };
             if let Some(win) = self.windows.get_mut(&host_id) {
-                win.view.handle_layer_input(&dylib, input);
+                win.view.handle_layer_input(&lynx_api, input);
             }
         }
         for host_id in outcome.closed {
@@ -2554,7 +2565,7 @@ impl LinuxDesktopApp {
             return;
         }
         if view.desired_visible {
-            win.resume_presentation(view, &self.dylib);
+            win.resume_presentation(view, &self.lynx_api);
         }
     }
 
@@ -2595,7 +2606,7 @@ impl LinuxDesktopApp {
                             WindowBackend::Winit(win) => win.set_visible(view, visible),
                             WindowBackend::LayerShell(layer) => layer.set_visible(
                                 view,
-                                &self.dylib,
+                                &self.lynx_api,
                                 self.layer_shell.as_mut(),
                                 visible,
                             ),
@@ -2614,7 +2625,7 @@ impl LinuxDesktopApp {
                                     .request_inner_size(LogicalSize::new(width, height));
                             }
                             WindowBackend::LayerShell(layer) => {
-                                layer.request_resize(view, &self.dylib, width, height);
+                                layer.request_resize(view, &self.lynx_api, width, height);
                                 if let Some(session) = self.layer_shell.as_ref() {
                                     session.flush();
                                 }
@@ -2646,7 +2657,7 @@ impl LinuxDesktopApp {
             };
             match scheduled.kind {
                 TaskKind::GlobalUi(task) => {
-                    if let Some(run_ui) = self.dylib.windowless_run_ui_task {
+                    if let Some(run_ui) = self.lynx_api.windowless_run_ui_task {
                         unsafe {
                             let _ = run_ui(task);
                         }
@@ -2655,7 +2666,7 @@ impl LinuxDesktopApp {
                 TaskKind::Renderer { host_id, task } => {
                     if let Some(win) = self.windows.get(&host_id) {
                         unsafe {
-                            (self.dylib.windowless_renderer_run_task)(
+                            (self.lynx_api.windowless_renderer_run_task)(
                                 win.view.windowless_renderer,
                                 task,
                             )
@@ -2805,7 +2816,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
         let Some(&host_id) = self.winit_to_host.get(&window_id) else {
             return;
         };
-        let dylib = self.dylib;
+        let lynx_api = self.lynx_api;
 
         let Some(LinuxWindow {
             view,
@@ -2819,7 +2830,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             if let crate::WindowInput::Text(text) = &input
                 && (view.text_requested || matches!(event, WindowEvent::Ime(Ime::Commit(_))))
             {
-                dispatch_synthesized_text(&dylib, view.windowless_renderer, text);
+                dispatch_synthesized_text(&lynx_api, view.windowless_renderer, text);
                 edited = true;
             }
             if let Some(callback) = &view.on_input {
@@ -2843,19 +2854,19 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             WindowEvent::ModifiersChanged(modifiers) => view.modifiers = modifiers.state(),
 
             WindowEvent::Resized(size) => {
-                win.handle_resize(view, &dylib, size, win.window.scale_factor())
+                win.handle_resize(view, &lynx_api, size, win.window.scale_factor())
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                win.handle_resize(view, &dylib, win.window.inner_size(), scale_factor)
+                win.handle_resize(view, &lynx_api, win.window.inner_size(), scale_factor)
             }
             WindowEvent::RedrawRequested if view.revealed => {
                 view.clock.tick(true);
                 win.present_frame(view);
             }
-            WindowEvent::CursorEntered { .. } => view.ensure_pointer_added(&dylib),
-            WindowEvent::CursorLeft { .. } => view.pointer_left(&dylib),
+            WindowEvent::CursorEntered { .. } => view.ensure_pointer_added(&lynx_api),
+            WindowEvent::CursorLeft { .. } => view.pointer_left(&lynx_api),
             WindowEvent::CursorMoved { position, .. } => {
-                view.pointer_moved(&dylib, position.x, position.y)
+                view.pointer_moved(&lynx_api, position.x, position.y)
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let mask = match button {
@@ -2868,16 +2879,16 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     MouseButton::Other(_) => 0,
                 };
 
-                view.pointer_button(&dylib, mask, state == ElementState::Pressed);
+                view.pointer_button(&lynx_api, mask, state == ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 MouseScrollDelta::LineDelta(x, y) => view.scroll(
-                    &dylib,
+                    &lynx_api,
                     -(x as f64) * SCROLL_LINE_PIXELS * view.scale,
                     -(y as f64) * SCROLL_LINE_PIXELS * view.scale,
                     false,
                 ),
-                MouseScrollDelta::PixelDelta(pos) => view.scroll(&dylib, -pos.x, -pos.y, true),
+                MouseScrollDelta::PixelDelta(pos) => view.scroll(&lynx_api, -pos.x, -pos.y, true),
             },
             WindowEvent::KeyboardInput { event, .. } => {
                 let consumed = consume_editor_key(
@@ -2888,11 +2899,11 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
                     edited,
                 );
                 if !consumed {
-                    dispatch_key_event(&dylib, view.windowless_renderer, &event)
+                    dispatch_key_event(&lynx_api, view.windowless_renderer, &event)
                 }
             }
             WindowEvent::Touch(touch) => {
-                view.send_pointer(&dylib, make_touch_pointer_event(&touch))
+                view.send_pointer(&lynx_api, make_touch_pointer_event(&touch))
             }
             _ => {}
         }
@@ -2907,7 +2918,7 @@ impl ApplicationHandler<LinuxEvent> for LinuxDesktopApp {
             && let Some((id, input)) = session.repeat_key(Instant::now())
             && let Some(win) = self.windows.get_mut(&id)
         {
-            win.view.layer_key(&self.dylib, input);
+            win.view.layer_key(&self.lynx_api, input);
         }
         self.new_windows.clear();
         self.drain_commands(event_loop);
@@ -3008,7 +3019,7 @@ fn window_input(
 }
 
 fn dispatch_key_event(
-    dylib: &LynxApi,
+    lynx_api: &LynxApi,
     renderer: *mut LynxWindowlessRendererOpaque,
     event: &KeyEvent,
 ) {
@@ -3038,7 +3049,7 @@ fn dispatch_key_event(
         character: char_cstr.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
         synthesized: false,
     };
-    unsafe { (dylib.windowless_renderer_send_key_event)(renderer, &mut key_ev) };
+    unsafe { (lynx_api.windowless_renderer_send_key_event)(renderer, &mut key_ev) };
 }
 
 fn map_physical_key(key: PhysicalKey) -> u64 {
@@ -3221,7 +3232,7 @@ fn make_synthesized_key_events(character: *const c_char) -> (LynxKeyEvent, LynxK
 }
 
 fn dispatch_synthesized_text(
-    dylib: &LynxApi,
+    lynx_api: &LynxApi,
     renderer: *mut LynxWindowlessRendererOpaque,
     text: &str,
 ) {
@@ -3233,8 +3244,8 @@ fn dispatch_synthesized_text(
     };
     let (mut down, mut up) = make_synthesized_key_events(c_text.as_ptr());
     unsafe {
-        (dylib.windowless_renderer_send_key_event)(renderer, &mut down);
-        (dylib.windowless_renderer_send_key_event)(renderer, &mut up);
+        (lynx_api.windowless_renderer_send_key_event)(renderer, &mut down);
+        (lynx_api.windowless_renderer_send_key_event)(renderer, &mut up);
     }
 }
 
@@ -3292,7 +3303,7 @@ pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
 }
 
 fn run_inner(startup: StartupFn) -> ! {
-    let dylib = LynxApi::load();
+    let lynx_api = LynxApi::load();
     // First use in the view waits for the same thread-safe static if font
     // initialization is still in flight.
     let _ = std::thread::Builder::new()
@@ -3313,7 +3324,7 @@ fn run_inner(startup: StartupFn) -> ! {
         proxy: proxy.clone(),
     }));
 
-    if let Some(set_global_runner) = dylib.windowless_set_global_ui_task_runner {
+    if let Some(set_global_runner) = lynx_api.windowless_set_global_ui_task_runner {
         let cfg = LynxWindowlessUiTaskRunnerConfig {
             struct_size: std::mem::size_of::<LynxWindowlessUiTaskRunnerConfig>(),
             user_data: (global_ui_ctx as *const GlobalUiTaskContext as *mut GlobalUiTaskContext)
@@ -3329,7 +3340,7 @@ fn run_inner(startup: StartupFn) -> ! {
         }
     }
 
-    let transparent_supported = gl_symbols_present(&dylib) && crate::linux_egl::is_available();
+    let transparent_supported = gl_symbols_present(&lynx_api) && crate::linux_egl::is_available();
     let overlay_supported = crate::linux_layer_shell::probe_available(transparent_supported);
     let host_app = HostApp::new(Arc::new(LinuxPlatformApp {
         proxy: proxy.clone(),
@@ -3339,7 +3350,7 @@ fn run_inner(startup: StartupFn) -> ! {
     }));
 
     let mut app = LinuxDesktopApp {
-        dylib,
+        lynx_api,
         host_app,
         startup: Some(startup),
         startup_completed: false,
