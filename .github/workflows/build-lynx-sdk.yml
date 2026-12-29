@@ -16,6 +16,7 @@ on:
       - patches/freetype2/series
       - patches/freetype2/*.patch
       - scripts/build-lynx-sdk.sh
+      - scripts/collect-static-link-info.py
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh
       - android/hab.lock
@@ -115,22 +116,27 @@ jobs:
 
           if [[ "$FORCE_REBUILD" != "true" ]]; then
             if grep -qx 'lynx-sdk-macos-arm64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-sdk-static-macos-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-arm64.tar.gz' <<<"$existing_assets"; then
               want_macos=false
             fi
             if grep -qx 'lynx-sdk-macos-x86_64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-sdk-static-macos-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-x86_64.tar.gz' <<<"$existing_assets"; then
               want_macos_x86_64=false
             fi
             if grep -qx 'lynx-sdk-linux-x86_64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-sdk-static-linux-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-x86_64.tar.gz' <<<"$existing_assets"; then
               want_linux=false
             fi
             if grep -qx 'lynx-sdk-linux-arm64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-sdk-static-linux-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-arm64.tar.gz' <<<"$existing_assets"; then
               want_linux_arm64=false
             fi
             if grep -qx 'lynx-sdk-windows-x64.tar.gz' <<<"$existing_assets" &&
+                grep -qx 'lynx-sdk-static-windows-x64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-windows-x64.tar.gz' <<<"$existing_assets"; then
               want_windows=false
             fi
@@ -194,6 +200,7 @@ jobs:
           name: lynx-sdk-macos-arm64
           path: |
             dist/lynx-sdk-macos-arm64.tar.gz
+            dist/lynx-sdk-static-macos-arm64.tar.gz
             dist/lynx-cssc-macos-arm64.tar.gz
           retention-days: 1
 
@@ -244,6 +251,7 @@ jobs:
           name: lynx-sdk-macos-x86_64
           path: |
             dist/lynx-sdk-macos-x86_64.tar.gz
+            dist/lynx-sdk-static-macos-x86_64.tar.gz
             dist/lynx-cssc-macos-x86_64.tar.gz
           retention-days: 1
 
@@ -275,7 +283,7 @@ jobs:
         run: git submodule update --init --depth 1 third_party/lynx
 
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev llvm-18-linker-tools
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -302,6 +310,7 @@ jobs:
           name: lynx-sdk-linux-x86_64
           path: |
             dist/lynx-sdk-linux-x86_64.tar.gz
+            dist/lynx-sdk-static-linux-x86_64.tar.gz
             dist/lynx-cssc-linux-x86_64.tar.gz
           retention-days: 1
 
@@ -321,7 +330,7 @@ jobs:
         run: git submodule update --init --depth 1 third_party/lynx
 
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev gperf
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev gperf llvm-18-linker-tools
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -348,6 +357,7 @@ jobs:
           name: lynx-sdk-linux-arm64
           path: |
             dist/lynx-sdk-linux-arm64.tar.gz
+            dist/lynx-sdk-static-linux-arm64.tar.gz
             dist/lynx-cssc-linux-arm64.tar.gz
           retention-days: 1
 
@@ -450,6 +460,7 @@ jobs:
           name: lynx-sdk-windows-x64
           path: |
             dist/lynx-sdk-windows-x64.tar.gz
+            dist/lynx-sdk-static-windows-x64.tar.gz
             dist/lynx-cssc-windows-x64.tar.gz
           retention-days: 1
 
@@ -482,14 +493,19 @@ jobs:
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for asset in \
               lynx-sdk-macos-arm64.tar.gz \
+              lynx-sdk-static-macos-arm64.tar.gz \
               lynx-cssc-macos-arm64.tar.gz \
               lynx-sdk-macos-x86_64.tar.gz \
+              lynx-sdk-static-macos-x86_64.tar.gz \
               lynx-cssc-macos-x86_64.tar.gz \
               lynx-sdk-linux-x86_64.tar.gz \
+              lynx-sdk-static-linux-x86_64.tar.gz \
               lynx-cssc-linux-x86_64.tar.gz \
               lynx-sdk-linux-arm64.tar.gz \
+              lynx-sdk-static-linux-arm64.tar.gz \
               lynx-cssc-linux-arm64.tar.gz \
               lynx-sdk-windows-x64.tar.gz \
+              lynx-sdk-static-windows-x64.tar.gz \
               lynx-cssc-windows-x64.tar.gz \
               lynx-sdk-android-arm64.tar.gz; do
               if [[ ! -f "dist/$asset" ]]; then

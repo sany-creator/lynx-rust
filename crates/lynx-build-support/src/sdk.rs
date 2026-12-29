@@ -16,6 +16,8 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use serde::Deserialize;
+
 use crate::{
     download_file, is_truthy_env, offline, parse_sha256_entry, sha256_file, workspace_root,
 };
@@ -55,6 +57,61 @@ pub struct DesktopRuntimePaths {
     pub icu_data: Option<PathBuf>,
 }
 
+/// Resolved static LynxEngine archive and optional link metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticDesktopRuntimePaths {
+    pub archive: PathBuf,
+    pub icu_data: Option<PathBuf>,
+    pub manifest: Option<StaticSdkManifest>,
+}
+
+/// Link metadata emitted by `scripts/collect-static-link-info.py`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct StaticSdkManifest {
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub variant: Option<String>,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub link: StaticLinkInfo,
+    #[serde(default)]
+    pub requirements: StaticRequirements,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct StaticLinkInfo {
+    #[serde(default)]
+    pub libraries: Vec<String>,
+    #[serde(default)]
+    pub library_dirs: Vec<String>,
+    #[serde(default)]
+    pub frameworks: Vec<String>,
+    #[serde(default)]
+    pub weak_frameworks: Vec<String>,
+    #[serde(default)]
+    pub framework_dirs: Vec<String>,
+    #[serde(default)]
+    pub linker_args: Vec<String>,
+    #[serde(default)]
+    pub whole_archive_libraries: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct StaticRequirements {
+    #[serde(default)]
+    pub crt_mode: Option<String>,
+    #[serde(default)]
+    pub cpp_runtime: Option<String>,
+    #[serde(default)]
+    pub bundled_libs: Vec<String>,
+    #[serde(default)]
+    pub rust_target_features: Vec<String>,
+}
+
 /// Resolved Android LynxEngine Maven repository and native `jniLibs` directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AndroidRuntimePaths {
@@ -68,6 +125,8 @@ pub fn emit_sdk_env_directives() {
     for var in [
         "LYNX_DYLIB_PATH",
         "LYNX_ICU_DATA_PATH",
+        "LYNX_STATIC_LIB",
+        "LYNX_WINDOWS_CPP_RUNTIME",
         "LYNX_CSSC",
         "LYNX_CACHE_DIR",
         "LYNX_SDK_REPO",
@@ -184,6 +243,44 @@ fn desktop_runtime_spec(
     }
 }
 
+fn static_desktop_runtime_spec(target_os: &str, target_arch: &str) -> Result<AssetSpec, String> {
+    match (target_os, target_arch) {
+        ("macos", "aarch64") => Ok(AssetSpec {
+            slot: "macos-static",
+            asset_name: "lynx-sdk-static-macos-arm64.tar.gz",
+            marker_file: "libLynx.a",
+            pinned_sha256: None,
+        }),
+        ("macos", "x86_64") => Ok(AssetSpec {
+            slot: "macos-x86_64-static",
+            asset_name: "lynx-sdk-static-macos-x86_64.tar.gz",
+            marker_file: "libLynx.a",
+            pinned_sha256: None,
+        }),
+        ("linux", "x86_64") => Ok(AssetSpec {
+            slot: "linux-static",
+            asset_name: "lynx-sdk-static-linux-x86_64.tar.gz",
+            marker_file: "libLynx.a",
+            pinned_sha256: None,
+        }),
+        ("linux", "aarch64") => Ok(AssetSpec {
+            slot: "linux-arm64-static",
+            asset_name: "lynx-sdk-static-linux-arm64.tar.gz",
+            marker_file: "libLynx.a",
+            pinned_sha256: None,
+        }),
+        ("windows", "x86_64") => Ok(AssetSpec {
+            slot: "windows-static",
+            asset_name: "lynx-sdk-static-windows-x64.tar.gz",
+            marker_file: "Lynx.lib",
+            pinned_sha256: None,
+        }),
+        _ => Err(format!(
+            "unsupported static Lynx SDK target `{target_os}-{target_arch}`; set LYNX_STATIC_LIB to provide a custom static archive"
+        )),
+    }
+}
+
 fn host_cssc_spec(host_os: &str, host_arch: &str) -> Result<AssetSpec, String> {
     match (host_os, host_arch) {
         ("macos", "aarch64") => Ok(AssetSpec {
@@ -276,6 +373,68 @@ pub fn ensure_desktop_runtime(
         candidate.is_file().then_some(candidate)
     });
     Ok(DesktopRuntimePaths { dylib, icu_data })
+}
+
+fn read_static_manifest(path: &Path) -> Result<StaticSdkManifest, String> {
+    let contents = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read static SDK manifest {}: {e}", path.display()))?;
+    serde_json::from_str(&contents).map_err(|e| {
+        format!(
+            "failed to parse static SDK manifest {}: {e}",
+            path.display()
+        )
+    })
+}
+
+fn static_runtime_paths(archive: PathBuf) -> Result<StaticDesktopRuntimePaths, String> {
+    let parent = archive
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", archive.display()))?;
+    let icu_data = non_empty_env_path("LYNX_ICU_DATA_PATH").or_else(|| {
+        let candidate = parent.join("icudtl.dat");
+        candidate.is_file().then_some(candidate)
+    });
+    let manifest_path = parent.join("manifest.json");
+    let manifest = if manifest_path.is_file() {
+        Some(read_static_manifest(&manifest_path)?)
+    } else {
+        None
+    };
+    Ok(StaticDesktopRuntimePaths {
+        archive,
+        icu_data,
+        manifest,
+    })
+}
+
+/// Resolves or fetches the static desktop LynxEngine archive and its link manifest.
+pub fn ensure_static_desktop_runtime(
+    _manifest_dir: &Path,
+    target_os: &str,
+    target_arch: &str,
+    opts: FetchOptions,
+) -> Result<StaticDesktopRuntimePaths, String> {
+    if let Some(archive) = non_empty_env_path("LYNX_STATIC_LIB") {
+        if !archive.is_file() {
+            return Err(format!(
+                "LYNX_STATIC_LIB points to a missing file: {}",
+                archive.display()
+            ));
+        }
+        return static_runtime_paths(archive);
+    }
+
+    let spec = static_desktop_runtime_spec(target_os, target_arch)?;
+    let slot_dir = ensure_cached_asset(spec, opts)?;
+    let archive = slot_dir.join(spec.marker_file);
+    if !archive.is_file() {
+        return Err(format!(
+            "static SDK slot {} is missing {}",
+            slot_dir.display(),
+            spec.marker_file
+        ));
+    }
+    static_runtime_paths(archive)
 }
 
 /// Resolves or fetches the host `lynx-cssc` compiler binary for the current build host.
@@ -528,6 +687,75 @@ mod tests {
             let (spec, _, _) = desktop_runtime_spec(os, arch).unwrap();
             assert_eq!(spec.asset_name, expected_asset);
         }
+    }
+
+    #[test]
+    fn static_desktop_specs_cover_all_supported_platforms() {
+        for (os, arch, expected_asset, expected_marker) in [
+            (
+                "macos",
+                "aarch64",
+                "lynx-sdk-static-macos-arm64.tar.gz",
+                "libLynx.a",
+            ),
+            (
+                "macos",
+                "x86_64",
+                "lynx-sdk-static-macos-x86_64.tar.gz",
+                "libLynx.a",
+            ),
+            (
+                "linux",
+                "x86_64",
+                "lynx-sdk-static-linux-x86_64.tar.gz",
+                "libLynx.a",
+            ),
+            (
+                "linux",
+                "aarch64",
+                "lynx-sdk-static-linux-arm64.tar.gz",
+                "libLynx.a",
+            ),
+            (
+                "windows",
+                "x86_64",
+                "lynx-sdk-static-windows-x64.tar.gz",
+                "Lynx.lib",
+            ),
+        ] {
+            let spec = static_desktop_runtime_spec(os, arch).unwrap();
+            assert_eq!(spec.asset_name, expected_asset);
+            assert_eq!(spec.marker_file, expected_marker);
+        }
+    }
+
+    #[test]
+    fn static_manifest_parses_link_metadata() {
+        let manifest: StaticSdkManifest = serde_json::from_str(
+            r#"{
+                "schema": 1,
+                "tag": "test",
+                "platform": "linux-arm64",
+                "variant": "static",
+                "engine": "libLynx.a",
+                "link": {
+                    "libraries": ["epoxy", "fontconfig"],
+                    "frameworks": [],
+                    "linker_args": []
+                },
+                "requirements": {
+                    "crt_mode": null,
+                    "cpp_runtime": null,
+                    "bundled_libs": []
+                },
+                "unknown_field": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.engine.as_deref(), Some("libLynx.a"));
+        assert_eq!(manifest.link.libraries, vec!["epoxy", "fontconfig"]);
+        assert!(manifest.link.linker_args.is_empty());
+        assert_eq!(manifest.requirements.crt_mode, None);
     }
 
     #[test]

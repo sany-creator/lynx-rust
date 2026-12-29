@@ -24,3 +24,4 @@
 0025-Allow-disabling-OpenGL-on-macOS-Metal-Clay-builds.patch
 0027-Support-native-renderer-only-builds-without-libquick.patch
 0028-Gate-unused-macOS-frameworks-and-napi_binding_jsc.patch
+0029-Add-static-library-targets.patch

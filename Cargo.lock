@@ -1208,6 +1208,10 @@ dependencies = [
 [[package]]
 name = "lynx-build-support"
 version = "0.4.4"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "lynx-css-build"
