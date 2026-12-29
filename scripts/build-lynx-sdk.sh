@@ -236,6 +236,7 @@ collect_static_link_info() {
     --target-ninja "$target_ninja"
     --engine "$engine"
     --static-archive "$static_archive"
+    --llvm-bin "$llvm_bin"
   )
   if [[ -n "$dynamic_lib" ]]; then
     args+=(--dynamic-lib "$dynamic_lib")
@@ -245,7 +246,7 @@ collect_static_link_info() {
   else
     args+=(--probe)
   fi
-  PATH="$llvm_bin:$PATH" python3 "$ROOT_DIR/scripts/collect-static-link-info.py" "${args[@]}"
+  python3 "$ROOT_DIR/scripts/collect-static-link-info.py" "${args[@]}"
 }
 
 find_llvm_gold_plugin() {
@@ -467,7 +468,7 @@ EOF
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
     local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
-    tar -C "$dst" -czf "$archive" libLynx.dylib icudtl.dat manifest.json
+    COPYFILE_DISABLE=1 tar -C "$dst" -czf "$archive" libLynx.dylib icudtl.dat manifest.json
     printf '==> Packaged %s\n' "$archive"
   fi
 
@@ -482,12 +483,16 @@ EOF
     exit 1
   }
   local tool
-  for tool in ld strip ar; do
+  for tool in strip ar lipo; do
     command -v "$tool" >/dev/null 2>&1 || {
-      printf 'Missing required Linux tool: %s\n' "$tool" >&2
+      printf 'Missing required macOS tool: %s\n' "$tool" >&2
       exit 1
     }
   done
+  if [[ ! -x /usr/bin/clang++ ]]; then
+    printf 'Missing required macOS tool: /usr/bin/clang++\n' >&2
+    exit 1
+  fi
   local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
   local roots_file="$out_dir/static-roots.txt"
   "$llvm_bin/llvm-nm" -g --defined-only "$static_archive_src" 2>/dev/null |
@@ -506,20 +511,21 @@ EOF
   local lto_object="$out_dir/libLynx.static.o"
   /usr/bin/clang++ -flto=thin -arch "$target_arch" \
     -mmacosx-version-min="$deployment_target" \
-    -isysroot "$sdk_path" -nostdlib -r \
+    -isysroot "$sdk_path" -nostdlib -r -Wl,-ObjC \
     "${static_link_args[@]}" "$static_archive_src" -o "$lto_object"
   strip -x "$lto_object"
   ar rcs "$static_dst/libLynx.a" "$lto_object"
   local libcxx_archive="$LYNX_SOURCE_DIR/buildtools/llvm/lib/libc++.a"
   if [[ -f "$libcxx_archive" ]]; then
-    cp -- "$libcxx_archive" "$static_dst/libc++.a"
+    lipo -thin "$target_arch" "$libcxx_archive" -output "$static_dst/libc++.a"
   else
     printf 'Missing bundled libc++.a at %s\n' "$libcxx_archive" >&2
     exit 1
   fi
   cp -- "$icu_src" "$static_dst/icudtl.dat"
   write_manifest "$static_dst" "$platform_id"
-  collect_static_link_info \
+  SDKROOT="$sdk_path" LYNX_MACOS_DEPLOYMENT_TARGET="$deployment_target" \
+    collect_static_link_info \
     macos "$target_arch" \
     "$static_dst/manifest.json" \
     "$out_dir/obj/platform/darwin/macos/lynx_shared_library.ninja" \
@@ -529,7 +535,7 @@ EOF
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
     local static_archive="$PACKAGE_DIR/lynx-sdk-static-${platform_id}.tar.gz"
-    tar -C "$static_dst" -czf "$static_archive" \
+    COPYFILE_DISABLE=1 tar -C "$static_dst" -czf "$static_archive" \
       libLynx.a libc++.a icudtl.dat manifest.json
     printf '==> Packaged %s\n' "$static_archive"
   fi
@@ -853,6 +859,13 @@ EOF
     printf 'Missing Linux static archive: %s\n' "$static_archive_src" >&2
     exit 1
   }
+  local tool
+  for tool in ld strip ar; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Missing required Linux tool: %s\n' "$tool" >&2
+      exit 1
+    }
+  done
   local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
   local roots_file="$out_dir/static-roots.txt"
   "$llvm_bin/llvm-nm" -g --defined-only "$static_archive_src" 2>/dev/null |
@@ -1063,6 +1076,9 @@ EOF
   fi
   cp -- "$icu_src" "$static_dst/icudtl.dat"
   write_manifest "$static_dst" "windows-x64"
+  # The static target itself has no link step/Ninja link variables; the
+  # matching dynamic target's generated Ninja file carries the resolved system
+  # import libraries, and parse_windows overrides CRT metadata to /MD.
   collect_static_link_info \
     windows x64 \
     "$static_dst/manifest.json" \

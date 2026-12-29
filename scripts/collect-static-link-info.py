@@ -20,7 +20,6 @@ import json
 import os
 import platform as host_platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -88,19 +87,59 @@ class CollectError(RuntimeError):
     pass
 
 
-def ninja_unescape(value: str) -> str:
-    # Ninja escapes ':' as '$:', '$' as '$$' and spaces as '$ '.
-    return value.replace("$:", ":").replace("$$", "$").replace("$ ", "\\ ")
-
-
 def lex_ninja_list(value: str) -> list[str]:
-    value = value.strip()
-    if not value:
-        return []
-    lexer = shlex.shlex(value, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    return list(lexer)
+    """Tokenize a Ninja variable value while preserving backslashes.
+
+    Handles Ninja ``$:``/``$$``/``$ `` escapes in one pass and shell-style
+    quoting. Single backslashes are literal characters so Windows paths such as
+    ``obj\third_party\foo.lib`` survive intact.
+    """
+    tokens: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(value):
+        char = value[i]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                buf.append(char)
+            i += 1
+            continue
+        if char in "\"'":
+            quote = char
+            i += 1
+            continue
+        if char == "$":
+            if i + 1 >= len(value):
+                raise CollectError("trailing `$` escape in Ninja value")
+            nxt = value[i + 1]
+            if nxt == ":":
+                buf.append(":")
+            elif nxt == "$":
+                buf.append("$")
+            elif nxt == " ":
+                buf.append(" ")
+            elif nxt == "\n":
+                pass
+            else:
+                raise CollectError(f"unsupported Ninja escape `${nxt}` in {value!r}")
+            i += 2
+            continue
+        if char.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(char)
+        i += 1
+    if quote is not None:
+        raise CollectError(f"unterminated quote in Ninja value: {value!r}")
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
 
 
 def parse_target_ninja(path: Path) -> dict[str, list[str]]:
@@ -112,6 +151,8 @@ def parse_target_ninja(path: Path) -> dict[str, list[str]]:
     lines: list[str] = []
     pending = ""
     for raw in raw_lines:
+        if pending:
+            raw = raw.lstrip()
         if raw.endswith("$") and not raw.endswith("$$"):
             pending += raw[:-1]
             continue
@@ -120,14 +161,20 @@ def parse_target_ninja(path: Path) -> dict[str, list[str]]:
     if pending:
         lines.append(pending)
 
-    # Ninja target files contain the shared-library solink block plus stamp
-    # blocks without link variables. Collect the first occurrence of each
-    # link-related variable across the file.
+    # Only collect link variables from the shared-library `solink`/`link` block;
+    # stamp or compile blocks in the same target file must not contribute.
+    current_rule: str | None = None
     for line in lines:
+        if line.startswith("build "):
+            _, _, rhs = line.partition(":")
+            current_rule = rhs.strip().split(None, 1)[0] if rhs.strip() else None
+            continue
+        if current_rule not in {"solink", "link"}:
+            continue
         m = re.match(r"^\s{2,}([A-Za-z0-9_]+) = ?(.*)$", line)
         if not m:
             continue
-        name, value = m.group(1), ninja_unescape(m.group(2))
+        name, value = m.group(1), m.group(2)
         if name in {
             "libs",
             "ldflags",
@@ -170,10 +217,19 @@ def normalize_lib_name(raw: str) -> str:
     return name
 
 
+def find_llvm_tool(name: str, llvm_bin: Path | None) -> str | None:
+    if llvm_bin is not None:
+        for candidate in (llvm_bin / name, llvm_bin / f"{name}.exe"):
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which(name)
+
+
 def parse_linux(
     variables: dict[str, list[str]],
     *,
     dynamic_lib: Path | None,
+    llvm_bin: Path | None = None,
 ) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     ignored: list[str] = []
@@ -204,7 +260,17 @@ def parse_linux(
     i = 0
     while i < len(ldflags):
         token = ldflags[i]
-        if token in {"-o", "-Xlinker", "-L"}:
+        if token == "-Xlinker":
+            if i + 1 >= len(ldflags):
+                raise CollectError("missing argument after -Xlinker")
+            argument = ldflags[i + 1]
+            if argument.startswith("-l"):
+                add_lib(normalize_lib_name(argument))
+                ignored.extend(ldflags[i : i + 2])
+                i += 2
+                continue
+            raise CollectError(f"unsupported Linux -Xlinker argument: {argument!r}")
+        if token in {"-o", "-L"}:
             if i + 1 >= len(ldflags):
                 raise CollectError(f"missing argument after {token}")
             ignored.extend(ldflags[i : i + 2])
@@ -280,18 +346,18 @@ def parse_linux(
 
     # Cross-check against DT_NEEDED when the dynamic library is available.
     if dynamic_lib and dynamic_lib.is_file():
-        readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
+        readelf = find_llvm_tool("llvm-readelf", llvm_bin) or shutil.which("readelf")
         if readelf:
             out = subprocess.check_output(
                 [readelf, "-d", str(dynamic_lib)], text=True, errors="replace"
             )
             needed = []
             for line in out.splitlines():
-                m = re.search(r"Shared library: \[(lib([^./]+)\.so[^\]]*)\]", line)
+                m = re.search(r"Shared library: \[lib([^/\]]+?)\.so[^\]]*\]", line)
                 if m:
-                    soname = m.group(2)
+                    soname = m.group(1)
                     needed.append(soname)
-                    if soname not in {"c", "gcc_s", "ld-linux-aarch64", "ld-linux-x86-64"}:
+                    if soname not in {"c", "gcc_s"} and not soname.startswith("ld-linux"):
                         add_lib(soname)
             audit["dynamic_imports_checked"] = True
             audit["dynamic_needed"] = sorted(set(needed))
@@ -324,6 +390,7 @@ def parse_macos(
     variables: dict[str, list[str]],
     *,
     dynamic_lib: Path | None,
+    llvm_bin: Path | None = None,
 ) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     frameworks: list[str] = []
@@ -366,7 +433,21 @@ def parse_macos(
                 add_fw(token.split(",", 2)[2], weak=True)
                 i += 1
                 continue
-            if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-Xlinker", "-o"}:
+            if token == "-Xlinker":
+                if i + 1 >= len(tokens):
+                    raise CollectError("missing argument after -Xlinker")
+                argument = tokens[i + 1]
+                if argument.startswith("-l"):
+                    add_lib(normalize_lib_name(argument))
+                    ignored.extend(tokens[i : i + 2])
+                    i += 2
+                    continue
+                if argument in {"-framework", "-weak_framework"}:
+                    consume(tokens[i + 1 :])
+                    i = len(tokens)
+                    continue
+                raise CollectError(f"unsupported macOS -Xlinker argument: {argument!r}")
+            if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-o"}:
                 ignored.append(token)
                 if i + 1 >= len(tokens):
                     raise CollectError(f"missing argument after {token}")
@@ -385,6 +466,12 @@ def parse_macos(
                 raise CollectError(
                     f"macOS framework search path `{framework_dir}` is not supported in a static SDK manifest"
                 )
+            if token in {"-lazy_library", "-lazy_framework"}:
+                if i + 1 >= len(tokens):
+                    raise CollectError(f"missing argument after {token}")
+                ignored.extend(tokens[i : i + 2])
+                i += 2
+                continue
             if token.startswith("-lazy_"):
                 ignored.append(token)
                 i += 1
@@ -417,7 +504,15 @@ def parse_macos(
                     "-mmacosx-version-min=",
                     "-miphoneos-version-min=",
                     "-stdlib=",
-                    "-f",
+                    "-fPIC",
+                    "-fpic",
+                    "-flto",
+                    "-fuse-ld=",
+                    "-fno-",
+                    "-fvisibility=",
+                    "-fobjc-",
+                    "-fapplication-extension",
+                    "-fembed-bitcode",
                     "-O",
                     "-g",
                     "-Wl,-no_",
@@ -488,7 +583,7 @@ def parse_macos(
                     continue
                 deps.append(os.path.basename(dep))
                 m = re.search(r"/Frameworks/([^/]+)\.framework/", dep)
-                if m:
+                if m and (True, m.group(1)) not in seen_fw:
                     add_fw(m.group(1))
                     continue
                 m = re.search(r"/lib([^./]+)(?:\.[^/]*)?\.(?:dylib|tbd)$", dep)
@@ -534,6 +629,7 @@ def parse_windows(
     *,
     crt_mode: str,
     dynamic_lib: Path | None,
+    llvm_bin: Path | None = None,
 ) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     ignored: list[str] = []
@@ -613,7 +709,7 @@ def parse_windows(
         raise CollectError(f"unclassified Windows linker flag: {token!r}")
 
     if dynamic_lib and dynamic_lib.is_file():
-        readobj = shutil.which("llvm-readobj")
+        readobj = find_llvm_tool("llvm-readobj", llvm_bin)
         if readobj:
             out = subprocess.check_output(
                 [readobj, "--coff-imports", str(dynamic_lib)],
@@ -659,8 +755,10 @@ def parse_windows(
     return link, requirements, audit
 
 
-def discover_roots(archive: Path, platform: str) -> list[str]:
-    nm = shutil.which("llvm-nm") or shutil.which("nm")
+def discover_roots(
+    archive: Path, platform: str, llvm_bin: Path | None = None
+) -> list[str]:
+    nm = find_llvm_tool("llvm-nm", llvm_bin) or shutil.which("nm")
     if not nm:
         raise CollectError("nm/llvm-nm not found; cannot build static probe")
     out = subprocess.check_output(
@@ -697,9 +795,10 @@ def run_probe(
     if cc:
         compiler = cc
     elif platform == "macos" and Path("/usr/bin/clang").is_file():
-        # Prefer the system toolchain so it uses Apple's linker/TAPI support;
-        # buildtools clang is kept on PATH only for llvm-nm/llvm-readobj.
+        # Prefer the system toolchain so it uses Apple's linker/TAPI support.
         compiler = "/usr/bin/clang"
+    elif platform == "linux":
+        compiler = shutil.which("cc") or "/usr/bin/cc"
     else:
         compiler = shutil.which("clang") or shutil.which("cc")
     if not compiler:
@@ -728,7 +827,10 @@ def run_probe(
             cmd.append("-Wl,-undefined,error")
             if arch:
                 cmd.extend(["-arch", arch])
-            sdk = os.environ.get("SDKROOT")
+            sdk = (
+                os.environ.get("SDKROOT")
+                or os.environ.get("LYNX_MACOS_SDK_PATH")
+            )
             if not sdk:
                 xcrun = shutil.which("xcrun")
                 if xcrun:
@@ -737,6 +839,12 @@ def run_probe(
                     ).strip()
             if sdk:
                 cmd.extend(["-isysroot", sdk])
+            deployment_target = (
+                os.environ.get("LYNX_MACOS_DEPLOYMENT_TARGET")
+                or os.environ.get("MACOSX_DEPLOYMENT_TARGET")
+            )
+            if deployment_target:
+                cmd.append(f"-mmacosx-version-min={deployment_target}")
             cmd.extend(["-L", str(archive.parent)])
             for directory in link.get("library_dirs", []):
                 cmd.extend(["-L", str(archive.parent / directory)])
@@ -771,6 +879,7 @@ def main() -> int:
     parser.add_argument("--static-archive", required=True, type=Path)
     parser.add_argument("--dynamic-lib", type=Path)
     parser.add_argument("--crt-mode", choices=["md", "mt"], default="md")
+    parser.add_argument("--llvm-bin", type=Path, default=None)
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--cc", default=None)
     args = parser.parse_args()
@@ -790,17 +899,24 @@ def main() -> int:
 
     variables = parse_target_ninja(target_ninja)
     if args.platform == "linux":
-        link, requirements, audit = parse_linux(variables, dynamic_lib=args.dynamic_lib)
+        link, requirements, audit = parse_linux(
+            variables, dynamic_lib=args.dynamic_lib, llvm_bin=args.llvm_bin
+        )
     elif args.platform == "macos":
-        link, requirements, audit = parse_macos(variables, dynamic_lib=args.dynamic_lib)
+        link, requirements, audit = parse_macos(
+            variables, dynamic_lib=args.dynamic_lib, llvm_bin=args.llvm_bin
+        )
     else:
         link, requirements, audit = parse_windows(
-            variables, crt_mode=args.crt_mode, dynamic_lib=args.dynamic_lib
+            variables,
+            crt_mode=args.crt_mode,
+            dynamic_lib=args.dynamic_lib,
+            llvm_bin=args.llvm_bin,
         )
 
     if not args.manifest.is_file():
         raise CollectError(f"manifest does not exist: {args.manifest}")
-    manifest = json.loads(args.manifest.read_text())
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     manifest["schema"] = 1
     manifest["variant"] = "static"
     manifest["engine"] = args.engine
@@ -814,7 +930,7 @@ def main() -> int:
     }
 
     if args.probe and args.platform != "windows":
-        roots = discover_roots(args.static_archive, args.platform)
+        roots = discover_roots(args.static_archive, args.platform, args.llvm_bin)
         run_probe(
             platform=args.platform,
             arch=args.arch,
@@ -826,7 +942,7 @@ def main() -> int:
         manifest["audit"]["probe_roots"] = len(roots)
 
     temporary = args.manifest.with_name(f".{args.manifest.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, args.manifest)
     print(
         f"==> Collected static link info for {manifest['platform']}: "

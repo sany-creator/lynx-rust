@@ -77,8 +77,12 @@ cat >"$TMP_DIR/manifest.json" <<MANIFEST
 }
 MANIFEST
 
-export LYNX_STATIC_LIB="$TMP_DIR/$engine"
-export LYNX_ICU_DATA_PATH="$TMP_DIR/icudtl.dat"
+fixture_dir="$TMP_DIR"
+if command -v cygpath >/dev/null 2>&1; then
+  fixture_dir="$(cygpath -m "$TMP_DIR")"
+fi
+export LYNX_STATIC_LIB="$fixture_dir/$engine"
+export LYNX_ICU_DATA_PATH="$fixture_dir/icudtl.dat"
 export CI=true
 
 cd -- "$ROOT_DIR"

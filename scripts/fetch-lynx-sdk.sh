@@ -79,6 +79,10 @@ case "$PLATFORM" in
     exit 2
     ;;
 esac
+if (( STATIC )) && [[ "$PLATFORM" == "android" ]]; then
+  printf 'Static SDK archives are only published for macOS, Linux, and Windows\n' >&2
+  exit 2
+fi
 
 SDK_TAG="${TAG_OVERRIDE:-$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)}"
 STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
@@ -124,13 +128,36 @@ ensure_checksums() {
   download_asset "SHA256SUMS.txt" "$SUMS_FILE"
 }
 
+validate_tar_archive() {
+  local archive="$1"
+  local entry listing
+  if ! listing="$(tar -tzf "$archive")"; then
+    printf 'Failed to list %s\n' "$archive" >&2
+    return 1
+  fi
+  while IFS= read -r entry; do
+    [[ -z "$entry" ]] && continue
+    if [[ "$entry" == "." || "$entry" == /* || "$entry" == *\* || "$entry" == *:* ||
+        "$entry" == ".." || "$entry" == ../* || "$entry" == */../* || "$entry" == */.. ]]; then
+      printf 'Unsafe tar entry path in %s: %s\n' "$archive" "$entry" >&2
+      return 1
+    fi
+  done <<<"$listing"
+  if ! tar -tvzf "$archive" | awk 'NR > 0 { c = substr($0, 1, 1); if (c != "-" && c != "d") exit 1 }'; then
+    printf 'Unsafe tar entry type in %s\n' "$archive" >&2
+    return 1
+  fi
+}
+
 fetch_one() {
   local slot="$1"        # macos | linux | windows | android | host-<os>-<arch>
   local asset_name="$2"  # lynx-sdk-*.tar.gz | lynx-cssc-*.tar.gz
   local marker="${3:-manifest.json}"
+  local extra_marker="${4:-}"
   local dst="$STAGE_ROOT/$slot"
 
-  if (( ! FORCE )) && [[ -f "$dst/$marker" ]]; then
+  if (( ! FORCE )) && [[ -f "$dst/$marker" ]] &&
+      { [[ -z "$extra_marker" ]] || [[ -f "$dst/$extra_marker" ]]; }; then
     printf '==> Cached %s artifact already present: %s\n' "$slot" "$dst"
     return 0
   fi
@@ -156,6 +183,9 @@ fetch_one() {
     return 1
   fi
 
+  if ! validate_tar_archive "$archive"; then
+    return 1
+  fi
   rm -rf -- "$dst"
   mkdir -p -- "$dst"
   if ! tar -C "$dst" -xzf "$archive"; then
@@ -194,33 +224,40 @@ fetch_static_for_platform() {
     macos)
       case "$(uname -s)-$(uname -m)" in
         Darwin-arm64)
-          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
           ;;
         Darwin-x86_64)
-          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
           ;;
         *)
-          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
-          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
           ;;
       esac
       ;;
     linux)
-      if [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; then
-        fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" || exit 1
-      else
-        fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" || exit 1
-      fi
+      case "$(uname -s)-$(uname -m)" in
+        Linux-aarch64|Linux-arm64)
+          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          ;;
+        Linux-x86_64)
+          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+          ;;
+        *)
+          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          ;;
+      esac
       ;;
     windows)
-      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" || exit 1
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib || exit 1
       ;;
     all)
-      fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
-      fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
-      fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" || exit 1
-      fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" || exit 1
-      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" || exit 1
+      fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
+      fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+      fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+      fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib || exit 1
       ;;
     android)
       printf 'Static SDK archives are only published for macOS, Linux, and Windows\n' >&2

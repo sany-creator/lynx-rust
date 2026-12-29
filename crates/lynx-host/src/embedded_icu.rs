@@ -1,16 +1,16 @@
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
 
-/// Materializes the embedded `icudtl.dat` bytes at a private temporary path.
+/// Materializes the embedded `icudtl.dat` bytes in a per-user private directory.
 ///
-/// We never write through an existing path: a same-length pre-existing file is
-/// only reused after verifying its full contents, and new files are created
-/// with `create_new` (0600 on Unix) under a process-specific name so a
-/// predictable symlink in a shared temp directory cannot redirect the write.
+/// The file is written to a unique `.tmp` via `create_new` (0600 on Unix),
+/// synced, and atomically renamed to its content-addressed final name. Existing
+/// final files are reused only after verifying their full contents; shared
+/// temp paths are never written through, so symlinks cannot redirect the write.
 pub(crate) fn data_path() -> Option<PathBuf> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     PATH.get_or_init(materialize).clone()
@@ -25,17 +25,105 @@ fn content_hash() -> u64 {
     hash
 }
 
-fn has_matching_contents(path: &std::path::Path) -> bool {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: `geteuid` has no preconditions and only reads process credentials.
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+fn is_private_directory(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_dir() && metadata.uid() == current_uid() && metadata.mode() & 0o077 == 0
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+fn private_directory() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let uid = current_uid();
+        let stable = base.join(format!("lynx-host-{uid}"));
+        if is_private_directory(&stable) {
+            return Some(stable);
+        }
+        match create_private_directory(&stable) {
+            Ok(()) if is_private_directory(&stable) => return Some(stable),
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to create private ICU directory {}: {err}",
+                    stable.display()
+                );
+            }
+        }
+        // The stable per-user path is occupied by a foreign directory or
+        // symlink; fall back to a process-specific private directory.
+        let fallback = base.join(format!("lynx-host-{uid}-{}", std::process::id()));
+        if is_private_directory(&fallback) {
+            return Some(fallback);
+        }
+        match create_private_directory(&fallback) {
+            Ok(()) if is_private_directory(&fallback) => Some(fallback),
+            Ok(()) => None,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                is_private_directory(&fallback).then_some(fallback)
+            }
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to create private ICU directory {}: {err}",
+                    fallback.display()
+                );
+                None
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = std::env::temp_dir().join("lynx-host");
+        if dir.is_dir() {
+            return Some(dir);
+        }
+        match fs::create_dir(&dir) {
+            Ok(()) => Some(dir),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Some(dir),
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to create private ICU directory {}: {err}",
+                    dir.display()
+                );
+                None
+            }
+        }
+    }
+}
+
+fn has_matching_contents(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
     if !metadata.file_type().is_file() || metadata.len() != BYTES.len() as u64 {
         return false;
     }
-    std::fs::read(path).is_ok_and(|contents| contents == BYTES)
+    fs::read(path).is_ok_and(|contents| contents == BYTES)
 }
 
-fn create_new_file(path: &std::path::Path) -> io::Result<File> {
+fn create_new_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -46,66 +134,101 @@ fn create_new_file(path: &std::path::Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn materialize() -> Option<PathBuf> {
-    let temp_dir = std::env::temp_dir();
-    let hash = content_hash();
-    let shared = temp_dir.join(format!("lynx-icudtl-{hash:016x}.dat"));
-    match create_new_file(&shared) {
-        Ok(mut file) => {
-            if let Err(err) = file.write_all(BYTES).and_then(|()| file.sync_all()) {
-                let _ = std::fs::remove_file(&shared);
-                eprintln!(
-                    "warning: failed to write embedded ICU data to {}: {err}",
-                    shared.display()
-                );
-                return None;
-            }
-            return Some(shared);
-        }
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-            if has_matching_contents(&shared) {
-                return Some(shared);
-            }
-        }
-        Err(err) => {
-            eprintln!(
-                "warning: failed to create embedded ICU data file {}: {err}",
-                shared.display()
-            );
-            return None;
-        }
-    }
-
-    // The deterministic path is occupied by different contents or a symlink;
-    // never overwrite it. Fall back to a process-specific create_new path.
+fn write_temporary_file(dir: &Path, hash: u64) -> io::Result<PathBuf> {
     let pid = std::process::id();
     for attempt in 0..64u32 {
-        let candidate = temp_dir.join(format!("lynx-icudtl-{hash:016x}-{pid}-{attempt}.dat"));
+        let candidate = dir.join(format!(".icudtl-{hash:016x}-{pid}-{attempt}.tmp"));
         match create_new_file(&candidate) {
             Ok(mut file) => {
                 if let Err(err) = file.write_all(BYTES).and_then(|()| file.sync_all()) {
-                    let _ = std::fs::remove_file(&candidate);
-                    eprintln!(
-                        "warning: failed to write embedded ICU data to {}: {err}",
-                        candidate.display()
-                    );
-                    return None;
+                    let _ = fs::remove_file(&candidate);
+                    return Err(err);
                 }
-                return Some(candidate);
+                return Ok(candidate);
             }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "could not allocate a unique temporary ICU file",
+    ))
+}
+
+fn materialize() -> Option<PathBuf> {
+    let dir = private_directory()?;
+    let hash = content_hash();
+    let target = dir.join(format!("icudtl-{hash:016x}.dat"));
+    if has_matching_contents(&target) {
+        return Some(target);
+    }
+
+    let mut last_err = None;
+    for _ in 0..4 {
+        let temp = match write_temporary_file(&dir, hash) {
+            Ok(temp) => temp,
             Err(err) => {
                 eprintln!(
-                    "warning: failed to create embedded ICU data file {}: {err}",
-                    candidate.display()
+                    "warning: failed to write embedded ICU data in {}: {err}",
+                    dir.display()
                 );
                 return None;
+            }
+        };
+        match fs::rename(&temp, &target) {
+            Ok(()) => return Some(target),
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                // Another process may have installed a valid file concurrently.
+                if has_matching_contents(&target) {
+                    return Some(target);
+                }
+                // On Windows rename cannot replace an existing file; remove the
+                // invalid private file and retry. On Unix this is also safe
+                // because the directory is private and the path is not a symlink
+                // target being followed by rename.
+                let _ = fs::remove_file(&target);
+                last_err = Some(err);
             }
         }
     }
     eprintln!(
-        "warning: could not allocate a private temporary path for embedded ICU data in {}",
-        temp_dir.display()
+        "warning: failed to materialize embedded ICU data at {}: {}",
+        target.display(),
+        last_err
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "unknown error".to_string())
     );
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materializes_payload_and_reuses_verified_file() {
+        let first = data_path().expect("embedded ICU data should materialize");
+        assert!(first.is_file());
+        assert_eq!(fs::read(&first).unwrap(), BYTES);
+        let second = data_path().expect("embedded ICU data should be cached");
+        assert_eq!(first, second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_directory_check_enforces_owner_only_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("lynx-icu-private-dir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_private_directory(&dir));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(is_private_directory(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

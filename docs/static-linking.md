@@ -114,9 +114,10 @@ lynx-sdk-static-windows-x64.tar.gz
 - `link.linker_args`：语义上必须传给最终链接器的原始 flag。依赖 crate 的 `build.rs` 无法可靠向下游二进制传递 `cargo:rustc-link-arg`，因此发布前必须为空；发现非空时 `build.rs` 直接报错。
 - `link.whole_archive_libraries`：需要按 whole-archive 语义传递的库；当前为空，预留字段。
 - `requirements.crt_mode`：Windows 必填（`md` 或 `mt`），非 Windows 必须为空；用于和 Rust `crt-static` 目标特性做一致性校验。
-- `requirements.cpp_runtime`：Windows 必填（`msvcprt` 对应 MD，`libcpmt` 对应 MT），非 Windows 必须为空。
-- `requirements.bundled_libs`：静态归档中已自带的库（如 macOS `c++`）；`build.rs` 会校验对应文件（`libc++.a` 等）确实位于 SDK 根目录，并在未出现在 `libraries` 中时补发链接项。
+- `requirements.cpp_runtime`：Windows 必填，且必须与 `crt_mode` 精确配对（`md` ↔ `msvcprt`，`mt` ↔ `libcpmt`），非 Windows 必须为空。
+- `requirements.bundled_libs`：静态归档中已自带的库（如 macOS `c++`）；`build.rs` 会校验对应文件（`libc++.a` 等）确实位于 SDK 根目录，按 `cargo:rustc-link-lib=static=<lib>` 强制静态链接（从 `link.libraries` 去重），并为归档文件发出 `rerun-if-changed`。
 - `requirements.rust_target_features`：可选的必需 Rust 目标特性名列表；`build.rs` 校验当前 `CARGO_CFG_TARGET_FEATURE` 是否全部满足。
+- 公开的 manifest/paths 结构体标记为 `#[non_exhaustive]`，后续增加诊断字段不破坏 semver。
 - `audit`：仅用于诊断，不参与链接。只记录 target `.ninja` 文件名、采集脚本、动态依赖校验状态、系统依赖/未匹配导入的名称列表、被忽略条目的数量以及 probe 根符号数量，不写 CI 绝对路径。
 
 ## 4. 链接信息自动采集
@@ -151,8 +152,8 @@ lynx-sdk-static-windows-x64.tar.gz
 
 生成 `manifest.json` 后，CI 用**仅来自 manifest 的 link directives** 链接一个引用全部导出 C API 的 probe：
 
-- Linux：使用 `-Wl,--no-undefined` 和系统 `cc`，链接后运行 probe；
-- macOS：优先使用系统 `/usr/bin/clang` + `-Wl,-undefined,error`（按目标 arch/SDK 交叉链接；非本机架构只链接不执行；buildtools clang 仅用于 `llvm-nm`）；
+- Linux：使用 `-Wl,--no-undefined` 和系统 `cc`（采集脚本通过 `--llvm-bin` 单独定位 `llvm-nm`/`llvm-readelf`，不再把 buildtools clang 放到 `PATH` 前面），链接后运行 probe；
+- macOS：优先使用系统 `/usr/bin/clang` + `-Wl,-undefined,error`（按目标 arch/SDK/`LYNX_MACOS_DEPLOYMENT_TARGET` 交叉链接；非本机架构只链接不执行；buildtools clang 仅用于 `llvm-nm`）；
 - Windows：发布流程暂不运行独立 probe（需要 MSVC/SDK lib 路径环境），由 `scripts/check-static-feature.sh` 的 static feature 编译/链接检查、`build.rs` manifest 校验及真实 Windows host 静态链接任务覆盖；独立 Windows probe 列为后续补强项。
 
 probe 链接失败就让 CI 失败，确保发布出去的 manifest 在干净环境里足以完成最终链接。
@@ -180,15 +181,16 @@ probe 链接失败就让 CI 失败，确保发布出去的 manifest 在干净环
 ### macOS
 
 1. 同一 `out/clay_macos` 构建动态 `libLynx.dylib` 和 `lynx_static_library`。
-2. 提取 API 根符号，用系统 `clang++ -flto=thin -r -nostdlib -arch <arch> ...` 将 bitcode 归档预链接为普通原生 Mach-O 对象；deployment target 从 `build/config/mac/mac_sdk.gni` 的 `mac_deployment_target` 读取，也支持 `LYNX_MACOS_DEPLOYMENT_TARGET` 覆盖。
+2. 提取 API 根符号，用系统 `clang++ -flto=thin -r -nostdlib -ObjC -arch <arch> ...` 将 bitcode 归档预链接为普通原生 Mach-O 对象（`-ObjC` 保留独立 TU 中的 Objective-C category）；deployment target 从 `build/config/mac/mac_sdk.gni` 的 `mac_deployment_target` 读取，也支持 `LYNX_MACOS_DEPLOYMENT_TARGET` 覆盖，并透传 `SDKROOT`/deployment target 给采集脚本。该流程要求 runner 的 Apple Clang 能读取 buildtools LLVM 18 ThinLTO bitcode（当前 macOS CI runner 已验证）。
 3. `strip -x`，`ar rcs libLynx.a`；
-4. 复制 `buildtools/llvm/lib/libc++.a` 到静态 stage，连同 `icudtl.dat`、manifest 按上表 slot 打包。
+4. 用 `lipo -thin <arch>` 从 buildtools 的 universal `libc++.a` 提取当前架构归档到静态 stage（避免把双架构归档整份打进包），连同 `icudtl.dat`、manifest 按上表 slot 打包；macOS `tar` 设置 `COPYFILE_DISABLE=1` 避免 AppleDouble 杂项文件。
 
 ### Windows
 
 1. 独立 `out/clay_windows_static` 以 `windows_runtime_library_mode = "md"`、`symbol_level = 0` 生成 `Lynx.lib`（与 Rust MSVC 默认动态 CRT 对齐）；动态 SDK 保持现有 CRT 配置不变。
 2. 使用 `buildtools/llvm/bin/llvm-objcopy.exe --strip-debug --remove-section=.llvm_addrsig` 降低归档体积（保留所有符号；不能使用会破坏 COFF 重定位的 `--strip-unneeded`）；若该工具不存在则打印 warning 并回退为未裁剪归档。
-3. 从动态构建 target Ninja 和 import 表生成 manifest，CRT 字段覆盖为 `md` / `msvcprt`。
+3. 从动态构建 target Ninja 和 import 表生成 manifest，CRT 字段覆盖为 `md` / `msvcprt`（静态 `windows_static` target 没有链接步骤与 Ninja link 变量，因此主来源是与静态 target 同 deps 的动态 target `.ninja`；manifest 校验会强制 MD/msvcprt 配对）。
+4. Windows 静态对象仍带 C API 的 `__declspec(dllexport)` 指令：对 `.exe` 消费者无害，但静态链接进下游 Windows DLL 时可能把 `lynx_*` 暴露到该 DLL 的导出表。
 
 ### 静态 feature 编译检查
 
@@ -219,7 +221,7 @@ cargo clippy -p lynx-host --all-targets --locked --features static-link -- -D wa
   - 校验 `requirements.rust_target_features` 是当前 target features 的子集；
   - 找不到 `icudtl.dat` 时直接报错并提示放置位置或设置 `LYNX_ICU_DATA_PATH`；
   - 对 `archive`、`manifest.json`、`icudtl.dat` 输出 `rerun-if-changed`。
-- 内嵌 ICU 数据在运行时由共享的 `embedded_icu` helper 写到临时文件：优先复用内容完全匹配的已有文件；需要新建时使用进程独立文件名 + `create_new`（Unix 0600），不跟随已有 symlink，写入失败输出明确 warning。
+- 内嵌 ICU 数据在运行时由共享的 `embedded_icu` helper 写入每用户私有目录（Unix：`$XDG_RUNTIME_DIR` 或 temp 目录下的 `lynx-host-<uid>` 0700 目录并校验属主/权限；Windows 使用 `%TEMP%/lynx-host`）：先写入同目录唯一 `.tmp`（`create_new`、Unix 0600）、`sync_all`，再原子 `rename` 到内容寻址文件名；已存在文件需完整内容校验，遇到 symlink/外属目录不写入并回退到进程独立私有目录，失败输出明确 warning。`LYNX_ICU_DATA_PATH` 相对路径会先转为绝对路径再传给 `include_bytes!`。
 - Windows 默认选择 MD 静态 SDK；如果需要无 VC++ Redistributable 的 MT 方案，必须由用户显式设置 `RUSTFLAGS=-C target-feature=+crt-static`，`build.rs` 会校验 manifest `crt_mode` 与 Rust `crt-static` 是否一致。
 
 ## 7. 当前状态与验证记录
@@ -234,18 +236,19 @@ cargo clippy -p lynx-host --all-targets --locked --features static-link -- -D wa
 - `crates/lynx-build-support/src/sdk.rs`：新增 static asset spec、严格 manifest 结构/验证、缓存/下载/解包安全校验、`ensure_static_desktop_runtime`。
 - `crates/lynx-host/build.rs`、`src/embedded_icu.rs` 及各平台 static binding：manifest 驱动链接、ICU 安全落盘、静态 feature dead-code/clippy 清理、macOS `lynx_view_unregister_native_renderer_host` 返回类型修正为 `c_int`。
 
-实测记录（本轮 review 修复后）：
+实测记录（两轮 review 修复后）：
 
 - `./scripts/verify.sh`：通过（patch series 应用/恢复、workspace check/test、clippy、shellcheck、collector Python 单元测试）。
-- `scripts/tests/test_collect_static_link_info.py`：9 个 parser/分类/原子写入测试通过。
+- `scripts/tests/test_collect_static_link_info.py`：13 个 parser/分类/转义/原子写入测试通过；`lynx-build-support` 单测 12 个通过；`cargo test -p lynx-host --lib --features static-link` 14 个测试（含 embedded ICU 私有目录/落盘）通过。
 - `./scripts/check-static-feature.sh`：macOS 主机和 Linux arm64 容器均通过（`cargo check` + `cargo clippy -D warnings`）；Windows target 的 `cargo xwin check/clippy --features static-link` 通过。
+- 第二轮 review 修复后额外验证：macOS manifest + `static=c++` 静态链接 `lynx-dialect-demo` 快照与动态 6/6 一致；Linux `collect-static-link-info.py --llvm-bin` 使用系统 `cc` 完成 355 根 probe；Windows 反斜杠 `.lib` 路径与 Ninja `$` 转义解析单测通过。
 - Linux 端到端（容器内 `build-lynx-sdk.sh --platform linux --skip-sync --package ...`）：生成 `linux-arm64-static` slot 和 `lynx-sdk-static-linux-arm64.tar.gz`；manifest 采集到 7 个系统库（`epoxy`, `rt`, `dl`, `fontconfig`, `freetype`, `pthread`, `m`），`audit.probe_roots = 355`，`audit.source = linux.ninja`，无绝对构建路径泄漏。
 - Linux 缓存槽消费：设置 `LYNX_CACHE_DIR`/`LYNX_SDK_TAG`、不设置 `LYNX_STATIC_LIB`，`cargo build --features lynx-host/static-link` 从 `linux-arm64-static` slot 读取 manifest 并成功链接，strip 后 15,885,200 B。
 - macOS：用采集脚本从真实 `libLynx.dylib` + 合成 target `.ninja` 生成 manifest 并完成 320 根 probe；`lynx-dialect-demo` static（manifest 驱动）与 dynamic 在 `env -i` 干净环境下 6/6 快照 PNG 逐字节一致。
 - Windows x64：用采集脚本生成的 30 库 MD manifest（不再强制 `d3d11`；import 交叉校验仅审计）通过 `cargo-xwin` 静态链接 `lynx-window-modal-demo`，输出 15,654,912 B；`llvm-readobj` import 交叉校验已验证可用并写入 `audit`。
 - ShellCheck 对全部相关脚本无告警；`scripts/check-static-feature.sh` 已加入 `verify.yml` 的 Linux/macOS/Windows 任务；Windows SDK 构建任务新增 Rust static demo smoke-link 步骤。
 
-未完成/需 CI 验证：
+未完成/需 CI 验证（最新状态以最终复跑和 CI 为准）：
 
 - **SDK tag 发布与 pin**：本轮修改 `patches/`、`scripts/build-lynx-sdk.sh`、`scripts/collect-static-link-info.py` 后会生成新的 SDK tag（以最终提交后的 `scripts/lynx-sdk-tag.sh --tag` 为准）。合并后必须运行 `build-lynx-sdk.yml` 发布新 tag 的 dynamic+static 资产，再更新 `DEFAULT_SDK_TAG` 并把 5 个 static asset 的 SHA-256 pin 到 `sdk.rs`。在此之前 static feature 的默认下载无法命中旧 Release。
 - macOS/Windows 原生打包脚本仍需由对应 CI runner 实际执行验证。

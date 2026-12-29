@@ -9,6 +9,38 @@ hosting behind one API (`HostApp`, `WindowHandle`, `Host`, `HostBackend`,
 Linux builds require libxkbcommon development files (`libxkbcommon-dev`
 on Debian and Ubuntu), including when using the prebuilt Lynx SDK.
 
+## Static linking (`static-link`, desktop only)
+
+Enable the opt-in `static-link` feature on macOS, Linux, or Windows to link the
+prebuilt LynxEngine archive into the final binary instead of loading
+`libLynx.dylib` / `liblynx.so` / `lynx.dll` at runtime:
+
+```bash
+cargo build --release --features lynx-host/static-link
+```
+
+- Resolution order: explicit `LYNX_STATIC_LIB` (archive with optional sibling
+  `manifest.json` + `icudtl.dat`), otherwise the cached/downloaded static SDK
+  release asset. Cached/downloaded static slots always require `manifest.json`.
+- `LYNX_ICU_DATA_PATH` overrides the ICU data file; relative paths are resolved
+  against the build script working directory and a missing explicit path is an
+  error. When omitted, `icudtl.dat` next to the archive is embedded at compile
+  time and materialized into a per-user private temp directory at runtime.
+- `manifest.json` link directives are validated by `build.rs` (schema, target
+  identity, path safety, Windows CRT/C++ runtime pairing, bundled libraries,
+  required Rust target features). Explicit `LYNX_STATIC_LIB` without a manifest
+  logs a warning and uses per-platform legacy link defaults.
+- Windows defaults to the `/MD` static SDK; `/MT` requires
+  `RUSTFLAGS="-C target-feature=+crt-static"` and a matching `/MT` manifest.
+- The feature is compiled only for desktop targets; enabling it on Android or
+  other targets is a compile error. `WindowConfig::lynx_dylib_path` and
+  `LYNX_DYLIB_PATH` are not used in static mode (there is no runtime loader).
+- Windows static objects retain `__declspec(dllexport)` directives from the C
+  API, which is harmless for executables; linking `lynx-host` statically into a
+  downstream Windows DLL may expose those symbols from that DLL.
+- Design, manifest schema, link collection, and release pipeline details are in
+  [`docs/static-linking.md`](../../docs/static-linking.md).
+
 ## First-frame-direct presentation
 
 On desktop, the built-in backends guarantee that a newly opened window's first visible

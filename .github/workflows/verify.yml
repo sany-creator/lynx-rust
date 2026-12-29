@@ -81,9 +81,7 @@ jobs:
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings
 
       - name: Check opt-in static-link feature
-        shell: bash
         run: ./scripts/check-static-feature.sh
-          ./scripts/check-static-feature.sh
 
   windows:
     name: Windows host check
@@ -109,3 +107,7 @@ jobs:
           cargo check -p lynx-host --all-targets --locked
           cargo test -p lynx-host --lib --locked
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings
+
+      - name: Check opt-in static-link feature
+        shell: bash
+        run: ./scripts/check-static-feature.sh

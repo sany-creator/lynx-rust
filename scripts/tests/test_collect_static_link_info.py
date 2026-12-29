@@ -34,7 +34,7 @@ build ./libLynx.dylib: solink obj/a.o
 WIN_NINJA = """\
 build ./lynx.dll ./lynx.dll.lib: link obj/a.obj
   ldflags = /DLL /IMPLIB:./lynx.dll.lib /OUT:./lynx.dll /OPT$:REF /INCREMENTAL$:NO /MACHINE$:X64 /FIXED$:NO /ignore$:4199 /NXCOMPAT /DYNAMICBASE /DELAYLOAD$:dwmapi.dll /SUBSYSTEM$:CONSOLE,5.02 /LIBPATH:/sdk/lib
-  libs = user32.lib msvcprt.lib dxguid.lib dxgi.lib d3d9.lib dwmapi.lib imm32.lib obj/third_party/angle/libEGL_static.lib
+  libs = user32.lib msvcprt.lib dxguid.lib dxgi.lib d3d9.lib dwmapi.lib imm32.lib obj/third_party/angle/libEGL_static.lib obj\\third_party\\angle\\libGLESv2_static.lib
   frameworks =
 """
 
@@ -112,6 +112,41 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaises(collector.CollectError):
                 collector.parse_windows(bad, crt_mode="md", dynamic_lib=None)
 
+    def test_ninja_escapes_preserve_windows_backslashes(self):
+        self.assertEqual(collector.lex_ninja_list("a$$ b"), ["a$", "b"])
+        self.assertEqual(collector.lex_ninja_list("foo$ bar"), ["foo bar"])
+        self.assertEqual(
+            collector.lex_ninja_list(r"obj\third_party\angle\libEGL_static.lib"),
+            [r"obj\third_party\angle\libEGL_static.lib"],
+        )
+        self.assertEqual(collector.lex_ninja_list("C$:"), ["C:"])
+
+    def test_ninja_continuation_and_non_link_blocks_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ninja = Path(tmp) / "linux.ninja"
+            ninja.write_text(
+                "build obj/stamp.stamp: stamp a\n"
+                "  libs = -lignored\n"
+                "build ./libLynx.so: solink obj/a.o\n"
+                "  ldflags = -shared -pthread $\n"
+                "    -Wl,-z,relro\n"
+                "  libs = -lepoxy $\n"
+                "    -lrt\n",
+                encoding="utf-8",
+            )
+            variables = collector.parse_target_ninja(ninja)
+            self.assertEqual(variables["libs"], ["-lepoxy", "-lrt"])
+
+    def test_linux_rejects_unknown_xlinker_argument(self):
+        variables = {"libs": [], "ldflags": ["-Xlinker", "-Wl,--mystery"]}
+        with self.assertRaises(collector.CollectError):
+            collector.parse_linux(variables, dynamic_lib=None)
+
+    def test_macos_rejects_force_load(self):
+        variables = {"libs": [], "ldflags": ["-force_load", "libfoo.a"]}
+        with self.assertRaises(collector.CollectError):
+            collector.parse_macos(variables, dynamic_lib=None)
+
     def test_normalize_lib_name(self):
         self.assertEqual(collector.normalize_lib_name("-l:libfoo.a"), "foo")
         self.assertEqual(collector.normalize_lib_name("-lbar"), "bar")
@@ -123,7 +158,7 @@ class CollectorTests(unittest.TestCase):
             ninja = tmp_path / "linux.ninja"
             ninja.write_text(TARGET_NINJA)
             manifest_path = tmp_path / "manifest.json"
-            manifest_path.write_text(json.dumps({"tag": "test"}))
+            manifest_path.write_text(json.dumps({"tag": "test"}), encoding="utf-8")
             archive = tmp_path / "libLynx.a"
             archive.write_bytes(b"")
             subprocess.run(
@@ -147,9 +182,9 @@ class CollectorTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            manifest = json.loads(manifest_path.read_text())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["audit"]["source"], "linux.ninja")
-            self.assertNotIn(str(tmp_path), manifest_path.read_text())
+            self.assertNotIn(str(tmp_path), manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["platform"], "linux-arm64")
             self.assertEqual(
                 sorted(p.name for p in tmp_path.iterdir()),

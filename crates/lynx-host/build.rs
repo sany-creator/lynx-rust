@@ -10,7 +10,6 @@ use lynx_build_support::workspace_root;
 
 fn main() {
     emit_sdk_env_directives();
-    println!("cargo:rerun-if-env-changed=LYNX_STATIC_LIB");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if !matches!(target_os.as_str(), "macos" | "linux" | "windows") {
@@ -132,18 +131,37 @@ fn emit_static_manifest_links(
     }
     for dir in &link.framework_dirs {
         let path = sdk_root.join(dir);
-        println!("cargo:rustc-link-search=native={}", path.display());
+        println!("cargo:rustc-link-search=framework={}", path.display());
     }
+    let bundled_libs = &manifest.requirements.bundled_libs;
     for lib in &link.libraries {
-        println!("cargo:rustc-link-lib={lib}");
-    }
-    for lib in &link.whole_archive_libraries {
-        println!("cargo:rustc-link-lib=static:+whole-archive={lib}");
-    }
-    for lib in &manifest.requirements.bundled_libs {
-        if !link.libraries.contains(lib) && !link.whole_archive_libraries.contains(lib) {
+        if !bundled_libs.contains(lib) {
             println!("cargo:rustc-link-lib={lib}");
         }
+    }
+    for lib in &link.whole_archive_libraries {
+        if !bundled_libs.contains(lib) {
+            println!("cargo:rustc-link-lib=static:+whole-archive={lib}");
+        }
+    }
+    for lib in bundled_libs {
+        let candidates = [
+            sdk_root.join(format!("lib{lib}.a")),
+            sdk_root.join(format!("lib{lib}.lib")),
+            sdk_root.join(format!("{lib}.lib")),
+        ];
+        let archive = candidates.iter().find(|path| path.is_file()).ok_or_else(|| {
+            format!(
+                "static SDK manifest bundled library `{lib}` is missing next to the archive: {}",
+                candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        println!("cargo:rerun-if-changed={}", archive.display());
+        println!("cargo:rustc-link-lib=static={lib}");
     }
     for framework in &link.frameworks {
         println!("cargo:rustc-link-lib=framework={framework}");

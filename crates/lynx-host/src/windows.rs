@@ -680,7 +680,6 @@ impl LynxDylib {
     }
 
     #[cfg(not(feature = "static-link"))]
-    #[cfg(not(feature = "static-link"))]
     fn load_dynamic(explicit_path: Option<&Path>) -> Result<Self, String> {
         let candidates = dylib_candidates(explicit_path);
         let mut last_err = String::from("no lynx.dll candidate found");

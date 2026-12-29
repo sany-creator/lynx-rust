@@ -465,8 +465,7 @@ jobs:
         env:
           CI: "true"
         run: |
-          TAG="$(./scripts/lynx-sdk-tag.sh --tag)"
-          export LYNX_STATIC_LIB="$PWD/.deps/lynx-sdk/$TAG/windows-static/Lynx.lib"
+          export LYNX_SDK_TAG="$(./scripts/lynx-sdk-tag.sh --tag)"
           cargo build --release --locked --target x86_64-pc-windows-msvc \
             -p lynx-window-modal-demo --features lynx-host/static-link
 

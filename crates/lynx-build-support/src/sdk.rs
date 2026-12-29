@@ -65,6 +65,7 @@ pub struct DesktopRuntimePaths {
 
 /// Resolved static LynxEngine archive and optional link metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StaticDesktopRuntimePaths {
     pub archive: PathBuf,
     pub icu_data: Option<PathBuf>,
@@ -73,6 +74,7 @@ pub struct StaticDesktopRuntimePaths {
 
 /// Link metadata emitted by `scripts/collect-static-link-info.py`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StaticSdkManifest {
     pub schema: u32,
     pub tag: String,
@@ -176,30 +178,48 @@ impl StaticSdkManifest {
         for feature in &self.requirements.rust_target_features {
             validate_manifest_name("rust_target_feature", feature.trim_start_matches('+'))?;
         }
-        match (
-            target_os,
-            self.requirements.crt_mode.as_deref(),
-            self.requirements.cpp_runtime.as_deref(),
-        ) {
-            ("windows", Some("md" | "mt"), Some(runtime)) => {
-                validate_manifest_name("cpp_runtime", runtime)?;
+        if target_os == "windows" {
+            match self.requirements.crt_mode.as_deref() {
+                Some("md" | "mt") => {}
+                Some(other) => {
+                    return Err(format!(
+                        "unsupported static SDK CRT mode `{other}` (expected `md` or `mt`)"
+                    ));
+                }
+                None => {
+                    return Err(
+                        "Windows static SDK manifest must declare `requirements.crt_mode` (`md` or `mt`)"
+                            .into(),
+                    );
+                }
             }
-            ("windows", None, _) => {
+            let Some(runtime) = self.requirements.cpp_runtime.as_deref() else {
                 return Err(
-                    "Windows static SDK manifest must declare `requirements.crt_mode` (`md` or `mt`)"
-                        .into(),
+                    "Windows static SDK manifest must declare `requirements.cpp_runtime`".into(),
                 );
+            };
+            validate_manifest_name("cpp_runtime", runtime)?;
+            match (self.requirements.crt_mode.as_deref(), runtime) {
+                (Some("md"), "msvcprt") | (Some("mt"), "libcpmt") => {}
+                (Some("md"), other) => {
+                    return Err(format!(
+                        "Windows static SDK CRT mode `md` requires `cpp_runtime = msvcprt`, got `{other}`"
+                    ));
+                }
+                (Some("mt"), other) => {
+                    return Err(format!(
+                        "Windows static SDK CRT mode `mt` requires `cpp_runtime = libcpmt`, got `{other}`"
+                    ));
+                }
+                _ => unreachable!("crt_mode was validated above"),
             }
-            ("windows", Some(other), _) => {
-                return Err(format!("unsupported static SDK CRT mode `{other}`"));
-            }
-            (_, None, None) => {}
-            (_, Some(_), _) => {
+        } else {
+            if self.requirements.crt_mode.is_some() {
                 return Err(format!(
                     "unexpected `requirements.crt_mode` in {target_os} static SDK manifest"
                 ));
             }
-            (_, None, Some(_)) => {
+            if self.requirements.cpp_runtime.is_some() {
                 return Err(format!(
                     "unexpected `requirements.cpp_runtime` in {target_os} static SDK manifest"
                 ));
@@ -241,11 +261,13 @@ fn validate_relative_subpath(kind: &str, value: &str) -> Result<(), String> {
 }
 
 fn validate_manifest_name(kind: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.'))
-    {
+    let mut bytes = value.bytes();
+    let valid_first = bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    let valid_rest =
+        bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.'));
+    if !valid_first || !valid_rest || matches!(value, "." | "..") {
         return Err(format!(
             "static SDK manifest {kind} `{value}` contains unsupported characters"
         ));
@@ -254,6 +276,7 @@ fn validate_manifest_name(kind: &str, value: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StaticLinkInfo {
     #[serde(default)]
     pub libraries: Vec<String>,
@@ -272,6 +295,7 @@ pub struct StaticLinkInfo {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StaticRequirements {
     #[serde(default)]
     pub crt_mode: Option<String>,
@@ -508,6 +532,18 @@ fn non_empty_env_path(var: &str) -> Option<PathBuf> {
 fn explicit_icu_data_path() -> Result<Option<PathBuf>, String> {
     let Some(path) = non_empty_env_path("LYNX_ICU_DATA_PATH") else {
         return Ok(None);
+    };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        env::current_dir()
+            .map_err(|e| {
+                format!(
+                    "failed to resolve current directory for LYNX_ICU_DATA_PATH {}: {e}",
+                    path.display()
+                )
+            })?
+            .join(path)
     };
     if !path.is_file() {
         return Err(format!(
@@ -753,6 +789,14 @@ fn ensure_cached_asset_with_files(
     Ok(slot_dir)
 }
 
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn fetch_and_extract(
     tag_dir: &Path,
     slot_dir: &Path,
@@ -764,6 +808,7 @@ fn fetch_and_extract(
     let archive_url = format!("{base_url}/{}", spec.asset_name);
     let pid = std::process::id();
     let archive_path = tag_dir.join(format!("{}.{pid}.part", spec.asset_name));
+    let _archive_guard = RemoveOnDrop(archive_path.clone());
 
     download_file(&archive_url, &archive_path)?;
 
@@ -775,10 +820,10 @@ fn fetch_and_extract(
     } else {
         let sums_url = format!("{base_url}/SHA256SUMS.txt");
         let sums_path = tag_dir.join(format!("SHA256SUMS.{pid}.part"));
+        let _sums_guard = RemoveOnDrop(sums_path.clone());
         download_file(&sums_url, &sums_path)?;
         let sums = fs::read_to_string(&sums_path)
             .map_err(|e| format!("failed to read SHA256SUMS.txt: {e}"))?;
-        let _ = fs::remove_file(&sums_path);
         parse_sha256_entry(&sums, spec.asset_name).ok_or_else(|| {
             format!(
                 "no checksum entry for {} in SHA256SUMS.txt for {tag}",
@@ -789,7 +834,6 @@ fn fetch_and_extract(
 
     let actual_sha = sha256_file(&archive_path)?;
     if actual_sha != expected_sha {
-        let _ = fs::remove_file(&archive_path);
         return Err(format!(
             "checksum mismatch for {}: expected {expected_sha}, got {actual_sha}",
             spec.asset_name
@@ -810,7 +854,6 @@ fn fetch_and_extract(
         .arg(&archive_path)
         .status()
         .map_err(|e| format!("failed to invoke tar: {e}"))?;
-    let _ = fs::remove_file(&archive_path);
     if !status.success() {
         let _ = fs::remove_dir_all(&stage_dir);
         return Err(format!("tar extraction exited with {status}"));
@@ -1142,7 +1185,29 @@ mod tests {
             .validate("windows", "x86_64", "Lynx.lib", Path::new("/tmp"))
             .unwrap_err();
         assert!(missing_crt.contains("crt_mode"));
+        manifest.requirements.crt_mode = Some("bad".into());
+        manifest.requirements.cpp_runtime = Some("msvcprt".into());
+        assert!(
+            manifest
+                .validate("windows", "x86_64", "Lynx.lib", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("unsupported static SDK CRT mode")
+        );
         manifest.requirements.crt_mode = Some("md".into());
+        manifest.requirements.cpp_runtime = None;
+        assert!(
+            manifest
+                .validate("windows", "x86_64", "Lynx.lib", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("cpp_runtime")
+        );
+        manifest.requirements.cpp_runtime = Some("libcpmt".into());
+        assert!(
+            manifest
+                .validate("windows", "x86_64", "Lynx.lib", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("requires `cpp_runtime = msvcprt`")
+        );
         manifest.requirements.cpp_runtime = Some("msvcprt".into());
         manifest.requirements.bundled_libs = vec!["c++".into()];
         let bundle_dir =
@@ -1171,6 +1236,44 @@ mod tests {
         for good in ["libLynx.a", "dir/manifest.json", "dir/", "a-b_c.dat"] {
             assert!(validate_tar_entry_path(good).is_ok(), "rejected {good:?}");
         }
+    }
+
+    #[test]
+    fn tar_archive_validation_accepts_regular_files() {
+        let dir = env::temp_dir().join(format!("lynx-sdk-tar-test-{}", std::process::id()));
+        let payload = dir.join("payload");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(payload.join("libLynx.a"), b"test").unwrap();
+        let archive = dir.join("valid.tar.gz");
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&payload)
+            .arg("libLynx.a")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        validate_tar_archive(&archive).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("libLynx.a", payload.join("escape")).unwrap();
+            let symlink_archive = dir.join("symlink.tar.gz");
+            let status = Command::new("tar")
+                .arg("-czf")
+                .arg(&symlink_archive)
+                .arg("-C")
+                .arg(&payload)
+                .arg("escape")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let err = validate_tar_archive(&symlink_archive).unwrap_err();
+            assert!(err.contains("non-regular"), "unexpected error: {err}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

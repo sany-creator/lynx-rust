@@ -48,6 +48,13 @@ pub mod android;
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod embedded_icu;
+#[cfg(all(
+    feature = "static-link",
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+))]
+compile_error!(
+    "lynx-host feature `static-link` is only supported on desktop targets (macOS, Linux, Windows)"
+);
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
