@@ -50,7 +50,6 @@ class CollectorTests(unittest.TestCase):
                 link["libraries"],
                 ["epoxy", "rt", "dl", "fontconfig", "freetype", "pthread"],
             )
-            self.assertEqual(link["library_dirs"], [])
             self.assertIsNone(requirements["crt_mode"])
             self.assertFalse(audit["dynamic_imports_checked"])
             self.assertGreater(audit["ignored_entries"], 0)
@@ -74,7 +73,6 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(
                 link["frameworks"], ["QuartzCore", "Cocoa", "Foundation"]
             )
-            self.assertEqual(link["weak_frameworks"], [])
             self.assertEqual(link["frameworks"].count("QuartzCore"), 1)
             self.assertEqual(requirements["bundled_libs"], ["c++"])
             self.assertIn("c++", link["libraries"])
@@ -85,10 +83,18 @@ class CollectorTests(unittest.TestCase):
             "libs": ["-framework", "QuartzCore.framework"],
             "ldflags": ["-Wl,-framework,QuartzCore"],
             "frameworks": ["QuartzCore.framework"],
-            "weak_frameworks": [],
         }
         link, _, _ = collector.parse_macos(variables, dynamic_lib=None)
         self.assertEqual(link["frameworks"], ["QuartzCore"])
+
+    def test_macos_weak_frameworks_fail_closed(self):
+        for variables in (
+            {"libs": ["-weak_framework", "Metal"], "ldflags": []},
+            {"libs": [], "ldflags": ["-Wl,-weak_framework,Metal"]},
+            {"libs": [], "ldflags": [], "weak_frameworks": ["Metal"]},
+        ):
+            with self.assertRaises(collector.CollectError):
+                collector.parse_macos(variables, dynamic_lib=None)
 
     def test_macos_framework_search_path_fails(self):
         variables = {"libs": [], "ldflags": ["-F", "/custom/frameworks"]}

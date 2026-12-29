@@ -96,28 +96,6 @@ fn emit_static_manifest_links(
     target_features: &str,
 ) -> Result<(), String> {
     let link = &manifest.link;
-    let available_features = target_features
-        .split(',')
-        .map(|feature| feature.trim().trim_start_matches('+'))
-        .filter(|feature| !feature.is_empty())
-        .collect::<Vec<_>>();
-    for feature in &manifest.requirements.rust_target_features {
-        let required = feature.trim_start_matches('+');
-        if !available_features.contains(&required) {
-            return Err(format!(
-                "static SDK manifest requires Rust target feature `{required}`, but the active target features are `{target_features}`"
-            ));
-        }
-    }
-
-    for dir in &link.library_dirs {
-        let path = sdk_root.join(dir);
-        println!("cargo:rustc-link-search=native={}", path.display());
-    }
-    for dir in &link.framework_dirs {
-        let path = sdk_root.join(dir);
-        println!("cargo:rustc-link-search=framework={}", path.display());
-    }
     let bundled_libs = &manifest.requirements.bundled_libs;
     for lib in bundled_libs {
         let candidates: Vec<std::path::PathBuf> = if target_os == "windows" {
@@ -147,19 +125,13 @@ fn emit_static_manifest_links(
             println!("cargo:rustc-link-lib={lib}");
         }
     }
-    for lib in &link.whole_archive_libraries {
-        println!("cargo:rustc-link-lib=static:+whole-archive={lib}");
-    }
-    for lib in bundled_libs {
-        if !link.libraries.contains(lib) && !link.whole_archive_libraries.contains(lib) {
-            println!("cargo:rustc-link-lib=static={lib}");
-        }
-    }
     for framework in &link.frameworks {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 
-    let crt_static = available_features.contains(&"crt-static");
+    let crt_static = target_features
+        .split(',')
+        .any(|feature| feature.trim().trim_start_matches('+') == "crt-static");
     let requirements = &manifest.requirements;
     if target_os == "windows" {
         match requirements.crt_mode.as_deref() {

@@ -182,8 +182,6 @@ def parse_target_ninja(path: Path) -> dict[str, list[str]]:
             "ldflags",
             "frameworks",
             "weak_frameworks",
-            "lib_dirs",
-            "swiftmodules",
         } and name not in variables:
             variables[name] = lex_ninja_list(value)
     if not variables:
@@ -372,18 +370,12 @@ def parse_linux(
     audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
-        "library_dirs": [],
         "frameworks": [],
-        "weak_frameworks": [],
-        "framework_dirs": [],
-        "linker_args": [],
-        "whole_archive_libraries": [],
     }
     requirements = {
         "crt_mode": None,
         "cpp_runtime": None,
         "bundled_libs": [],
-        "rust_target_features": [],
     }
     return link, requirements, audit
 
@@ -396,7 +388,6 @@ def parse_macos(
 ) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     frameworks: list[str] = []
-    weak_frameworks: list[str] = []
     ignored: list[str] = []
     seen_libs = set()
     seen_fw = set()
@@ -407,32 +398,30 @@ def parse_macos(
             seen_libs.add(name)
             libs.append(name)
 
-    def add_fw(name: str, weak: bool = False) -> None:
+    def add_fw(name: str) -> None:
         name = name.removesuffix(".framework")
         if not name or name.startswith("-"):
             raise CollectError(f"invalid macOS framework name: {name!r}")
-        target = weak_frameworks if weak else frameworks
-        seen = (weak, name)
-        if seen not in seen_fw:
-            seen_fw.add(seen)
-            target.append(name)
+        if name not in seen_fw:
+            seen_fw.add(name)
+            frameworks.append(name)
 
     def consume(tokens: list[str]) -> None:
         i = 0
         while i < len(tokens):
             token = tokens[i]
-            if token in {"-framework", "-weak_framework"}:
+            if token == "-framework":
                 if i + 1 >= len(tokens):
-                    raise CollectError(f"missing framework name after {token}")
-                add_fw(tokens[i + 1], weak=token == "-weak_framework")
+                    raise CollectError("missing framework name after -framework")
+                add_fw(tokens[i + 1])
                 i += 2
                 continue
+            if token == "-weak_framework" or token.startswith("-Wl,-weak_framework,"):
+                raise CollectError(
+                    "macOS weak frameworks are not supported in a static SDK manifest"
+                )
             if token.startswith("-Wl,-framework,"):
                 add_fw(token.split(",", 2)[2])
-                i += 1
-                continue
-            if token.startswith("-Wl,-weak_framework,"):
-                add_fw(token.split(",", 2)[2], weak=True)
                 i += 1
                 continue
             if token == "-Xlinker":
@@ -444,19 +433,18 @@ def parse_macos(
                     ignored.extend(tokens[i : i + 2])
                     i += 2
                     continue
-                if argument in {"-framework", "-weak_framework"}:
-                    weak = argument == "-weak_framework"
-                    if (
-                        i + 3 < len(tokens)
-                        and tokens[i + 2] == "-Xlinker"
-                        and tokens[i + 3] not in {"-framework", "-weak_framework"}
-                    ):
-                        add_fw(tokens[i + 3], weak=weak)
+                if argument == "-weak_framework":
+                    raise CollectError(
+                        "macOS weak frameworks are not supported in a static SDK manifest"
+                    )
+                if argument == "-framework":
+                    if i + 3 < len(tokens) and tokens[i + 2] == "-Xlinker":
+                        add_fw(tokens[i + 3])
                         ignored.extend(tokens[i : i + 4])
                         i += 4
                         continue
                     if i + 2 < len(tokens):
-                        add_fw(tokens[i + 2], weak=weak)
+                        add_fw(tokens[i + 2])
                         ignored.extend(tokens[i : i + 3])
                         i += 3
                         continue
@@ -570,18 +558,17 @@ def parse_macos(
 
     consume(variables.get("libs", []))
     consume(variables.get("ldflags", []))
+    if variables.get("weak_frameworks"):
+        raise CollectError(
+            "macOS weak frameworks are not supported in a static SDK manifest"
+        )
     framework_tokens = variables.get("frameworks", [])
-    weak_framework_tokens = variables.get("weak_frameworks", [])
-    if any(t in {"-framework", "-weak_framework"} for t in framework_tokens + weak_framework_tokens):
+    if "-framework" in framework_tokens:
         consume(framework_tokens)
-        consume(weak_framework_tokens)
     else:
         for fw in framework_tokens:
             if fw:
                 add_fw(fw)
-        for fw in weak_framework_tokens:
-            if fw:
-                add_fw(fw, weak=True)
 
     if dynamic_lib and dynamic_lib.is_file():
         otool = shutil.which("otool")
@@ -598,7 +585,7 @@ def parse_macos(
                     continue
                 deps.append(os.path.basename(dep))
                 m = re.search(r"/Frameworks/([^/]+)\.framework/", dep)
-                if m and (True, m.group(1)) not in seen_fw:
+                if m:
                     add_fw(m.group(1))
                     continue
                 m = re.search(r"/lib([^./]+)(?:\.[^/]*)?\.(?:dylib|tbd)$", dep)
@@ -623,18 +610,12 @@ def parse_macos(
     audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
-        "library_dirs": [],
         "frameworks": frameworks,
-        "weak_frameworks": weak_frameworks,
-        "framework_dirs": [],
-        "linker_args": [],
-        "whole_archive_libraries": [],
     }
     requirements = {
         "crt_mode": None,
         "cpp_runtime": None,
         "bundled_libs": ["c++"],
-        "rust_target_features": [],
     }
     return link, requirements, audit
 
@@ -754,18 +735,12 @@ def parse_windows(
     audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
-        "library_dirs": [],
         "frameworks": [],
-        "weak_frameworks": [],
-        "framework_dirs": [],
-        "linker_args": [],
-        "whole_archive_libraries": [],
     }
     requirements = {
         "crt_mode": crt_mode,
         "cpp_runtime": cpp_runtime,
         "bundled_libs": [],
-        "rust_target_features": [],
     }
     return link, requirements, audit
 
@@ -834,12 +809,8 @@ def run_probe(
         cmd = [compiler, str(probe_c), str(archive), "-o", str(probe_bin)]
         if platform == "linux":
             cmd.append("-Wl,--no-undefined")
-            for directory in link.get("library_dirs", []):
-                cmd.append(f"-L{archive.parent / directory}")
             for lib in link["libraries"]:
                 cmd.append(f"-l{lib}")
-            for lib in link.get("whole_archive_libraries", []):
-                cmd.extend(["-Wl,--whole-archive", f"-l{lib}", "-Wl,--no-whole-archive"])
         else:
             cmd.append("-Wl,-undefined,error")
             if arch:
@@ -863,14 +834,10 @@ def run_probe(
             if deployment_target:
                 cmd.append(f"-mmacosx-version-min={deployment_target}")
             cmd.extend(["-L", str(archive.parent)])
-            for directory in link.get("library_dirs", []):
-                cmd.extend(["-L", str(archive.parent / directory)])
             for lib in link["libraries"]:
                 cmd.append(f"-l{lib}")
             for fw in link["frameworks"]:
                 cmd.extend(["-framework", fw])
-            for fw in link["weak_frameworks"]:
-                cmd.extend(["-weak_framework", fw])
         subprocess.run(cmd, check=True)
         host_arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(
             host_platform.machine(), host_platform.machine()

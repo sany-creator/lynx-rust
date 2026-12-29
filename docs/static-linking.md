@@ -78,18 +78,12 @@ lynx-sdk-static-windows-x64.tar.gz
   "engine": "libLynx.a",
   "link": {
     "libraries": ["epoxy", "fontconfig", "freetype", "dl", "pthread", "m", "rt"],
-    "library_dirs": [],
-    "frameworks": [],
-    "weak_frameworks": [],
-    "framework_dirs": [],
-    "linker_args": [],
-    "whole_archive_libraries": []
+    "frameworks": []
   },
   "requirements": {
     "crt_mode": null,
     "cpp_runtime": null,
-    "bundled_libs": [],
-    "rust_target_features": []
+    "bundled_libs": []
   },
   "audit": {
     "source": "linux.ninja",
@@ -109,15 +103,11 @@ lynx-sdk-static-windows-x64.tar.gz
 - `variant`：必须为 `static`。
 - `engine`：必须与实际静态归档文件名一致（`libLynx.a` / `Lynx.lib`）。
 - `link.libraries`：最终消费者链接时需要传递的系统/导入库名字，**保持顺序**；Rust 侧对应 `cargo:rustc-link-lib=<name>`。名称只允许安全字符（`[A-Za-z0-9_+.-]`），不允许路径分隔符或空白。
-- `link.library_dirs` / `link.framework_dirs`：额外搜索目录，必须是 SDK 根目录内的相对路径；绝对路径、`..`、盘符/反斜杠会被拒绝。
-- `link.frameworks` / `link.weak_frameworks`：macOS frameworks；名称不带 `.framework` 后缀，Rust 侧对应 `cargo:rustc-link-lib=framework=<name>`。当前 Rust 没有稳定的 weak framework 传递方式，因此 `weak_frameworks` 必须为空。
-- `link.linker_args`：语义上必须传给最终链接器的原始 flag。依赖 crate 的 `build.rs` 无法可靠向下游二进制传递 `cargo:rustc-link-arg`，因此发布前必须为空；发现非空时 `build.rs` 直接报错。
-- `link.whole_archive_libraries`：需要按 whole-archive 语义传递的库；当前为空，预留字段。
+- `link.frameworks`：macOS frameworks；名称不带 `.framework` 后缀，Rust 侧对应 `cargo:rustc-link-lib=framework=<name>`。weak framework 当前不被支持，采集脚本遇到会直接报错。
 - `requirements.crt_mode`：Windows 必填（`md` 或 `mt`），非 Windows 必须为空；用于和 Rust `crt-static` 目标特性做一致性校验。
 - `requirements.cpp_runtime`：Windows 必填，且必须与 `crt_mode` 精确配对（`md` ↔ `msvcprt`，`mt` ↔ `libcpmt`），非 Windows 必须为空。
-- `requirements.bundled_libs`：静态归档中已自带的库（如 macOS `c++`）；`build.rs` 会校验对应文件（`libc++.a` 等）确实位于 SDK 根目录，按 `cargo:rustc-link-lib=static=<lib>` 强制静态链接（从 `link.libraries` 去重），并为归档文件发出 `rerun-if-changed`。
-- `requirements.rust_target_features`：可选的必需 Rust 目标特性名列表；`build.rs` 校验当前 `CARGO_CFG_TARGET_FEATURE` 是否全部满足。
-- 公开的 manifest/paths 结构体标记为 `#[non_exhaustive]`，后续增加诊断字段不破坏 semver。
+- `requirements.bundled_libs`：静态归档中已自带的库（如 macOS `c++`），必须同时出现在 `link.libraries` 中；`build.rs` 会校验对应归档（`libc++.a` / `.lib`）确实位于 SDK 根目录，按 `cargo:rustc-link-lib=static=<lib>` 链接，并为归档文件发出 `rerun-if-changed`。
+- 公开的 manifest/paths 结构体标记为 `#[non_exhaustive]`，后续增加字段不破坏 semver。
 - `audit`：仅用于诊断，不参与链接。只记录 target `.ninja` 文件名、采集脚本、动态依赖校验状态、系统依赖/未匹配导入的名称列表、被忽略条目的数量以及 probe 根符号数量，不写 CI 绝对路径。
 
 ## 4. 链接信息自动采集
@@ -126,7 +116,7 @@ lynx-sdk-static-windows-x64.tar.gz
 
 静态库 target 本身不执行链接，因此主来源是同一套 deps/config 构建出的动态 SDK target 的 GN 生成文件（例如 `out/clay_linux/obj/platform/linux/linux.ninja`、`out/clay_macos/obj/platform/darwin/macos/lynx_shared_library.ninja`、`out/clay_windows/obj/platform/windows/windows.ninja`）。
 
-这些文件里的 `libs`、`ldflags`、`frameworks`、`weak_frameworks` 已经包含 GN 解析后的传递依赖（例如 Linux `platform/linux/BUILD.gn` 顶层只写了 `epoxy`、`rt`，但生成结果会带出依赖 config 提供的 `fontconfig`、`freetype`、`pthread` 等）。采集脚本：`scripts/collect-static-link-info.py`（解析 target `.ninja` 变量，支持 Ninja 行续接与 `$:`/`$$`/`$ ` 转义；不依赖链接后的 `.rsp`，因为 Ninja 不保证保留响应文件）。
+这些文件里的 `libs`、`ldflags`、`frameworks` 已经包含 GN 解析后的传递依赖（例如 Linux `platform/linux/BUILD.gn` 顶层只写了 `epoxy`、`rt`，但生成结果会带出依赖 config 提供的 `fontconfig`、`freetype`、`pthread` 等）。采集脚本：`scripts/collect-static-link-info.py`（解析 target `.ninja` 变量，支持 Ninja 行续接与 `$:`/`$$`/`$ ` 转义；不依赖链接后的 `.rsp`，因为 Ninja 不保证保留响应文件）。
 
 ### 4.2 辅助校验：真实产物依赖
 
@@ -140,10 +130,10 @@ lynx-sdk-static-windows-x64.tar.gz
 
 采集脚本只保留消费者需要的依赖；共享库专属链接参数会被丢弃（`audit.ignored_entries` 记录数量，不输出可能包含构建路径的原始 token）。
 
-- **Linux 保留**：`-l<name>`、`-pthread`（映射为 `pthread`）。不采集 `-L`/sysroot 路径（`library_dirs` 为空，系统库使用消费者机器默认搜索路径）。
+- **Linux 保留**：`-l<name>`、`-pthread`（映射为 `pthread`）。不采集 `-L`/sysroot 路径（系统库使用消费者机器默认搜索路径）。
 - **Linux 丢弃**：`-shared`、`-fPIC`、`-Wl,-soname*`、`-Wl,--version-script*`、`-Wl,--dynamic-list*`、`-Wl,-rpath*`、`-Wl,--gc-sections`、`-Wl,--as-needed`、`-Wl,-z,*`、`-Wl,--build-id*`、`-Wl,--no-undefined`、`-Wl,--undefined-version`、`-fuse-ld=*`、LTO/plugin 参数、`--sysroot`、对象文件和引擎内部静态库路径。
-- **macOS 保留**：`libs`/`ldflags` 中的 `-framework`、`-weak_framework`、`-Wl,-framework,*`、`-Wl,-weak_framework,*` 与 `frameworks`/`weak_frameworks` 变量（统一去掉 `.framework` 后缀并去重）；`-l<name>` 展开为库名，并确保包含 `c++`、`objc`；`libc++.a` 作为 bundled lib 记录。
-- **macOS 丢弃**：`-dynamiclib`、`-Wl,-install_name*`、`-Wl,-exported_symbols_list*`、`-Wl,-rpath*`、`-arch`、deployment target、`-isysroot`、`-dead_strip`、`-F`（当前静态 manifest 不支持自定义 framework 搜索路径，遇到会报错）、对象/内部归档路径。
+- **macOS 保留**：`libs`/`ldflags` 中的 `-framework`、`-Wl,-framework,*` 与 `frameworks` 变量（统一去掉 `.framework` 后缀并去重）；`-l<name>` 展开为库名，并确保包含 `c++`、`objc`；`libc++.a` 作为 bundled lib 记录。weak framework 和 `-F` 自定义 framework 搜索路径会报错。
+- **macOS 丢弃**：`-dynamiclib`、`-Wl,-install_name*`、`-Wl,-exported_symbols_list*`、`-Wl,-rpath*`、`-arch`、deployment target、`-isysroot`、`-dead_strip`、对象/内部归档路径。
 - **Windows 保留**：bare `.lib` 中属于系统库白名单的导入库（如 `user32`、`dxguid`、`dxgi`、`d3d9`、`dwmapi`、`imm32` 等）；引擎内部路径 `.lib`（含 `/` 或 `\`）被忽略。动态 import 交叉校验仅写入 `audit`（`dynamic_imports` / `unmatched_imports`），不自动追加库，避免引入 MSVC SDK 中不存在导入库的系统 DLL（如 `bcryptprimitives.lib`）。
 - **Windows 丢弃**：CRT 库（`msvcprt`/`libcpmt`/`msvcrt`/`libcmt`/`vcruntime`/`ucrt`/`delayimp` 等）转为 `requirements`；`/DLL`、`/OUT:*`、`/IMPLIB:*`、`/PDB:*`、`/DEBUG`、`/NOENTRY`、`/MACHINE:*`、`/SUBSYSTEM:*`、`/ENTRY:*`、`/FIXED:NO`、`/NXCOMPAT`、`/DYNAMICBASE`、`/maxilksize:*`、`/DELAYLOAD:*`、`/OPT:REF*`、`/OPT:ICF*`、`/ignore:*`、`/LIBPATH:*`、`/DEFAULTLIB:*`、`/NODEFAULTLIB:*` 等。
 - **未知输入**：未知 Linux flag/library token、未知 macOS flag/framework 路径、未知 Windows flag/bare `.lib` 默认报错退出，要求显式加入 allow/deny 规则，避免静默漏掉重要参数。
@@ -218,7 +208,6 @@ cargo clippy -p lynx-host --all-targets --locked --features static-link -- -D wa
 - `crates/lynx-host/build.rs` 在 `static-link` feature 下：
   - 直接使用 `ensure_static_desktop_runtime` 的结果；没有本地目录/静态默认链接列表回退，manifest 或 ICU 缺失会直接报错；
   - 对 manifest 做完整校验（schema / tag / platform / variant / engine / 路径安全 / 库名 / framework 后缀 / bundled lib 文件存在 / Windows CRT 字段）；
-  - 校验 `requirements.rust_target_features` 是当前 target features 的子集；
   - 解析阶段要求 `icudtl.dat` 存在（sibling 或 `LYNX_ICU_DATA_PATH`），否则报错并提示放置位置；
   - 对 `archive`、`manifest.json`、`icudtl.dat` 输出 `rerun-if-changed`。
 - 内嵌 ICU 数据在运行时由共享的 `embedded_icu` helper 写入每用户私有目录（Unix：`$XDG_RUNTIME_DIR` 或 temp 目录下的 `lynx-host-<uid>` 0700 目录并校验属主/权限；Windows 使用 `%TEMP%/lynx-host`）：先写入同目录唯一 `.tmp`（`create_new`、Unix 0600）、`sync_all`，再原子 `rename` 到内容寻址文件名；已存在文件需完整内容校验，遇到 symlink/外属目录不写入并回退到进程独立私有目录，失败输出明确 warning。`LYNX_ICU_DATA_PATH` 相对路径会先转为绝对路径再传给 `include_bytes!`。
@@ -230,7 +219,7 @@ cargo clippy -p lynx-host --all-targets --locked --features static-link -- -D wa
 
 - `./scripts/verify.sh`：patch series 应用/恢复、workspace check/test、clippy、shellcheck、collector Python 单元测试。
 - `scripts/tests/test_collect_static_link_info.py`：parser 分类、Ninja 转义/续行、Windows 反斜杠路径、原子写 manifest 等单测。
-- `lynx-build-support` 单测：manifest schema/身份/路径安全/Windows CRT 配对/bundled lib/tar 条目校验。
+- `lynx-build-support` 单测：manifest schema/身份/名称安全/Windows CRT 配对/bundled lib/tar 条目校验。
 - `./scripts/check-static-feature.sh`：在 Linux/macOS/Windows CI 上以最小 fixture SDK 对 `lynx-host --features static-link` 执行 `cargo check` 与 `clippy -D warnings`（仅编译/lint，不执行最终链接；真实静态链接由 Windows smoke-link 和本地/CI 产物验证覆盖）。
 - `build-lynx-sdk.yml`：Linux 安装 `llvm-18-linker-tools`，Windows 构建任务在打包后执行真实静态 demo smoke-link。
 - 本地已实测（详细体积/命令见 PR）：Linux 端到端静态 SDK 打包 + manifest 驱动构建（7 个系统库、355 个 probe 根）；macOS collector/manifest + `lynx-dialect-demo` static/dynamic 6/6 快照一致；Windows x64 `cargo-xwin` 静态链接成功。

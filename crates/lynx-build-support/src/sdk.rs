@@ -121,31 +121,7 @@ impl StaticSdkManifest {
                 self.engine
             ));
         }
-        if !self.link.linker_args.is_empty() {
-            return Err(format!(
-                "static SDK manifest requires linker args that cannot be propagated from a dependency crate: {:?}",
-                self.link.linker_args
-            ));
-        }
-        if let Some(framework) = self.link.weak_frameworks.first() {
-            return Err(format!(
-                "static SDK manifest declares weak framework `{framework}` which cannot be propagated by build.rs"
-            ));
-        }
-        for dir in self
-            .link
-            .library_dirs
-            .iter()
-            .chain(self.link.framework_dirs.iter())
-        {
-            validate_relative_subpath("link directory", dir)?;
-        }
-        for lib in self
-            .link
-            .libraries
-            .iter()
-            .chain(self.link.whole_archive_libraries.iter())
-        {
+        for lib in &self.link.libraries {
             validate_manifest_name("library", lib)?;
         }
         for framework in &self.link.frameworks {
@@ -158,6 +134,11 @@ impl StaticSdkManifest {
         }
         for lib in &self.requirements.bundled_libs {
             validate_manifest_name("bundled_lib", lib)?;
+            if !self.link.libraries.contains(lib) {
+                return Err(format!(
+                    "static SDK manifest declares bundled library `{lib}`, but it is not listed in `link.libraries`"
+                ));
+            }
             let candidates: Vec<PathBuf> = if target_os == "windows" {
                 vec![
                     sdk_root.join(format!("{lib}.lib")),
@@ -176,9 +157,6 @@ impl StaticSdkManifest {
                         .join(", ")
                 ));
             }
-        }
-        for feature in &self.requirements.rust_target_features {
-            validate_manifest_name("rust_target_feature", feature.trim_start_matches('+'))?;
         }
         if target_os == "windows" {
             match self.requirements.crt_mode.as_deref() {
@@ -244,25 +222,6 @@ fn static_platform_id(target_os: &str, target_arch: &str) -> Result<&'static str
     }
 }
 
-fn validate_relative_subpath(kind: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.starts_with('/')
-        || value.starts_with('\\')
-        || value.contains('\\')
-        || value.contains(':')
-        || value.bytes().any(|byte| byte.is_ascii_control())
-        || Path::new(value).is_absolute()
-        || !Path::new(value)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return Err(format!(
-            "static SDK manifest {kind} `{value}` must be a relative path inside the SDK root"
-        ));
-    }
-    Ok(())
-}
-
 fn validate_manifest_name(kind: &str, value: &str) -> Result<(), String> {
     let mut bytes = value.bytes();
     let valid_first = bytes
@@ -278,36 +237,19 @@ fn validate_manifest_name(kind: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StaticLinkInfo {
-    #[serde(default)]
     pub libraries: Vec<String>,
-    #[serde(default)]
-    pub library_dirs: Vec<String>,
-    #[serde(default)]
     pub frameworks: Vec<String>,
-    #[serde(default)]
-    pub weak_frameworks: Vec<String>,
-    #[serde(default)]
-    pub framework_dirs: Vec<String>,
-    #[serde(default)]
-    pub linker_args: Vec<String>,
-    #[serde(default)]
-    pub whole_archive_libraries: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StaticRequirements {
-    #[serde(default)]
     pub crt_mode: Option<String>,
-    #[serde(default)]
     pub cpp_runtime: Option<String>,
-    #[serde(default)]
     pub bundled_libs: Vec<String>,
-    #[serde(default)]
-    pub rust_target_features: Vec<String>,
 }
 
 /// Resolved Android LynxEngine Maven repository and native `jniLibs` directory.
@@ -1092,18 +1034,12 @@ mod tests {
             "engine": "libLynx.a",
             "link": {
                 "libraries": ["epoxy", "fontconfig"],
-                "library_dirs": [],
-                "frameworks": [],
-                "weak_frameworks": [],
-                "framework_dirs": [],
-                "linker_args": [],
-                "whole_archive_libraries": []
+                "frameworks": []
             },
             "requirements": {
                 "crt_mode": null,
                 "cpp_runtime": null,
-                "bundled_libs": [],
-                "rust_target_features": []
+                "bundled_libs": []
             },
             "unknown_field": true
         }"#
@@ -1114,7 +1050,6 @@ mod tests {
         let manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
         assert_eq!(manifest.engine, "libLynx.a");
         assert_eq!(manifest.link.libraries, vec!["epoxy", "fontconfig"]);
-        assert!(manifest.link.linker_args.is_empty());
         assert_eq!(manifest.requirements.crt_mode, None);
         manifest
             .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
@@ -1152,21 +1087,6 @@ mod tests {
     #[test]
     fn static_manifest_rejects_unsafe_link_fields() {
         let mut manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
-        manifest.link.library_dirs = vec!["../outside".into()];
-        assert!(
-            manifest
-                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
-                .unwrap_err()
-                .contains("relative path")
-        );
-        manifest.link.library_dirs = vec!["/absolute".into()];
-        assert!(
-            manifest
-                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
-                .unwrap_err()
-                .contains("relative path")
-        );
-        manifest.link.library_dirs.clear();
         manifest.link.libraries = vec!["bad lib".into()];
         assert!(
             manifest
@@ -1180,7 +1100,7 @@ mod tests {
             manifest
                 .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
                 .unwrap_err()
-                .contains("bundled library")
+                .contains("not listed in `link.libraries`")
         );
     }
 
@@ -1217,6 +1137,7 @@ mod tests {
                 .contains("requires `cpp_runtime = msvcprt`")
         );
         manifest.requirements.cpp_runtime = Some("msvcprt".into());
+        manifest.link.libraries = vec!["c++".into()];
         manifest.requirements.bundled_libs = vec!["c++".into()];
         let bundle_dir =
             env::temp_dir().join(format!("lynx-sdk-bundle-test-{}", std::process::id()));

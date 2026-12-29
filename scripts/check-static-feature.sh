@@ -61,18 +61,12 @@ cat >"$TMP_DIR/manifest.json" <<MANIFEST
   "engine": "$engine",
   "link": {
     "libraries": [],
-    "library_dirs": [],
-    "frameworks": [],
-    "weak_frameworks": [],
-    "framework_dirs": [],
-    "linker_args": [],
-    "whole_archive_libraries": []
+    "frameworks": []
   },
   "requirements": {
     "crt_mode": $crt_mode,
     "cpp_runtime": $cpp_runtime,
-    "bundled_libs": [],
-    "rust_target_features": []
+    "bundled_libs": []
   }
 }
 MANIFEST
