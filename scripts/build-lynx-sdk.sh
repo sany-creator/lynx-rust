@@ -319,7 +319,7 @@ stage_host_cssc() {
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
     local archive="$PACKAGE_DIR/lynx-cssc-${platform_id}.tar.gz"
-    tar -C "$dst" -czf "$archive" "$binary" manifest.json
+    COPYFILE_DISABLE=1 tar -C "$dst" -czf "$archive" "$binary" manifest.json
     printf '==> Packaged %s\n' "$archive"
   fi
 }
@@ -517,7 +517,17 @@ EOF
   ar rcs "$static_dst/libLynx.a" "$lto_object"
   local libcxx_archive="$LYNX_SOURCE_DIR/buildtools/llvm/lib/libc++.a"
   if [[ -f "$libcxx_archive" ]]; then
-    lipo -thin "$target_arch" "$libcxx_archive" -output "$static_dst/libc++.a"
+    local libcxx_info
+    libcxx_info="$(lipo -info "$libcxx_archive" 2>&1)" || {
+      printf 'Failed to inspect %s: %s\n' "$libcxx_archive" "$libcxx_info" >&2
+      exit 1
+    }
+    if [[ "$libcxx_info" == *"Architectures in the fat file"* ]]; then
+      lipo -thin "$target_arch" "$libcxx_archive" -output "$static_dst/libc++.a"
+    else
+      lipo -verify_arch "$target_arch" "$libcxx_archive"
+      cp -- "$libcxx_archive" "$static_dst/libc++.a"
+    fi
   else
     printf 'Missing bundled libc++.a at %s\n' "$libcxx_archive" >&2
     exit 1

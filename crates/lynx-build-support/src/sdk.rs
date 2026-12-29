@@ -159,11 +159,14 @@ impl StaticSdkManifest {
         }
         for lib in &self.requirements.bundled_libs {
             validate_manifest_name("bundled_lib", lib)?;
-            let candidates = [
-                sdk_root.join(format!("lib{lib}.a")),
-                sdk_root.join(format!("lib{lib}.lib")),
-                sdk_root.join(format!("{lib}.lib")),
-            ];
+            let candidates: Vec<PathBuf> = if target_os == "windows" {
+                vec![
+                    sdk_root.join(format!("{lib}.lib")),
+                    sdk_root.join(format!("lib{lib}.lib")),
+                ]
+            } else {
+                vec![sdk_root.join(format!("lib{lib}.a"))]
+            };
             if !candidates.iter().any(|candidate| candidate.is_file()) {
                 return Err(format!(
                     "static SDK manifest declares bundled library `{lib}`, but none of {} exist next to the archive",
@@ -248,6 +251,7 @@ fn validate_relative_subpath(kind: &str, value: &str) -> Result<(), String> {
         || value.starts_with('\\')
         || value.contains('\\')
         || value.contains(':')
+        || value.bytes().any(|byte| byte.is_ascii_control())
         || Path::new(value).is_absolute()
         || !Path::new(value)
             .components()
@@ -1213,7 +1217,7 @@ mod tests {
         let bundle_dir =
             env::temp_dir().join(format!("lynx-sdk-bundle-test-{}", std::process::id()));
         fs::create_dir_all(&bundle_dir).unwrap();
-        fs::write(bundle_dir.join("libc++.a"), b"test").unwrap();
+        fs::write(bundle_dir.join("c++.lib"), b"test").unwrap();
         manifest
             .validate("windows", "x86_64", "Lynx.lib", &bundle_dir)
             .unwrap();

@@ -137,8 +137,9 @@ validate_tar_archive() {
   fi
   while IFS= read -r entry; do
     [[ -z "$entry" ]] && continue
-    if [[ "$entry" == "." || "$entry" == /* || "$entry" == *\* || "$entry" == *:* ||
-        "$entry" == ".." || "$entry" == ../* || "$entry" == */../* || "$entry" == */.. ]]; then
+    if [[ "$entry" == "." || "$entry" == /* || "$entry" == *\\* || "$entry" == *:* ||
+        "$entry" == ".." || "$entry" == ../* || "$entry" == */../* || "$entry" == */.. ||
+        "$entry" == ./* || "$entry" == */./* || "$entry" == */. ]]; then
       printf 'Unsafe tar entry path in %s: %s\n' "$archive" "$entry" >&2
       return 1
     fi

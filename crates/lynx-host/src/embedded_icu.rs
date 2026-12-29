@@ -141,6 +141,7 @@ fn write_temporary_file(dir: &Path, hash: u64) -> io::Result<PathBuf> {
         match create_new_file(&candidate) {
             Ok(mut file) => {
                 if let Err(err) = file.write_all(BYTES).and_then(|()| file.sync_all()) {
+                    drop(file);
                     let _ = fs::remove_file(&candidate);
                     return Err(err);
                 }

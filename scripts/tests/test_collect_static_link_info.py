@@ -120,6 +120,13 @@ class CollectorTests(unittest.TestCase):
             [r"obj\third_party\angle\libEGL_static.lib"],
         )
         self.assertEqual(collector.lex_ninja_list("C$:"), ["C:"])
+        self.assertEqual(
+            collector.lex_ninja_list('"/LIBPATH$:C$:\\Program Files\\SDK"'),
+            ["/LIBPATH:C:\\Program Files\\SDK"],
+        )
+        self.assertEqual(collector.lex_ninja_list("a$$"), ["a$"])
+        with self.assertRaises(collector.CollectError):
+            collector.lex_ninja_list("a$")
 
     def test_ninja_continuation_and_non_link_blocks_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,6 +143,15 @@ class CollectorTests(unittest.TestCase):
             )
             variables = collector.parse_target_ninja(ninja)
             self.assertEqual(variables["libs"], ["-lepoxy", "-lrt"])
+            even = Path(tmp) / "even.ninja"
+            even.write_text(
+                "build ./libLynx.so: solink obj/a.o\n"
+                "  libs = -lepoxy $$\n"
+                "  frameworks =\n",
+                encoding="utf-8",
+            )
+            variables = collector.parse_target_ninja(even)
+            self.assertEqual(variables["libs"], ["-lepoxy", "$"])
 
     def test_linux_rejects_unknown_xlinker_argument(self):
         variables = {"libs": [], "ldflags": ["-Xlinker", "-Wl,--mystery"]}

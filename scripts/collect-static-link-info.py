@@ -100,17 +100,6 @@ def lex_ninja_list(value: str) -> list[str]:
     i = 0
     while i < len(value):
         char = value[i]
-        if quote is not None:
-            if char == quote:
-                quote = None
-            else:
-                buf.append(char)
-            i += 1
-            continue
-        if char in "\"'":
-            quote = char
-            i += 1
-            continue
         if char == "$":
             if i + 1 >= len(value):
                 raise CollectError("trailing `$` escape in Ninja value")
@@ -126,6 +115,17 @@ def lex_ninja_list(value: str) -> list[str]:
             else:
                 raise CollectError(f"unsupported Ninja escape `${nxt}` in {value!r}")
             i += 2
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                buf.append(char)
+            i += 1
+            continue
+        if char in "\"'":
+            quote = char
+            i += 1
             continue
         if char.isspace():
             if buf:
@@ -147,13 +147,15 @@ def parse_target_ninja(path: Path) -> dict[str, list[str]]:
         raise CollectError(f"target ninja file not found: {path}")
     variables: dict[str, list[str]] = {}
     raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    # Ninja line continuations end with `$`; join them before matching variables.
+    # Ninja line continuations end with an odd number of `$`; join them before
+    # matching variables.
     lines: list[str] = []
     pending = ""
     for raw in raw_lines:
         if pending:
             raw = raw.lstrip()
-        if raw.endswith("$") and not raw.endswith("$$"):
+        trailing_dollars = len(raw) - len(raw.rstrip("$"))
+        if trailing_dollars % 2 == 1:
             pending += raw[:-1]
             continue
         lines.append(pending + raw)
@@ -443,9 +445,22 @@ def parse_macos(
                     i += 2
                     continue
                 if argument in {"-framework", "-weak_framework"}:
-                    consume(tokens[i + 1 :])
-                    i = len(tokens)
-                    continue
+                    weak = argument == "-weak_framework"
+                    if (
+                        i + 3 < len(tokens)
+                        and tokens[i + 2] == "-Xlinker"
+                        and tokens[i + 3] not in {"-framework", "-weak_framework"}
+                    ):
+                        add_fw(tokens[i + 3], weak=weak)
+                        ignored.extend(tokens[i : i + 4])
+                        i += 4
+                        continue
+                    if i + 2 < len(tokens):
+                        add_fw(tokens[i + 2], weak=weak)
+                        ignored.extend(tokens[i : i + 3])
+                        i += 3
+                        continue
+                    raise CollectError(f"missing framework name after {token} {argument}")
                 raise CollectError(f"unsupported macOS -Xlinker argument: {argument!r}")
             if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-o"}:
                 ignored.append(token)
@@ -798,7 +813,9 @@ def run_probe(
         # Prefer the system toolchain so it uses Apple's linker/TAPI support.
         compiler = "/usr/bin/clang"
     elif platform == "linux":
-        compiler = shutil.which("cc") or "/usr/bin/cc"
+        compiler = shutil.which("cc") or (
+            "/usr/bin/cc" if Path("/usr/bin/cc").is_file() else None
+        )
     else:
         compiler = shutil.which("clang") or shutil.which("cc")
     if not compiler:
