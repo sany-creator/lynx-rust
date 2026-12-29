@@ -27,7 +27,7 @@ use crate::{
 };
 
 pub const DEFAULT_SDK_REPO: &str = "sany-creator/lynx-rust";
-pub const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-6602d17b";
+pub const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-2a2882c5";
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 const STALE_LOCK_AGE: Duration = Duration::from_secs(300);
@@ -308,31 +308,31 @@ fn static_desktop_runtime_spec(target_os: &str, target_arch: &str) -> Result<Ass
             slot: "macos-static",
             asset_name: "lynx-sdk-static-macos-arm64.tar.gz",
             marker_file: "libLynx.a",
-            pinned_sha256: None,
+            pinned_sha256: Some("bb363bbc628194626b09404de1b474a018fd4692aa59f0893b0979aff90d1609"),
         }),
         ("macos", "x86_64") => Ok(AssetSpec {
             slot: "macos-x86_64-static",
             asset_name: "lynx-sdk-static-macos-x86_64.tar.gz",
             marker_file: "libLynx.a",
-            pinned_sha256: None,
+            pinned_sha256: Some("b43150618cf0f059b82cab7c03dca889a2b04ae80fd14723e60c281adc43f070"),
         }),
         ("linux", "x86_64") => Ok(AssetSpec {
             slot: "linux-static",
             asset_name: "lynx-sdk-static-linux-x86_64.tar.gz",
             marker_file: "libLynx.a",
-            pinned_sha256: None,
+            pinned_sha256: Some("851c8a516b782e7e8500f0d811a072603a0befa88d74b157b0b8f9438cb82a62"),
         }),
         ("linux", "aarch64") => Ok(AssetSpec {
             slot: "linux-arm64-static",
             asset_name: "lynx-sdk-static-linux-arm64.tar.gz",
             marker_file: "libLynx.a",
-            pinned_sha256: None,
+            pinned_sha256: Some("bb0e288c25a1287c1d1b0a5d7deb9b537beb0fa595ebf7f27d383a009d97c62b"),
         }),
         ("windows", "x86_64") => Ok(AssetSpec {
             slot: "windows-static",
             asset_name: "lynx-sdk-static-windows-x64.tar.gz",
             marker_file: "Lynx.lib",
-            pinned_sha256: None,
+            pinned_sha256: Some("b10b6a284b77562bb8ff42b1ed53c2389bfe8f958cbd8a86f7edc90300a708fb"),
         }),
         _ => Err(format!(
             "unsupported static Lynx SDK target `{target_os}-{target_arch}` (supported: macos-arm64, macos-x86_64, linux-x86_64, linux-arm64, windows-x64)"
@@ -346,31 +346,31 @@ fn host_cssc_spec(host_os: &str, host_arch: &str) -> Result<AssetSpec, String> {
             slot: "host-macos-arm64",
             asset_name: "lynx-cssc-macos-arm64.tar.gz",
             marker_file: "lynx-cssc",
-            pinned_sha256: Some("8a853f136400c716ea25b7ebfbfd91b8a79019175a4bad105c2c4093a17a44b8"),
+            pinned_sha256: Some("7b2f7d74e5bed506183a4e8d74f0f26cc526fe9624e5ea79907296d46e986bd3"),
         }),
         ("macos", "x86_64") => Ok(AssetSpec {
             slot: "host-macos-x86_64",
             asset_name: "lynx-cssc-macos-x86_64.tar.gz",
             marker_file: "lynx-cssc",
-            pinned_sha256: Some("c0939d3d2d45836ad7456b984052679244071c2a4f65e25205c56c2f637703f8"),
+            pinned_sha256: Some("5fb9e5ed66735b17a10f9b75c0e25a5c785e139d72ebc3ac2de3311ccb668399"),
         }),
         ("linux", "x86_64") => Ok(AssetSpec {
             slot: "host-linux-x86_64",
             asset_name: "lynx-cssc-linux-x86_64.tar.gz",
             marker_file: "lynx-cssc",
-            pinned_sha256: Some("7b8db3501c12b6ecc9e0709db455f746d17bf415b847c3937fef1e411dfc83c4"),
+            pinned_sha256: Some("0fc5a6b00907fe8e9438668dbefbe5510af996b4cccd2cec9f65f6e667c4be2b"),
         }),
         ("linux", "aarch64") => Ok(AssetSpec {
             slot: "host-linux-arm64",
             asset_name: "lynx-cssc-linux-arm64.tar.gz",
             marker_file: "lynx-cssc",
-            pinned_sha256: Some("376a62c392ff2b9f903fef8ab9e36b0b17916edd93bac219b843482f482dcbc4"),
+            pinned_sha256: Some("ee3614dd35d2b2dc36499a34b1a0bed2acba20fd1e094272dcd571ace165cab2"),
         }),
         ("windows", "x86_64") => Ok(AssetSpec {
             slot: "host-windows-x64",
             asset_name: "lynx-cssc-windows-x64.tar.gz",
             marker_file: "lynx-cssc.exe",
-            pinned_sha256: Some("259cb47edad9b55cb204738202fbe4b83b8b9f92cff91afce947b5f875ccf9d7"),
+            pinned_sha256: Some("b96dafd581a31d1daf74d9ddad546f6f434ecc85f34d92324db7c308e4e9cd31"),
         }),
         _ => Err(format!(
             "unsupported host platform `{host_os}-{host_arch}` for prebuilt lynx-cssc; set LYNX_CSSC to a locally built compiler"
@@ -383,7 +383,7 @@ fn android_runtime_spec() -> AssetSpec {
         slot: "android",
         asset_name: "lynx-sdk-android-arm64.tar.gz",
         marker_file: "manifest.json",
-        pinned_sha256: Some("2ec9aea611ba7f49ee52c3a52d5ab9fbe8a0a97456c12e3a48d94405d5eaff49"),
+        pinned_sha256: Some("9e5b749885ef9eb6795656cc9b7a999b0f7fe5b36c931ae685a959d93e22cd15"),
     }
 }
 
