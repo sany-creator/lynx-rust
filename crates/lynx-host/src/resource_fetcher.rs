@@ -146,6 +146,74 @@ unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
 }
 
 impl ResourceFetcherApi {
+    #[cfg(feature = "static-link")]
+    pub(crate) unsafe fn from_static() -> Self {
+        unsafe extern "C" {
+            fn lynx_generic_resource_fetcher_create_with_finalizer(
+                user_data: *mut c_void,
+                finalizer: Option<FetcherFinalizerFn>,
+            ) -> *mut LynxGenericResourceFetcherOpaque;
+            fn lynx_generic_resource_fetcher_get_user_data(
+                fetcher: *mut LynxGenericResourceFetcherOpaque,
+            ) -> *mut c_void;
+            fn lynx_generic_resource_fetcher_bind_fetch_resource(
+                fetcher: *mut LynxGenericResourceFetcherOpaque,
+                callback: OnFetchResourceFn,
+            );
+            fn lynx_generic_resource_fetcher_bind_cancel_fetch(
+                fetcher: *mut LynxGenericResourceFetcherOpaque,
+                callback: OnCancelFetchFn,
+            );
+            fn lynx_generic_resource_fetcher_release(
+                fetcher: *mut LynxGenericResourceFetcherOpaque,
+            );
+            fn lynx_resource_request_get_id(request: *mut LynxResourceRequestOpaque) -> u64;
+            fn lynx_resource_request_get_url(
+                request: *mut LynxResourceRequestOpaque,
+            ) -> *const c_char;
+            fn lynx_resource_request_release(request: *mut LynxResourceRequestOpaque);
+            fn lynx_resource_response_set_code(
+                response: *mut LynxResourceResponseOpaque,
+                code: c_int,
+            );
+            fn lynx_resource_response_set_error_message(
+                response: *mut LynxResourceResponseOpaque,
+                error_message: *const c_char,
+            );
+            fn lynx_resource_response_set_data(
+                response: *mut LynxResourceResponseOpaque,
+                data: *mut u8,
+                length: usize,
+                destructor: Option<ResponseDataDtorFn>,
+                user_data: *mut c_void,
+            );
+            fn lynx_resource_response_callback(response: *mut LynxResourceResponseOpaque);
+            fn lynx_resource_response_release(response: *mut LynxResourceResponseOpaque);
+            fn lynx_view_builder_set_generic_resource_fetcher(
+                builder: *mut c_void,
+                fetcher: *mut LynxGenericResourceFetcherOpaque,
+            );
+        }
+
+        Self {
+            create_with_finalizer: lynx_generic_resource_fetcher_create_with_finalizer,
+            get_user_data: lynx_generic_resource_fetcher_get_user_data,
+            bind_fetch_resource: lynx_generic_resource_fetcher_bind_fetch_resource,
+            bind_cancel_fetch: lynx_generic_resource_fetcher_bind_cancel_fetch,
+            release: lynx_generic_resource_fetcher_release,
+            request_get_id: lynx_resource_request_get_id,
+            request_get_url: lynx_resource_request_get_url,
+            request_release: lynx_resource_request_release,
+            response_set_code: lynx_resource_response_set_code,
+            response_set_error_message: lynx_resource_response_set_error_message,
+            response_set_data: lynx_resource_response_set_data,
+            response_callback: lynx_resource_response_callback,
+            response_release: lynx_resource_response_release,
+            view_builder_set_generic_resource_fetcher:
+                lynx_view_builder_set_generic_resource_fetcher,
+        }
+    }
+
     // SAFETY: `handle` must be a valid `dlopen` handle to `liblynx.so` / `libLynx.dylib`. Every
     // required symbol is resolved with `try_load_symbol`; if any is missing this returns `None`
     // and the host simply runs without a resource fetcher.

@@ -242,6 +242,140 @@ type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
 
+#[cfg(feature = "static-link")]
+mod static_api {
+    use super::*;
+
+    unsafe extern "C" {
+        pub fn lynx_log_init(callback: LogCallbackFn);
+        pub fn lynx_log_set_minimum_level(level: c_int);
+        pub fn lynx_renderer_get_api() -> *const lynx_renderer::sys::LynxRendererApi;
+        pub fn lynx_view_builder_create() -> *mut LynxViewBuilderOpaque;
+        pub fn lynx_view_builder_release(builder: *mut LynxViewBuilderOpaque);
+        pub fn lynx_view_builder_set_screen_size(
+            builder: *mut LynxViewBuilderOpaque,
+            width: *const f32,
+            height: *const f32,
+            scale: *const f32,
+        );
+        pub fn lynx_view_builder_set_frame(
+            builder: *mut LynxViewBuilderOpaque,
+            x: *const f32,
+            y: *const f32,
+            width: *const f32,
+            height: *const f32,
+        );
+        pub fn lynx_view_builder_set_windowless_renderer(
+            builder: *mut LynxViewBuilderOpaque,
+            renderer: *mut LynxWindowlessRendererOpaque,
+        );
+        pub fn lynx_view_builder_set_enable_js_runtime(
+            builder: *mut LynxViewBuilderOpaque,
+            enable: bool,
+        );
+        pub fn lynx_view_builder_set_icu_data_path(
+            builder: *mut LynxViewBuilderOpaque,
+            icu_data_path: *const c_char,
+        );
+        pub fn lynx_view_builder_set_default_background_color(
+            builder: *mut LynxViewBuilderOpaque,
+            color: u32,
+        );
+        pub fn lynx_view_create(
+            builder: *mut LynxViewBuilderOpaque,
+            parent: *mut c_void,
+        ) -> *mut LynxViewOpaque;
+        pub fn lynx_view_release(view: *mut LynxViewOpaque);
+        pub fn lynx_view_set_frame(
+            view: *mut LynxViewOpaque,
+            x: *const f32,
+            y: *const f32,
+            width: *const f32,
+            height: *const f32,
+        );
+        pub fn lynx_view_update_screen_metrics_v2(
+            view: *mut LynxViewOpaque,
+            width: f32,
+            height: f32,
+            scale: f32,
+        );
+        pub fn lynx_view_register_native_renderer_host(view: *mut LynxViewOpaque) -> u64;
+        pub fn lynx_view_unregister_native_renderer_host(
+            view: *mut LynxViewOpaque,
+            host_token: u64,
+        ) -> c_int;
+        pub fn lynx_windowless_set_global_ui_task_runner(
+            config: *const LynxWindowlessUiTaskRunnerConfig,
+        ) -> bool;
+        pub fn lynx_windowless_run_ui_task(task: LynxTask) -> bool;
+        pub fn lynx_windowless_renderer_create_with_finalizer(
+            renderer_type: c_int,
+            user_data: *mut c_void,
+            finalizer: Option<WindowlessFinalizerFn>,
+        ) -> *mut LynxWindowlessRendererOpaque;
+        pub fn lynx_windowless_renderer_release(renderer: *mut LynxWindowlessRendererOpaque);
+        pub fn lynx_windowless_renderer_get_user_data(
+            renderer: *mut LynxWindowlessRendererOpaque,
+        ) -> *mut c_void;
+        pub fn lynx_windowless_renderer_bind_on_software_present(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSoftwarePresentFn,
+        );
+        pub fn lynx_windowless_renderer_bind_on_software_present_v2(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSoftwarePresentV2Fn,
+        );
+        pub fn lynx_windowless_renderer_bind_on_post_task(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnPostTaskFn,
+        );
+        pub fn lynx_windowless_renderer_bind_activate_system_cursor(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnActivateSystemCursorFn,
+        );
+        pub fn lynx_windowless_renderer_bind_get_clipboard_data(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnGetClipboardDataFn,
+        );
+        pub fn lynx_windowless_renderer_bind_set_clipboard_data(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSetClipboardDataFn,
+        );
+        pub fn lynx_windowless_renderer_bind_show_text_input(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnShowTextInputFn,
+        );
+        pub fn lynx_windowless_renderer_bind_update_caret_position(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnUpdateCaretPositionFn,
+        );
+        pub fn lynx_windowless_renderer_bind_set_marked_text_rect(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSetMarkedTextRectFn,
+        );
+        pub fn lynx_windowless_renderer_bind_set_cursor_position(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSetCursorPositionFn,
+        );
+        pub fn lynx_windowless_renderer_bind_set_editable_transform(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            callback: OnSetEditableTransformFn,
+        );
+        pub fn lynx_windowless_renderer_run_task(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            task: LynxTask,
+        );
+        pub fn lynx_windowless_renderer_send_pointer_event(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            event: *mut LynxPointerEvent,
+        );
+        pub fn lynx_windowless_renderer_send_key_event(
+            renderer: *mut LynxWindowlessRendererOpaque,
+            event: *mut LynxKeyEvent,
+        );
+    }
+}
+
 static MIN_LOG_LEVEL: AtomicI32 = AtomicI32::new(LYNX_LOG_WARNING);
 static RENDERER_GET_USER_DATA: OnceLock<WindowlessRendererGetUserDataFn> = OnceLock::new();
 static TASK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -439,6 +573,103 @@ impl LynxDylib {
     }
 
     fn load(explicit_path: Option<&Path>) -> Result<Self, String> {
+        #[cfg(feature = "static-link")]
+        {
+            let _ = explicit_path;
+            return Self::load_static();
+        }
+
+        #[cfg(not(feature = "static-link"))]
+        Self::load_dynamic(explicit_path)
+    }
+
+    #[cfg(feature = "static-link")]
+    fn load_static() -> Result<Self, String> {
+        unsafe {
+            let min_level = configured_min_log_level();
+            MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
+            static_api::lynx_log_init(lynx_log_callback);
+            static_api::lynx_log_set_minimum_level(min_level);
+
+            let dylib = Self {
+                _handle: std::ptr::null_mut(),
+                renderer_get_api: static_api::lynx_renderer_get_api,
+                view_builder_create: static_api::lynx_view_builder_create,
+                view_builder_release: static_api::lynx_view_builder_release,
+                view_builder_set_screen_size: static_api::lynx_view_builder_set_screen_size,
+                view_builder_set_frame: static_api::lynx_view_builder_set_frame,
+                view_builder_set_windowless_renderer:
+                    static_api::lynx_view_builder_set_windowless_renderer,
+                view_builder_set_enable_js_runtime:
+                    static_api::lynx_view_builder_set_enable_js_runtime,
+                view_builder_set_icu_data_path: Some(
+                    static_api::lynx_view_builder_set_icu_data_path,
+                ),
+                view_builder_set_default_background_color: Some(
+                    static_api::lynx_view_builder_set_default_background_color,
+                ),
+                view_create: static_api::lynx_view_create,
+                view_release: static_api::lynx_view_release,
+                view_set_frame: static_api::lynx_view_set_frame,
+                view_update_screen_metrics_v2: static_api::lynx_view_update_screen_metrics_v2,
+                view_register_native_renderer_host:
+                    static_api::lynx_view_register_native_renderer_host,
+                view_unregister_native_renderer_host:
+                    static_api::lynx_view_unregister_native_renderer_host,
+                windowless_set_global_ui_task_runner: Some(
+                    static_api::lynx_windowless_set_global_ui_task_runner,
+                ),
+                windowless_run_ui_task: Some(static_api::lynx_windowless_run_ui_task),
+                windowless_renderer_create_with_finalizer:
+                    static_api::lynx_windowless_renderer_create_with_finalizer,
+                windowless_renderer_release: static_api::lynx_windowless_renderer_release,
+                windowless_renderer_get_user_data:
+                    static_api::lynx_windowless_renderer_get_user_data,
+                windowless_renderer_bind_on_software_present:
+                    static_api::lynx_windowless_renderer_bind_on_software_present,
+                windowless_renderer_bind_on_software_present_v2: Some(
+                    static_api::lynx_windowless_renderer_bind_on_software_present_v2,
+                ),
+                windowless_renderer_bind_on_post_task:
+                    static_api::lynx_windowless_renderer_bind_on_post_task,
+                windowless_renderer_bind_activate_system_cursor: Some(
+                    static_api::lynx_windowless_renderer_bind_activate_system_cursor,
+                ),
+                windowless_renderer_bind_get_clipboard_data: Some(
+                    static_api::lynx_windowless_renderer_bind_get_clipboard_data,
+                ),
+                windowless_renderer_bind_set_clipboard_data: Some(
+                    static_api::lynx_windowless_renderer_bind_set_clipboard_data,
+                ),
+                windowless_renderer_bind_show_text_input: Some(
+                    static_api::lynx_windowless_renderer_bind_show_text_input,
+                ),
+                windowless_renderer_bind_update_caret_position: Some(
+                    static_api::lynx_windowless_renderer_bind_update_caret_position,
+                ),
+                windowless_renderer_bind_set_marked_text_rect: Some(
+                    static_api::lynx_windowless_renderer_bind_set_marked_text_rect,
+                ),
+                windowless_renderer_bind_set_cursor_position: Some(
+                    static_api::lynx_windowless_renderer_bind_set_cursor_position,
+                ),
+                windowless_renderer_bind_set_editable_transform: Some(
+                    static_api::lynx_windowless_renderer_bind_set_editable_transform,
+                ),
+                windowless_renderer_run_task: static_api::lynx_windowless_renderer_run_task,
+                windowless_renderer_send_pointer_event:
+                    static_api::lynx_windowless_renderer_send_pointer_event,
+                windowless_renderer_send_key_event:
+                    static_api::lynx_windowless_renderer_send_key_event,
+                resource_fetcher: Some(crate::resource_fetcher::ResourceFetcherApi::from_static()),
+            };
+            let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
+            Ok(dylib)
+        }
+    }
+
+    #[cfg(not(feature = "static-link"))]
+    fn load_dynamic(explicit_path: Option<&Path>) -> Result<Self, String> {
         let candidates = dylib_candidates(explicit_path);
         let mut last_err = String::from("no lynx.dll candidate found");
 
@@ -708,6 +939,10 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    #[cfg(feature = "static-link")]
+    if let Some(path) = embedded_icu_data_path() {
+        return Some(path);
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent()
     {
@@ -742,6 +977,26 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(feature = "static-link")]
+fn embedded_icu_data_path() -> Option<PathBuf> {
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &byte in BYTES {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let path = std::env::temp_dir().join(format!("lynx-icudtl-{hash:016x}.dat"));
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == BYTES.len() as u64) {
+            return Some(path);
+        }
+        std::fs::write(&path, BYTES).ok()?;
+        Some(path)
+    })
+    .clone()
 }
 
 enum TaskKind {

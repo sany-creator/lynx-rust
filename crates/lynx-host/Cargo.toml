@@ -11,6 +11,9 @@ description = "Cross-platform host runtime for lynx-renderer (macOS/Linux/Window
 keywords = ["lynx", "gui", "macos", "linux", "android"]
 categories = ["gui", "os"]
 
+[features]
+static-link = []
+
 [dependencies]
 lynx-renderer.workspace = true
 

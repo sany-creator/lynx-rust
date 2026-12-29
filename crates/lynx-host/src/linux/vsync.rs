@@ -31,6 +31,29 @@ pub(super) fn load(handle: *mut c_void) -> Option<()> {
     Some(())
 }
 
+#[cfg(feature = "static-link")]
+pub(super) fn load_static() {
+    unsafe extern "C" {
+        fn lynx_vsync_monitor_create_with_finalizer(
+            user_data: *mut c_void,
+            finalizer: Finalizer,
+        ) -> Monitor;
+        fn lynx_vsync_monitor_get_user_data(monitor: Monitor) -> *mut c_void;
+        fn lynx_vsync_monitor_bind_request_vsync_func(monitor: Monitor, request: RequestFn);
+        fn lynx_view_builder_set_custom_vsync_monitor(
+            builder: *mut LynxViewBuilderOpaque,
+            monitor: Monitor,
+        );
+    }
+
+    let _ = API.set(Api {
+        create: lynx_vsync_monitor_create_with_finalizer,
+        data: lynx_vsync_monitor_get_user_data,
+        bind: lynx_vsync_monitor_bind_request_vsync_func,
+        set: lynx_view_builder_set_custom_vsync_monitor,
+    });
+}
+
 struct Context {
     id: u64,
     proxy: EventLoopProxy<LinuxEvent>,
