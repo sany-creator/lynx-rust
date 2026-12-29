@@ -6,9 +6,11 @@
 #
 # Output layout:
 #   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/macos-static/{libLynx.a,libc++.a,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/macos-static/{libLynx.a,libc++.a,icudtl.dat,manifest.json}      (arm64)
+#   .deps/lynx-sdk/<TAG>/macos-x86_64-static/{libLynx.a,libc++.a,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/linux-static/{libLynx.a,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/linux-static/{libLynx.a,icudtl.dat,manifest.json}              (x86_64)
+#   .deps/lynx-sdk/<TAG>/linux-arm64-static/{libLynx.a,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/windows-static/{Lynx.lib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/,manifest.json}
@@ -20,7 +22,9 @@
 #   <dir>/lynx-sdk-linux-x86_64.tar.gz
 #   <dir>/lynx-sdk-windows-x64.tar.gz
 #   <dir>/lynx-sdk-static-macos-arm64.tar.gz
+#   <dir>/lynx-sdk-static-macos-x86_64.tar.gz
 #   <dir>/lynx-sdk-static-linux-x86_64.tar.gz
+#   <dir>/lynx-sdk-static-linux-arm64.tar.gz
 #   <dir>/lynx-sdk-static-windows-x64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 #   <dir>/lynx-cssc-macos-arm64.tar.gz
@@ -224,6 +228,7 @@ collect_static_link_info() {
   local static_archive="$6"
   local dynamic_lib="$7"
   local crt_mode="${8:-md}"
+  local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
   local -a args=(
     --platform "$platform"
     --arch "$arch"
@@ -231,26 +236,60 @@ collect_static_link_info() {
     --target-ninja "$target_ninja"
     --engine "$engine"
     --static-archive "$static_archive"
-    --probe
   )
   if [[ -n "$dynamic_lib" ]]; then
     args+=(--dynamic-lib "$dynamic_lib")
   fi
   if [[ "$platform" == "windows" ]]; then
     args+=(--crt-mode "$crt_mode")
+  else
+    args+=(--probe)
   fi
-  python3 "$ROOT_DIR/scripts/collect-static-link-info.py" "${args[@]}"
+  PATH="$llvm_bin:$PATH" python3 "$ROOT_DIR/scripts/collect-static-link-info.py" "${args[@]}"
 }
 
 find_llvm_gold_plugin() {
+  local clang="$LYNX_SOURCE_DIR/buildtools/llvm/bin/clang"
+  local major=""
   local candidate
-  for candidate in /usr/lib/llvm-*/lib/LLVMgold.so; do
+  if [[ -x "$clang" ]]; then
+    major="$("$clang" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+  fi
+  local -a candidates=()
+  if [[ -n "$major" ]]; then
+    candidates+=("/usr/lib/llvm-$major/lib/LLVMgold.so")
+  fi
+  candidates+=(/usr/lib/llvm-*/lib/LLVMgold.so)
+  for candidate in "${candidates[@]}"; do
     if [[ -f "$candidate" ]]; then
       printf '%s\n' "$candidate"
       return 0
     fi
   done
   return 1
+}
+
+static_slot_for_platform_id() {
+  case "$1" in
+    macos-arm64) printf 'macos-static\n' ;;
+    macos-x86_64) printf 'macos-x86_64-static\n' ;;
+    linux-x86_64) printf 'linux-static\n' ;;
+    linux-arm64) printf 'linux-arm64-static\n' ;;
+    windows-x64) printf 'windows-static\n' ;;
+    *)
+      printf 'Unsupported static SDK platform id: %s\n' "$1" >&2
+      return 1
+      ;;
+  esac
+}
+
+mac_deployment_target() {
+  local file="$LYNX_SOURCE_DIR/build/config/mac/mac_sdk.gni"
+  local value=""
+  if [[ -f "$file" ]]; then
+    value="$(awk -F'"' '/^[[:space:]]*mac_deployment_target[[:space:]]*=/{print $2; exit}' "$file")"
+  fi
+  printf '%s\n' "${value:-10.13.0}"
 }
 
 update_current_symlink() {
@@ -432,7 +471,9 @@ EOF
     printf '==> Packaged %s\n' "$archive"
   fi
 
-  local static_dst="$STAGE_ROOT/macos-static"
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "$platform_id")"
+  local static_dst="$STAGE_ROOT/$static_slot"
   rm -rf -- "$static_dst"
   mkdir -p -- "$static_dst"
   local static_archive_src="$out_dir/obj/platform/darwin/macos/libLynx.a"
@@ -440,6 +481,13 @@ EOF
     printf 'Missing macOS static archive: %s\n' "$static_archive_src" >&2
     exit 1
   }
+  local tool
+  for tool in ld strip ar; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Missing required Linux tool: %s\n' "$tool" >&2
+      exit 1
+    }
+  done
   local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
   local roots_file="$out_dir/static-roots.txt"
   "$llvm_bin/llvm-nm" -g --defined-only "$static_archive_src" 2>/dev/null |
@@ -450,12 +498,14 @@ EOF
   }
   local target_arch="${platform_id#macos-}"
   local sdk_path="${LYNX_MACOS_SDK_PATH:-$(xcrun --show-sdk-path)}"
+  local deployment_target="${LYNX_MACOS_DEPLOYMENT_TARGET:-$(mac_deployment_target)}"
   local -a static_link_args=()
   while IFS= read -r root; do
     static_link_args+=("-Wl,-u,$root")
   done <"$roots_file"
   local lto_object="$out_dir/libLynx.static.o"
-  /usr/bin/clang++ -flto=thin -arch "$target_arch" -mmacosx-version-min=11.0 \
+  /usr/bin/clang++ -flto=thin -arch "$target_arch" \
+    -mmacosx-version-min="$deployment_target" \
     -isysroot "$sdk_path" -nostdlib -r \
     "${static_link_args[@]}" "$static_archive_src" -o "$lto_object"
   strip -x "$lto_object"
@@ -793,7 +843,9 @@ EOF
     printf '==> Packaged %s\n' "$archive"
   fi
 
-  local static_dst="$STAGE_ROOT/linux-static"
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "$platform_id")"
+  local static_dst="$STAGE_ROOT/$static_slot"
   rm -rf -- "$static_dst"
   mkdir -p -- "$static_dst"
   local static_archive_src="$out_dir/obj/platform/linux/libLynx.a"
@@ -990,7 +1042,9 @@ EOF
     printf '==> Packaged %s\n' "$archive"
   fi
 
-  local static_dst="$STAGE_ROOT/windows-static"
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "windows-x64")"
+  local static_dst="$STAGE_ROOT/$static_slot"
   rm -rf -- "$static_dst"
   mkdir -p -- "$static_dst"
   local static_archive_src="$static_out_dir/obj/platform/windows/Lynx.lib"
@@ -1003,6 +1057,8 @@ EOF
     "$objcopy_exe" --strip-debug --remove-section=.llvm_addrsig \
       "$static_archive_src" "$static_dst/Lynx.lib"
   else
+    printf 'Warning: %s not found; packaging unstripped %s\n' \
+      "$objcopy_exe" "$static_archive_src" >&2
     cp -- "$static_archive_src" "$static_dst/Lynx.lib"
   fi
   cp -- "$icu_src" "$static_dst/icudtl.dat"

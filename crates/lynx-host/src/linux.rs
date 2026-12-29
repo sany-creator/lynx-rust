@@ -258,7 +258,9 @@ type WindowlessBindOnGlProcResolverFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlProcResolverFn);
 
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
+#[cfg(not(feature = "static-link"))]
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
+#[cfg(not(feature = "static-link"))]
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
 
 #[cfg(feature = "static-link")]
@@ -327,6 +329,7 @@ mod static_api {
             config: *const LynxWindowlessUiTaskRunnerConfig,
         ) -> bool;
         pub fn lynx_windowless_run_ui_task(task: LynxTask) -> bool;
+        pub fn lynx_windowless_preload_fonts();
         pub fn lynx_windowless_renderer_create_with_finalizer(
             renderer_type: c_int,
             user_data: *mut c_void,
@@ -533,6 +536,7 @@ unsafe impl Send for LynxDylib {}
 unsafe impl Sync for LynxDylib {}
 
 impl LynxDylib {
+    #[cfg(not(feature = "static-link"))]
     unsafe fn load_symbol<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
         let cname = CString::new(name).map_err(|e| e.to_string())?;
         let sym = unsafe { libc::dlsym(handle, cname.as_ptr()) };
@@ -542,6 +546,7 @@ impl LynxDylib {
         Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
     }
 
+    #[cfg(not(feature = "static-link"))]
     unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
         let cname = CString::new(name).ok()?;
         let sym = unsafe { libc::dlsym(handle, cname.as_ptr()) };
@@ -555,11 +560,13 @@ impl LynxDylib {
         #[cfg(feature = "static-link")]
         {
             let _ = explicit_path;
-            return Self::load_static();
+            Self::load_static()
         }
 
         #[cfg(not(feature = "static-link"))]
-        Self::load_dynamic(explicit_path)
+        {
+            Self::load_dynamic(explicit_path)
+        }
     }
 
     #[cfg(feature = "static-link")]
@@ -663,6 +670,7 @@ impl LynxDylib {
         }
     }
 
+    #[cfg(not(feature = "static-link"))]
     #[cfg(not(feature = "static-link"))]
     fn load_dynamic(explicit_path: Option<&Path>) -> Result<Self, String> {
         let candidates = dylib_candidates(explicit_path);
@@ -878,6 +886,7 @@ fn find_upwards(start: &Path, relative: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(feature = "static-link"))]
 fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(p) = explicit {
@@ -941,7 +950,7 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     #[cfg(feature = "static-link")]
-    if let Some(path) = embedded_icu_data_path() {
+    if let Some(path) = crate::embedded_icu::data_path() {
         return Some(path);
     }
     if let Ok(exe) = std::env::current_exe()
@@ -982,26 +991,6 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
-}
-
-#[cfg(feature = "static-link")]
-fn embedded_icu_data_path() -> Option<PathBuf> {
-    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &byte in BYTES {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let path = std::env::temp_dir().join(format!("lynx-icudtl-{hash:016x}.dat"));
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == BYTES.len() as u64) {
-            return Some(path);
-        }
-        std::fs::write(&path, BYTES).ok()?;
-        Some(path)
-    })
-    .clone()
 }
 
 enum TaskKind {
@@ -3655,12 +3644,16 @@ pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
 
 fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
     let dylib = LynxDylib::load(dylib_override).unwrap_or_else(|err| panic!("[lynx-host] {err}"));
-    if let Some(preload) = unsafe {
+    #[cfg(feature = "static-link")]
+    let preload = Some(static_api::lynx_windowless_preload_fonts);
+    #[cfg(not(feature = "static-link"))]
+    let preload = unsafe {
         LynxDylib::try_load_symbol::<unsafe extern "C" fn()>(
             dylib._handle,
             "lynx_windowless_preload_fonts",
         )
-    } {
+    };
+    if let Some(preload) = preload {
         // The SDK is loaded for the process lifetime. First use in the view
         // waits for the same thread-safe static if initialization is in flight.
         let _ = std::thread::Builder::new()

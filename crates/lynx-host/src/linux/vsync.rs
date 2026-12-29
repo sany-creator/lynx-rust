@@ -1,4 +1,6 @@
-use super::{EventLoopProxy, LinuxEvent, LynxDylib, LynxViewBuilderOpaque, monotonic_now_nanos};
+#[cfg(not(feature = "static-link"))]
+use super::LynxDylib;
+use super::{EventLoopProxy, LinuxEvent, LynxViewBuilderOpaque, monotonic_now_nanos};
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -17,6 +19,7 @@ struct Api {
 
 static API: OnceLock<Api> = OnceLock::new();
 
+#[cfg(not(feature = "static-link"))]
 pub(super) fn load(handle: *mut c_void) -> Option<()> {
     // As with the renderer callbacks, the SDK stays loaded for the process lifetime.
     let api = unsafe {

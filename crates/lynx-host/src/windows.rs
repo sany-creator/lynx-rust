@@ -239,7 +239,9 @@ type WindowlessBindSetEditableTransformFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnSetEditableTransformFn);
 
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
+#[cfg(not(feature = "static-link"))]
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
+#[cfg(not(feature = "static-link"))]
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
 
 #[cfg(feature = "static-link")]
@@ -431,13 +433,17 @@ unsafe extern "C" fn lynx_log_callback(level: c_int, tag: *const c_char, msg: *c
 unsafe extern "system" {
     fn QueryPerformanceCounter(lp_performance_count: *mut i64) -> i32;
     fn QueryPerformanceFrequency(lp_frequency: *mut i64) -> i32;
+    #[cfg(not(feature = "static-link"))]
     fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+    #[cfg(not(feature = "static-link"))]
     fn LoadLibraryExW(
         lp_lib_file_name: *const u16,
         h_file: *mut c_void,
         dw_flags: u32,
     ) -> *mut c_void;
+    #[cfg(not(feature = "static-link"))]
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+    #[cfg(not(feature = "static-link"))]
     fn GetLastError() -> u32;
 }
 
@@ -478,6 +484,7 @@ fn set_dwm_cloak(hwnd: *mut c_void, cloak: bool) -> bool {
     }
 }
 
+#[cfg(not(feature = "static-link"))]
 fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str()
@@ -554,6 +561,7 @@ unsafe impl Send for LynxDylib {}
 unsafe impl Sync for LynxDylib {}
 
 impl LynxDylib {
+    #[cfg(not(feature = "static-link"))]
     unsafe fn load_symbol<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
         let cname = CString::new(name).map_err(|e| e.to_string())?;
         let sym = unsafe { GetProcAddress(handle, cname.as_ptr()) };
@@ -563,6 +571,7 @@ impl LynxDylib {
         Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
     }
 
+    #[cfg(not(feature = "static-link"))]
     unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
         let cname = CString::new(name).ok()?;
         let sym = unsafe { GetProcAddress(handle, cname.as_ptr()) };
@@ -576,11 +585,13 @@ impl LynxDylib {
         #[cfg(feature = "static-link")]
         {
             let _ = explicit_path;
-            return Self::load_static();
+            Self::load_static()
         }
 
         #[cfg(not(feature = "static-link"))]
-        Self::load_dynamic(explicit_path)
+        {
+            Self::load_dynamic(explicit_path)
+        }
     }
 
     #[cfg(feature = "static-link")]
@@ -668,6 +679,7 @@ impl LynxDylib {
         }
     }
 
+    #[cfg(not(feature = "static-link"))]
     #[cfg(not(feature = "static-link"))]
     fn load_dynamic(explicit_path: Option<&Path>) -> Result<Self, String> {
         let candidates = dylib_candidates(explicit_path);
@@ -881,6 +893,7 @@ fn find_upwards(start: &Path, relative: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(feature = "static-link"))]
 fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(p) = explicit {
@@ -940,7 +953,7 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     #[cfg(feature = "static-link")]
-    if let Some(path) = embedded_icu_data_path() {
+    if let Some(path) = crate::embedded_icu::data_path() {
         return Some(path);
     }
     if let Ok(exe) = std::env::current_exe()
@@ -977,26 +990,6 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
-}
-
-#[cfg(feature = "static-link")]
-fn embedded_icu_data_path() -> Option<PathBuf> {
-    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &byte in BYTES {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let path = std::env::temp_dir().join(format!("lynx-icudtl-{hash:016x}.dat"));
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == BYTES.len() as u64) {
-            return Some(path);
-        }
-        std::fs::write(&path, BYTES).ok()?;
-        Some(path)
-    })
-    .clone()
 }
 
 enum TaskKind {

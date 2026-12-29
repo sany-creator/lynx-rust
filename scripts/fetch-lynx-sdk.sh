@@ -14,6 +14,7 @@ REPO="${LYNX_SDK_REPO:-sany-creator/lynx-rust}"
 PLATFORM=""
 TAG_OVERRIDE=""
 FORCE=0
+STATIC=0
 
 usage() {
   cat <<'EOF'
@@ -24,6 +25,7 @@ Options:
   --tag <tag>                           Override computed SDK tag
   --repo <owner/name>                   GitHub repository (default: sany-creator/lynx-rust)
   --force                               Re-download even if already cached locally
+  --static                              Also fetch static SDK archives (desktop platforms)
   -h, --help                            Show this help
 EOF
 }
@@ -44,6 +46,10 @@ while (($# > 0)); do
       ;;
     --force)
       FORCE=1
+      shift
+      ;;
+    --static)
+      STATIC=1
       shift
       ;;
     -h|--help)
@@ -182,6 +188,47 @@ host_binary_name() {
   esac
 }
 
+fetch_static_for_platform() {
+  local platform="$1"
+  case "$platform" in
+    macos)
+      case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64)
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
+          ;;
+        Darwin-x86_64)
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
+          ;;
+        *)
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
+          ;;
+      esac
+      ;;
+    linux)
+      if [[ "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ]]; then
+        fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" || exit 1
+      else
+        fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" || exit 1
+      fi
+      ;;
+    windows)
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" || exit 1
+      ;;
+    all)
+      fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" || exit 1
+      fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" || exit 1
+      fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" || exit 1
+      fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" || exit 1
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" || exit 1
+      ;;
+    android)
+      printf 'Static SDK archives are only published for macOS, Linux, and Windows\n' >&2
+      exit 2
+      ;;
+  esac
+}
+
 fetch_host_cssc() {
   local host_id slot asset dst binary
   host_id="$(host_platform_id)" || return 0
@@ -230,6 +277,9 @@ case "$PLATFORM" in
     ;;
 esac
 fetch_host_cssc
+if (( STATIC )); then
+  fetch_static_for_platform "$PLATFORM"
+fi
 
 mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
 ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"

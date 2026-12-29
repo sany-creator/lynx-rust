@@ -2,16 +2,22 @@
 //!
 //! Resolution order for every artifact:
 //! 1. Explicit single-file environment override (`LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH` / `LYNX_CSSC`)
-//! 2. Local LynxEngine C++ build output under `third_party/lynx/out/...` (when present)
+//! 2. Local LynxEngine C++ build output under `third_party/lynx/out/...` (when present; dynamic
+//!    runtime only — static archives require `LYNX_STATIC_LIB` or a cached/downloaded SDK slot)
 //! 3. Cache directory: `$LYNX_CACHE_DIR/lynx-sdk/<TAG>/` (set to `<repo>/.deps` inside the
 //!    `lynx-rust` repository via `.cargo/config.toml`, or explicitly configured by users for
 //!    cross-project sharing), otherwise Cargo's `$OUT_DIR/lynx-sdk/<TAG>/`.
 //! 4. On cache miss (when downloads are permitted), download from GitHub Releases, verify SHA-256
-//!    in-process, extract atomically into the cache slot under a cross-platform lock file.
+//!    in-process, validate tar entry paths/types, and extract atomically into the cache slot under
+//!    a cross-platform lock file.
+//!
+//! Static SDK slots must contain both their archive marker and `manifest.json`; a manifest is
+//! required for cached/downloaded slots and optional only for an explicit legacy
+//! `LYNX_STATIC_LIB` archive.
 
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -66,20 +72,185 @@ pub struct StaticDesktopRuntimePaths {
 }
 
 /// Link metadata emitted by `scripts/collect-static-link-info.py`.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct StaticSdkManifest {
-    #[serde(default)]
-    pub tag: Option<String>,
-    #[serde(default)]
-    pub platform: Option<String>,
-    #[serde(default)]
-    pub variant: Option<String>,
-    #[serde(default)]
-    pub engine: Option<String>,
-    #[serde(default)]
+    pub schema: u32,
+    pub tag: String,
+    pub platform: String,
+    pub variant: String,
+    pub engine: String,
     pub link: StaticLinkInfo,
-    #[serde(default)]
     pub requirements: StaticRequirements,
+}
+
+impl StaticSdkManifest {
+    /// Validates schema, target identity, safe link fields, bundled libraries, and CRT metadata.
+    pub fn validate(
+        &self,
+        target_os: &str,
+        target_arch: &str,
+        archive_file_name: &str,
+        sdk_root: &Path,
+    ) -> Result<(), String> {
+        if self.schema != 1 {
+            return Err(format!(
+                "unsupported static SDK manifest schema {} (expected 1)",
+                self.schema
+            ));
+        }
+        if self.tag.trim().is_empty() {
+            return Err("static SDK manifest is missing a non-empty `tag`".into());
+        }
+        let expected_platform = static_platform_id(target_os, target_arch)?;
+        if self.platform != expected_platform {
+            return Err(format!(
+                "static SDK manifest platform `{}` does not match target `{expected_platform}`",
+                self.platform
+            ));
+        }
+        if self.variant != "static" {
+            return Err(format!(
+                "static SDK manifest variant `{}` is not `static`",
+                self.variant
+            ));
+        }
+        if self.engine != archive_file_name {
+            return Err(format!(
+                "static SDK manifest engine `{}` does not match archive file `{archive_file_name}`",
+                self.engine
+            ));
+        }
+        if !self.link.linker_args.is_empty() {
+            return Err(format!(
+                "static SDK manifest requires linker args that cannot be propagated from a dependency crate: {:?}",
+                self.link.linker_args
+            ));
+        }
+        if let Some(framework) = self.link.weak_frameworks.first() {
+            return Err(format!(
+                "static SDK manifest declares weak framework `{framework}` which cannot be propagated by build.rs"
+            ));
+        }
+        for dir in self
+            .link
+            .library_dirs
+            .iter()
+            .chain(self.link.framework_dirs.iter())
+        {
+            validate_relative_subpath("link directory", dir)?;
+        }
+        for lib in self
+            .link
+            .libraries
+            .iter()
+            .chain(self.link.whole_archive_libraries.iter())
+        {
+            validate_manifest_name("library", lib)?;
+        }
+        for framework in &self.link.frameworks {
+            validate_manifest_name("framework", framework)?;
+            if framework.ends_with(".framework") {
+                return Err(format!(
+                    "static SDK manifest framework `{framework}` must not include the `.framework` suffix"
+                ));
+            }
+        }
+        for lib in &self.requirements.bundled_libs {
+            validate_manifest_name("bundled_lib", lib)?;
+            let candidates = [
+                sdk_root.join(format!("lib{lib}.a")),
+                sdk_root.join(format!("lib{lib}.lib")),
+                sdk_root.join(format!("{lib}.lib")),
+            ];
+            if !candidates.iter().any(|candidate| candidate.is_file()) {
+                return Err(format!(
+                    "static SDK manifest declares bundled library `{lib}`, but none of {} exist next to the archive",
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        for feature in &self.requirements.rust_target_features {
+            validate_manifest_name("rust_target_feature", feature.trim_start_matches('+'))?;
+        }
+        match (
+            target_os,
+            self.requirements.crt_mode.as_deref(),
+            self.requirements.cpp_runtime.as_deref(),
+        ) {
+            ("windows", Some("md" | "mt"), Some(runtime)) => {
+                validate_manifest_name("cpp_runtime", runtime)?;
+            }
+            ("windows", None, _) => {
+                return Err(
+                    "Windows static SDK manifest must declare `requirements.crt_mode` (`md` or `mt`)"
+                        .into(),
+                );
+            }
+            ("windows", Some(other), _) => {
+                return Err(format!("unsupported static SDK CRT mode `{other}`"));
+            }
+            (_, None, None) => {}
+            (_, Some(_), _) => {
+                return Err(format!(
+                    "unexpected `requirements.crt_mode` in {target_os} static SDK manifest"
+                ));
+            }
+            (_, None, Some(_)) => {
+                return Err(format!(
+                    "unexpected `requirements.cpp_runtime` in {target_os} static SDK manifest"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn static_platform_id(target_os: &str, target_arch: &str) -> Result<&'static str, String> {
+    match (target_os, target_arch) {
+        ("macos", "aarch64") => Ok("macos-arm64"),
+        ("macos", "x86_64") => Ok("macos-x86_64"),
+        ("linux", "x86_64") => Ok("linux-x86_64"),
+        ("linux", "aarch64") => Ok("linux-arm64"),
+        ("windows", "x86_64") => Ok("windows-x64"),
+        _ => Err(format!(
+            "unsupported static Lynx SDK target `{target_os}-{target_arch}`; set LYNX_STATIC_LIB to provide a custom static archive"
+        )),
+    }
+}
+
+fn validate_relative_subpath(kind: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.starts_with('/')
+        || value.starts_with('\\')
+        || value.contains('\\')
+        || value.contains(':')
+        || Path::new(value).is_absolute()
+        || !Path::new(value)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(format!(
+            "static SDK manifest {kind} `{value}` must be a relative path inside the SDK root"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_manifest_name(kind: &str, value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.'))
+    {
+        return Err(format!(
+            "static SDK manifest {kind} `{value}` contains unsupported characters"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -334,6 +505,19 @@ fn non_empty_env_path(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn explicit_icu_data_path() -> Result<Option<PathBuf>, String> {
+    let Some(path) = non_empty_env_path("LYNX_ICU_DATA_PATH") else {
+        return Ok(None);
+    };
+    if !path.is_file() {
+        return Err(format!(
+            "LYNX_ICU_DATA_PATH points to a missing file: {}",
+            path.display()
+        ));
+    }
+    Ok(Some(path))
+}
+
 /// Resolves or fetches the desktop LynxEngine runtime library (`libLynx.dylib` / `liblynx.so` /
 /// `lynx.dll`) and `icudtl.dat` for `(target_os, target_arch)`.
 pub fn ensure_desktop_runtime(
@@ -342,8 +526,9 @@ pub fn ensure_desktop_runtime(
     target_arch: &str,
     opts: FetchOptions,
 ) -> Result<DesktopRuntimePaths, String> {
+    let explicit_icu = explicit_icu_data_path()?;
     if let Some(dylib) = non_empty_env_path("LYNX_DYLIB_PATH") {
-        let icu_data = non_empty_env_path("LYNX_ICU_DATA_PATH").or_else(|| {
+        let icu_data = explicit_icu.or_else(|| {
             let sibling = dylib.parent()?.join("icudtl.dat");
             sibling.is_file().then_some(sibling)
         });
@@ -355,7 +540,7 @@ pub fn ensure_desktop_runtime(
     if let Some(root) = workspace_root(manifest_dir) {
         let local_dylib = root.join(local_dylib_rel);
         if local_dylib.is_file() {
-            let icu_data = non_empty_env_path("LYNX_ICU_DATA_PATH").or_else(|| {
+            let icu_data = explicit_icu.or_else(|| {
                 let candidate = root.join(local_icu_rel);
                 candidate.is_file().then_some(candidate)
             });
@@ -368,7 +553,7 @@ pub fn ensure_desktop_runtime(
 
     let slot_dir = ensure_cached_asset(spec, opts)?;
     let dylib = slot_dir.join(spec.marker_file);
-    let icu_data = non_empty_env_path("LYNX_ICU_DATA_PATH").or_else(|| {
+    let icu_data = explicit_icu.or_else(|| {
         let candidate = slot_dir.join("icudtl.dat");
         candidate.is_file().then_some(candidate)
     });
@@ -386,17 +571,44 @@ fn read_static_manifest(path: &Path) -> Result<StaticSdkManifest, String> {
     })
 }
 
-fn static_runtime_paths(archive: PathBuf) -> Result<StaticDesktopRuntimePaths, String> {
+fn static_runtime_paths(
+    archive: PathBuf,
+    require_manifest: bool,
+) -> Result<StaticDesktopRuntimePaths, String> {
+    let archive = if archive.is_absolute() {
+        archive
+    } else {
+        env::current_dir()
+            .map_err(|e| {
+                format!(
+                    "failed to resolve current directory for {}: {e}",
+                    archive.display()
+                )
+            })?
+            .join(archive)
+    };
+    if !archive.is_file() {
+        return Err(format!(
+            "static Lynx archive does not exist: {}",
+            archive.display()
+        ));
+    }
     let parent = archive
         .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| format!("{} has no parent directory", archive.display()))?;
-    let icu_data = non_empty_env_path("LYNX_ICU_DATA_PATH").or_else(|| {
+    let icu_data = explicit_icu_data_path()?.or_else(|| {
         let candidate = parent.join("icudtl.dat");
         candidate.is_file().then_some(candidate)
     });
     let manifest_path = parent.join("manifest.json");
     let manifest = if manifest_path.is_file() {
         Some(read_static_manifest(&manifest_path)?)
+    } else if require_manifest {
+        return Err(format!(
+            "static SDK directory {} is missing manifest.json",
+            parent.display()
+        ));
     } else {
         None
     };
@@ -408,6 +620,11 @@ fn static_runtime_paths(archive: PathBuf) -> Result<StaticDesktopRuntimePaths, S
 }
 
 /// Resolves or fetches the static desktop LynxEngine archive and its link manifest.
+///
+/// `LYNX_STATIC_LIB` may point at a legacy archive without a sibling manifest; downloaded/cached
+/// SDK slots always require `manifest.json`. `_manifest_dir` is retained for parity with
+/// [`ensure_desktop_runtime`]; static resolution intentionally does not use an in-tree fallback so
+/// explicit path, manifest, and checksum errors are never masked.
 pub fn ensure_static_desktop_runtime(
     _manifest_dir: &Path,
     target_os: &str,
@@ -415,26 +632,14 @@ pub fn ensure_static_desktop_runtime(
     opts: FetchOptions,
 ) -> Result<StaticDesktopRuntimePaths, String> {
     if let Some(archive) = non_empty_env_path("LYNX_STATIC_LIB") {
-        if !archive.is_file() {
-            return Err(format!(
-                "LYNX_STATIC_LIB points to a missing file: {}",
-                archive.display()
-            ));
-        }
-        return static_runtime_paths(archive);
+        return static_runtime_paths(archive, false);
     }
 
     let spec = static_desktop_runtime_spec(target_os, target_arch)?;
-    let slot_dir = ensure_cached_asset(spec, opts)?;
+    let slot_dir =
+        ensure_cached_asset_with_files(spec, &[spec.marker_file, "manifest.json"], opts)?;
     let archive = slot_dir.join(spec.marker_file);
-    if !archive.is_file() {
-        return Err(format!(
-            "static SDK slot {} is missing {}",
-            slot_dir.display(),
-            spec.marker_file
-        ));
-    }
-    static_runtime_paths(archive)
+    static_runtime_paths(archive, true)
 }
 
 /// Resolves or fetches the host `lynx-cssc` compiler binary for the current build host.
@@ -474,36 +679,54 @@ pub fn ensure_android_runtime(opts: FetchOptions) -> Result<AndroidRuntimePaths,
 }
 
 fn ensure_cached_asset(spec: AssetSpec, opts: FetchOptions) -> Result<PathBuf, String> {
+    ensure_cached_asset_with_files(spec, &[spec.marker_file], opts)
+}
+
+fn ensure_cached_asset_with_files(
+    spec: AssetSpec,
+    required_files: &[&str],
+    opts: FetchOptions,
+) -> Result<PathBuf, String> {
     let repo = sdk_repo();
     let tag = sdk_tag();
     let cache_root = sdk_cache_root();
     let tag_dir = cache_root.join(&tag);
     let slot_dir = tag_dir.join(spec.slot);
-    let marker = slot_dir.join(spec.marker_file);
+    let all_present = || {
+        required_files
+            .iter()
+            .all(|file| slot_dir.join(file).is_file())
+    };
 
-    if marker.is_file() {
+    if all_present() {
         return Ok(slot_dir);
     }
 
+    let missing_description = required_files
+        .iter()
+        .map(|file| format!("`{file}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
     if env::var_os("DOCS_RS").is_some() {
         return Err(format!(
-            "DOCS_RS is set and {} is not cached at {}",
+            "DOCS_RS is set and {} is not cached at {} (requires {missing_description})",
             spec.asset_name,
-            marker.display()
+            slot_dir.display()
         ));
     }
     if !opts.allow_download || is_truthy_env("LYNX_SDK_NO_AUTO_FETCH") {
         return Err(format!(
-            "{} is not cached at {} and auto-fetch is disabled",
+            "{} is not cached at {} (requires {missing_description}) and auto-fetch is disabled",
             spec.asset_name,
-            marker.display()
+            slot_dir.display()
         ));
     }
     if offline() {
         return Err(format!(
-            "LYNX_OFFLINE/CARGO_NET_OFFLINE is set and {} is not cached at {}; populate LYNX_CACHE_DIR online once or provide an explicit path",
+            "LYNX_OFFLINE/CARGO_NET_OFFLINE is set and {} is not cached at {} (requires {missing_description}); populate LYNX_CACHE_DIR online once or provide an explicit path",
             spec.asset_name,
-            marker.display()
+            slot_dir.display()
         ));
     }
 
@@ -512,18 +735,19 @@ fn ensure_cached_asset(spec: AssetSpec, opts: FetchOptions) -> Result<PathBuf, S
 
     let _lock = DirLock::acquire(&tag_dir.join(format!(".{}.lock", spec.slot)))?;
     // Re-check after acquiring lock in case a parallel build script already populated this slot.
-    if marker.is_file() {
+    if all_present() {
         return Ok(slot_dir);
     }
 
     fetch_and_extract(&tag_dir, &slot_dir, &repo, &tag, spec)?;
-    if !marker.is_file() {
-        return Err(format!(
-            "extracted {} into {} but expected `{}` was not found",
-            spec.asset_name,
-            slot_dir.display(),
-            spec.marker_file
-        ));
+    for file in required_files {
+        if !slot_dir.join(file).is_file() {
+            return Err(format!(
+                "extracted {} into {} but expected `{file}` was not found",
+                spec.asset_name,
+                slot_dir.display()
+            ));
+        }
     }
     update_current_symlink_best_effort(&cache_root, &tag);
     Ok(slot_dir)
@@ -572,6 +796,8 @@ fn fetch_and_extract(
         ));
     }
 
+    validate_tar_archive(&archive_path)?;
+
     let stage_dir = tag_dir.join(format!(".{}-stage-{pid}", spec.slot));
     let _ = fs::remove_dir_all(&stage_dir);
     fs::create_dir_all(&stage_dir)
@@ -602,6 +828,77 @@ fn fetch_and_extract(
         )
     })?;
 
+    Ok(())
+}
+
+fn validate_tar_entry_path(entry: &str) -> Result<(), String> {
+    let normalized = entry.strip_suffix('/').unwrap_or(entry);
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.starts_with('\\')
+        || normalized.contains('\\')
+        || normalized.contains(':')
+        || normalized
+            .split('/')
+            .any(|component| component.is_empty() || component == "." || component == "..")
+        || Path::new(normalized)
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!("refusing unsafe tar entry path `{entry}`"));
+    }
+    Ok(())
+}
+
+fn validate_tar_archive(archive_path: &Path) -> Result<(), String> {
+    let list = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive_path)
+        .output()
+        .map_err(|e| {
+            format!(
+                "failed to inspect tar archive {}: {e}",
+                archive_path.display()
+            )
+        })?;
+    if !list.status.success() {
+        return Err(format!(
+            "tar listing failed for {}: {}",
+            archive_path.display(),
+            String::from_utf8_lossy(&list.stderr).trim()
+        ));
+    }
+    for entry in String::from_utf8_lossy(&list.stdout).lines() {
+        validate_tar_entry_path(entry)?;
+    }
+
+    let verbose = Command::new("tar")
+        .arg("-tvzf")
+        .arg(archive_path)
+        .output()
+        .map_err(|e| {
+            format!(
+                "failed to inspect tar entry types in {}: {e}",
+                archive_path.display()
+            )
+        })?;
+    if !verbose.status.success() {
+        return Err(format!(
+            "tar verbose listing failed for {}: {}",
+            archive_path.display(),
+            String::from_utf8_lossy(&verbose.stderr).trim()
+        ));
+    }
+    for line in String::from_utf8_lossy(&verbose.stdout).lines() {
+        if let Some(kind) = line.chars().next()
+            && !matches!(kind, '-' | 'd')
+        {
+            return Err(format!(
+                "refusing non-regular tar entry (type `{kind}`) in {}: {line}",
+                archive_path.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -691,71 +988,189 @@ mod tests {
 
     #[test]
     fn static_desktop_specs_cover_all_supported_platforms() {
-        for (os, arch, expected_asset, expected_marker) in [
+        for (os, arch, expected_slot, expected_asset, expected_marker) in [
             (
                 "macos",
                 "aarch64",
+                "macos-static",
                 "lynx-sdk-static-macos-arm64.tar.gz",
                 "libLynx.a",
             ),
             (
                 "macos",
                 "x86_64",
+                "macos-x86_64-static",
                 "lynx-sdk-static-macos-x86_64.tar.gz",
                 "libLynx.a",
             ),
             (
                 "linux",
                 "x86_64",
+                "linux-static",
                 "lynx-sdk-static-linux-x86_64.tar.gz",
                 "libLynx.a",
             ),
             (
                 "linux",
                 "aarch64",
+                "linux-arm64-static",
                 "lynx-sdk-static-linux-arm64.tar.gz",
                 "libLynx.a",
             ),
             (
                 "windows",
                 "x86_64",
+                "windows-static",
                 "lynx-sdk-static-windows-x64.tar.gz",
                 "Lynx.lib",
             ),
         ] {
             let spec = static_desktop_runtime_spec(os, arch).unwrap();
+            assert_eq!(spec.slot, expected_slot);
             assert_eq!(spec.asset_name, expected_asset);
             assert_eq!(spec.marker_file, expected_marker);
         }
     }
 
+    fn sample_manifest_json() -> &'static str {
+        r#"{
+            "schema": 1,
+            "tag": "test-tag",
+            "platform": "linux-arm64",
+            "variant": "static",
+            "engine": "libLynx.a",
+            "link": {
+                "libraries": ["epoxy", "fontconfig"],
+                "library_dirs": [],
+                "frameworks": [],
+                "weak_frameworks": [],
+                "framework_dirs": [],
+                "linker_args": [],
+                "whole_archive_libraries": []
+            },
+            "requirements": {
+                "crt_mode": null,
+                "cpp_runtime": null,
+                "bundled_libs": [],
+                "rust_target_features": []
+            },
+            "unknown_field": true
+        }"#
+    }
+
     #[test]
-    fn static_manifest_parses_link_metadata() {
-        let manifest: StaticSdkManifest = serde_json::from_str(
-            r#"{
-                "schema": 1,
-                "tag": "test",
-                "platform": "linux-arm64",
-                "variant": "static",
-                "engine": "libLynx.a",
-                "link": {
-                    "libraries": ["epoxy", "fontconfig"],
-                    "frameworks": [],
-                    "linker_args": []
-                },
-                "requirements": {
-                    "crt_mode": null,
-                    "cpp_runtime": null,
-                    "bundled_libs": []
-                },
-                "unknown_field": true
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(manifest.engine.as_deref(), Some("libLynx.a"));
+    fn static_manifest_parses_and_validates_link_metadata() {
+        let manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
+        assert_eq!(manifest.engine, "libLynx.a");
         assert_eq!(manifest.link.libraries, vec!["epoxy", "fontconfig"]);
         assert!(manifest.link.linker_args.is_empty());
         assert_eq!(manifest.requirements.crt_mode, None);
+        manifest
+            .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+            .unwrap();
+    }
+
+    #[test]
+    fn static_manifest_rejects_mismatched_identity() {
+        let mut manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
+        manifest.schema = 2;
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("schema")
+        );
+        manifest.schema = 1;
+        manifest.platform = "linux-x86_64".into();
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("does not match target")
+        );
+        manifest.platform = "linux-arm64".into();
+        manifest.engine = "other.a".into();
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("does not match archive")
+        );
+    }
+
+    #[test]
+    fn static_manifest_rejects_unsafe_link_fields() {
+        let mut manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
+        manifest.link.library_dirs = vec!["../outside".into()];
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("relative path")
+        );
+        manifest.link.library_dirs = vec!["/absolute".into()];
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("relative path")
+        );
+        manifest.link.library_dirs.clear();
+        manifest.link.libraries = vec!["bad lib".into()];
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("unsupported characters")
+        );
+        manifest.link.libraries.clear();
+        manifest.requirements.bundled_libs = vec!["c++".into()];
+        assert!(
+            manifest
+                .validate("linux", "aarch64", "libLynx.a", Path::new("/tmp"))
+                .unwrap_err()
+                .contains("bundled library")
+        );
+    }
+
+    #[test]
+    fn static_manifest_requires_windows_crt_mode_and_validates_bundle() {
+        let mut manifest: StaticSdkManifest = serde_json::from_str(sample_manifest_json()).unwrap();
+        manifest.platform = "windows-x64".into();
+        manifest.engine = "Lynx.lib".into();
+        let missing_crt = manifest
+            .validate("windows", "x86_64", "Lynx.lib", Path::new("/tmp"))
+            .unwrap_err();
+        assert!(missing_crt.contains("crt_mode"));
+        manifest.requirements.crt_mode = Some("md".into());
+        manifest.requirements.cpp_runtime = Some("msvcprt".into());
+        manifest.requirements.bundled_libs = vec!["c++".into()];
+        let bundle_dir =
+            env::temp_dir().join(format!("lynx-sdk-bundle-test-{}", std::process::id()));
+        fs::create_dir_all(&bundle_dir).unwrap();
+        fs::write(bundle_dir.join("libc++.a"), b"test").unwrap();
+        manifest
+            .validate("windows", "x86_64", "Lynx.lib", &bundle_dir)
+            .unwrap();
+        let _ = fs::remove_dir_all(&bundle_dir);
+    }
+
+    #[test]
+    fn tar_entry_validation_rejects_traversal() {
+        for bad in [
+            "/abs",
+            "../escape",
+            "dir/../../x",
+            "a\\b",
+            "C:drive",
+            "./x",
+            "",
+        ] {
+            assert!(validate_tar_entry_path(bad).is_err(), "accepted {bad:?}");
+        }
+        for good in ["libLynx.a", "dir/manifest.json", "dir/", "a-b_c.dat"] {
+            assert!(validate_tar_entry_path(good).is_ok(), "rejected {good:?}");
+        }
     }
 
     #[test]

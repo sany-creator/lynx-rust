@@ -1,4 +1,4 @@
-From f25d1b079cfd0f6692652d9d9be5d90ee7d3f41f Mon Sep 17 00:00:00 2001
+From 79a2868df512468a26ce3c524cd6501aff17021a Mon Sep 17 00:00:00 2001
 From: ykai <me@ykai.cc>
 Date: Tue, 29 Dec 2026 10:36:30 +0800
 Subject: [PATCH] Add static library targets for desktop LynxEngine builds
@@ -7,8 +7,8 @@ Expose complete_static_lib targets for Linux, Windows, and macOS so prebuilt sta
 ---
  platform/darwin/macos/BUILD.gn | 12 ++++++++++++
  platform/linux/BUILD.gn        |  9 +++++++++
- platform/windows/BUILD.gn      |  9 +++++++++
- 3 files changed, 30 insertions(+)
+ platform/windows/BUILD.gn      | 10 ++++++++++
+ 3 files changed, 31 insertions(+)
 
 diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
 index 060fb69..b552da8 100644
@@ -48,10 +48,10 @@ index a905e5f..9ce3982 100644
 +  }
 +}
 diff --git a/platform/windows/BUILD.gn b/platform/windows/BUILD.gn
-index 1cd46cf..daa1c90 100644
+index 1cd46cf..f3fd275 100644
 --- a/platform/windows/BUILD.gn
 +++ b/platform/windows/BUILD.gn
-@@ -79,3 +79,12 @@ action("package_sdk") {
+@@ -79,3 +79,13 @@ action("package_sdk") {
      ":windows",
    ]
  }
@@ -59,6 +59,7 @@ index 1cd46cf..daa1c90 100644
 +static_library("windows_static") {
 +  output_name = "Lynx"
 +  complete_static_lib = true
++  public_configs = [ ":win_v8_config" ]
 +  deps = [ ":lynx_windows_group" ]
 +  if (use_flutter_cxx) {
 +    deps += [ "//third_party/libcxx" ]

@@ -26,13 +26,19 @@ use crate::{
     SnapshotCallback, WindowConfig, WindowPresentation,
 };
 
+#[cfg(not(feature = "static-link"))]
 const RTLD_NOW: c_int = 0x2;
+#[cfg(not(feature = "static-link"))]
 const RTLD_GLOBAL: c_int = 0x8;
 
+#[cfg(not(feature = "static-link"))]
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
+}
+
+unsafe extern "C" {
     // macOS libSystem GCD main-queue dispatch
     static _dispatch_main_q: c_void;
     fn dispatch_async_f(
@@ -127,7 +133,7 @@ mod static_api {
         pub fn lynx_view_unregister_native_renderer_host(
             view: *mut LynxViewOpaque,
             host_token: u64,
-        ) -> bool;
+        ) -> c_int;
         pub fn lynx_view_client_create(user_data: *mut c_void) -> *mut LynxViewClientOpaque;
         pub fn lynx_view_client_get_user_data(client: *mut LynxViewClientOpaque) -> *mut c_void;
         pub fn lynx_view_client_bind_on_frame_timing(
@@ -235,7 +241,7 @@ type WindowlessRunTaskFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaqu
 type WindowlessReleaseFn = unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque);
 
 type ViewRegisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque) -> u64;
-type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> bool;
+type ViewUnregisterHostFn = unsafe extern "C" fn(*mut LynxViewOpaque, u64) -> c_int;
 type ViewSnapshotCallbackFn = unsafe extern "C" fn(*mut c_void, *const c_char, usize);
 type ViewTakeSnapshotFn = unsafe extern "C" fn(
     *mut LynxViewOpaque,
@@ -248,7 +254,9 @@ type ViewTakeSnapshotFn = unsafe extern "C" fn(
 ) -> bool;
 const LYNX_VIEW_SNAPSHOT_FORMAT_PNG: c_int = 0;
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
+#[cfg(not(feature = "static-link"))]
 type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
+#[cfg(not(feature = "static-link"))]
 type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
 
 const LYNX_LOG_VERBOSE: c_int = 0;
@@ -342,6 +350,7 @@ struct LynxDylib {
 }
 
 impl LynxDylib {
+    #[cfg(not(feature = "static-link"))]
     unsafe fn load_symbol<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
         let cname = CString::new(name).map_err(|e| e.to_string())?;
         let sym = unsafe { dlsym(handle, cname.as_ptr()) };
@@ -351,6 +360,7 @@ impl LynxDylib {
         Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
     }
 
+    #[cfg(not(feature = "static-link"))]
     unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
         let cname = CString::new(name).ok()?;
         let sym = unsafe { dlsym(handle, cname.as_ptr()) };
@@ -364,11 +374,13 @@ impl LynxDylib {
         #[cfg(feature = "static-link")]
         {
             let _ = explicit_path;
-            return Self::load_static();
+            Self::load_static()
         }
 
         #[cfg(not(feature = "static-link"))]
-        Self::load_dynamic(explicit_path)
+        {
+            Self::load_dynamic(explicit_path)
+        }
     }
 
     #[cfg(feature = "static-link")]
@@ -582,6 +594,7 @@ fn find_upwards(start: &Path, relative: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(feature = "static-link"))]
 fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(p) = explicit {
@@ -646,7 +659,7 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     #[cfg(feature = "static-link")]
-    if let Some(path) = embedded_icu_data_path() {
+    if let Some(path) = crate::embedded_icu::data_path() {
         return Some(path);
     }
     if let Ok(exe) = std::env::current_exe()
@@ -683,26 +696,6 @@ fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
     None
-}
-
-#[cfg(feature = "static-link")]
-fn embedded_icu_data_path() -> Option<PathBuf> {
-    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &byte in BYTES {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let path = std::env::temp_dir().join(format!("lynx-icudtl-{hash:016x}.dat"));
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == BYTES.len() as u64) {
-            return Some(path);
-        }
-        std::fs::write(&path, BYTES).ok()?;
-        Some(path)
-    })
-    .clone()
 }
 
 // SAFETY: `LynxDylib` only stores process-lifetime `dlopen` handles and static function pointers.

@@ -110,12 +110,12 @@ pub(crate) struct ResourceFetcherApi {
 // `dlsym` / `GetProcAddress` resolution for each desktop platform without extra dependencies.
 // ---------------------------------------------------------------------------------------------
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "static-link")))]
 unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     unsafe { libc::dlsym(handle, name) }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "static-link")))]
 unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     // `dlsym` lives in libSystem on macOS; declare it locally (mirrors `macos.rs`) rather than
     // pulling `libc` in as a new macOS dependency.
@@ -125,7 +125,7 @@ unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_voi
     unsafe { dlsym(handle, name) }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(feature = "static-link")))]
 unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -136,6 +136,7 @@ unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_voi
 
 // SAFETY: `handle` must be a valid `dlopen` handle; `name` a NUL-terminated symbol name. Returns
 // `None` when the symbol is absent so `ResourceFetcherApi::try_load` can degrade cleanly.
+#[cfg(not(feature = "static-link"))]
 unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
     let cname = CString::new(name).ok()?;
     let sym = unsafe { resolve_symbol(handle, cname.as_ptr()) };
@@ -217,6 +218,7 @@ impl ResourceFetcherApi {
     // SAFETY: `handle` must be a valid `dlopen` handle to `liblynx.so` / `libLynx.dylib`. Every
     // required symbol is resolved with `try_load_symbol`; if any is missing this returns `None`
     // and the host simply runs without a resource fetcher.
+    #[cfg(not(feature = "static-link"))]
     pub(crate) unsafe fn try_load(handle: *mut c_void) -> Option<Self> {
         Some(Self {
             create_with_finalizer: unsafe {

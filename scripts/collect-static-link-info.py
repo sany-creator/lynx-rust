@@ -40,16 +40,6 @@ CRT_LIBS = {
     "delayimp",
 }
 
-SYSTEM_LIBS = {
-    "c",
-    "m",
-    "dl",
-    "pthread",
-    "rt",
-    "gcc_s",
-    "stdc++",
-}
-
 WINDOWS_SYSTEM_LIBS = {
     "advapi32",
     "bcrypt",
@@ -117,12 +107,24 @@ def parse_target_ninja(path: Path) -> dict[str, list[str]]:
     if not path.is_file():
         raise CollectError(f"target ninja file not found: {path}")
     variables: dict[str, list[str]] = {}
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # Ninja line continuations end with `$`; join them before matching variables.
+    lines: list[str] = []
+    pending = ""
+    for raw in raw_lines:
+        if raw.endswith("$") and not raw.endswith("$$"):
+            pending += raw[:-1]
+            continue
+        lines.append(pending + raw)
+        pending = ""
+    if pending:
+        lines.append(pending)
+
     # Ninja target files contain the shared-library solink block plus stamp
     # blocks without link variables. Collect the first occurrence of each
     # link-related variable across the file.
     for line in lines:
-        m = re.match(r"^\s{2}([A-Za-z0-9_]+) = ?(.*)$", line)
+        m = re.match(r"^\s{2,}([A-Za-z0-9_]+) = ?(.*)$", line)
         if not m:
             continue
         name, value = m.group(1), ninja_unescape(m.group(2))
@@ -153,10 +155,16 @@ def find_target_ninja(out_dir: Path, output_names: list[str]) -> Path:
 
 def normalize_lib_name(raw: str) -> str:
     name = raw.strip()
-    if name.startswith("-l"):
-        name = name[2:]
     if name.startswith("-l:"):
         name = name[3:]
+        for suffix in (".a", ".so", ".lib", ".dylib", ".tbd"):
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)]
+                break
+        if name.startswith("lib") and len(name) > 3:
+            name = name[3:]
+    elif name.startswith("-l"):
+        name = name[2:]
     if name.lower().endswith(".lib"):
         name = name[:-4]
     return name
@@ -166,10 +174,11 @@ def parse_linux(
     variables: dict[str, list[str]],
     *,
     dynamic_lib: Path | None,
-) -> tuple[dict, dict]:
+) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     ignored: list[str] = []
     seen = set()
+    audit: dict = {"dynamic_imports_checked": False}
 
     def add_lib(name: str) -> None:
         if name and name not in seen:
@@ -177,19 +186,74 @@ def parse_linux(
             libs.append(name)
 
     for token in variables.get("libs", []):
-        if token.startswith("-l"):
-            add_lib(normalize_lib_name(token))
-        elif token.endswith((".a", ".so")) or "/" in token:
-            ignored.append(token)
-        else:
-            ignored.append(token)
-    for token in variables.get("ldflags", []):
-        if token == "-pthread":
-            add_lib("pthread")
-            ignored.append(token)
+        if not token:
             continue
         if token.startswith("-l"):
             add_lib(normalize_lib_name(token))
+        elif (
+            token.endswith((".a", ".so"))
+            or ".so." in token
+            or "/" in token
+            or "\\" in token
+        ):
+            ignored.append(token)
+        else:
+            raise CollectError(f"unclassified Linux library token: {token!r}")
+
+    ldflags = variables.get("ldflags", [])
+    i = 0
+    while i < len(ldflags):
+        token = ldflags[i]
+        if token in {"-o", "-Xlinker", "-L"}:
+            if i + 1 >= len(ldflags):
+                raise CollectError(f"missing argument after {token}")
+            ignored.extend(ldflags[i : i + 2])
+            i += 2
+            continue
+        if token == "-pthread":
+            add_lib("pthread")
+            ignored.append(token)
+            i += 1
+            continue
+        if token.startswith("-l"):
+            add_lib(normalize_lib_name(token))
+            i += 1
+            continue
+        if token.startswith(("-L", "-F")):
+            ignored.append(token)
+            i += 1
+            continue
+        if token.startswith("-Wl,"):
+            allowed_wl = (
+                r"^-Wl,--version-script=",
+                r"^-Wl,--fatal-warnings$",
+                r"^-Wl,-z,",
+                r"^-Wl,-rpath-link=",
+                r"^-Wl,-O\d*$",
+                r"^-Wl,--gc-sections$",
+                r"^-Wl,--as-needed$",
+                r"^-Wl,--no-as-needed$",
+                r"^-Wl,--undefined-version$",
+                r"^-Wl,--build-id=",
+                r"^-Wl,-soname,",
+                r"^-Wl,--dynamic-list=",
+                r"^-Wl,--exclude-libs=",
+                r"^-Wl,--no-undefined$",
+                r"^-Wl,--hash-style=",
+                r"^-Wl,--start-group$",
+                r"^-Wl,--end-group$",
+                r"^-Wl,--whole-archive$",
+                r"^-Wl,--no-whole-archive$",
+                r"^-Wl,-u,",
+                r"^-Wl,--icf=",
+                r"^-Wl,--threads",
+                r"^-Wl,--error-limit=",
+                r"^-Wl,-plugin-opt=",
+            )
+            if not any(re.match(pattern, token) for pattern in allowed_wl):
+                raise CollectError(f"unclassified Linux -Wl flag: {token!r}")
+            ignored.append(token)
+            i += 1
             continue
         if token.startswith(
             (
@@ -205,16 +269,12 @@ def parse_linux(
                 "-arch",
                 "--target=",
                 "--sysroot=",
-                "-Wl,",
-                "-L",
-                "-pthread",
+                "-B",
                 "-remote",
             )
-        ) or token.startswith(("-Xlinker", "-B")):
+        ):
             ignored.append(token)
-            continue
-        if token in {"-o", "-Xlinker"}:
-            ignored.append(token)
+            i += 1
             continue
         raise CollectError(f"unclassified Linux linker flag: {token!r}")
 
@@ -225,13 +285,23 @@ def parse_linux(
             out = subprocess.check_output(
                 [readelf, "-d", str(dynamic_lib)], text=True, errors="replace"
             )
+            needed = []
             for line in out.splitlines():
                 m = re.search(r"Shared library: \[(lib([^./]+)\.so[^\]]*)\]", line)
                 if m:
                     soname = m.group(2)
+                    needed.append(soname)
                     if soname not in {"c", "gcc_s", "ld-linux-aarch64", "ld-linux-x86-64"}:
                         add_lib(soname)
+            audit["dynamic_imports_checked"] = True
+            audit["dynamic_needed"] = sorted(set(needed))
+        else:
+            print(
+                "WARNING: readelf/llvm-readelf not found; skipping Linux DT_NEEDED cross-check",
+                file=sys.stderr,
+            )
 
+    audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
         "library_dirs": [],
@@ -247,21 +317,21 @@ def parse_linux(
         "bundled_libs": [],
         "rust_target_features": [],
     }
-    return link, requirements
+    return link, requirements, audit
 
 
 def parse_macos(
     variables: dict[str, list[str]],
     *,
     dynamic_lib: Path | None,
-) -> tuple[dict, dict]:
+) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     frameworks: list[str] = []
     weak_frameworks: list[str] = []
-    framework_dirs: list[str] = []
     ignored: list[str] = []
     seen_libs = set()
     seen_fw = set()
+    audit: dict = {"dynamic_imports_checked": False}
 
     def add_lib(name: str) -> None:
         if name and name not in seen_libs:
@@ -269,9 +339,12 @@ def parse_macos(
             libs.append(name)
 
     def add_fw(name: str, weak: bool = False) -> None:
+        name = name.removesuffix(".framework")
+        if not name or name.startswith("-"):
+            raise CollectError(f"invalid macOS framework name: {name!r}")
         target = weak_frameworks if weak else frameworks
         seen = (weak, name)
-        if name and seen not in seen_fw:
+        if seen not in seen_fw:
             seen_fw.add(seen)
             target.append(name)
 
@@ -293,22 +366,34 @@ def parse_macos(
                 add_fw(token.split(",", 2)[2], weak=True)
                 i += 1
                 continue
-            if token == "-F":
-                if i + 1 < len(tokens):
-                    framework_dirs.append(tokens[i + 1])
-                    i += 2
-                    continue
-            if token in {"-target", "-isysroot", "-arch", "-syslibroot"}:
+            if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-Xlinker", "-o"}:
                 ignored.append(token)
-                if i + 1 < len(tokens):
-                    ignored.append(tokens[i + 1])
+                if i + 1 >= len(tokens):
+                    raise CollectError(f"missing argument after {token}")
+                ignored.append(tokens[i + 1])
+                i += 2
+                continue
+            if token == "-F" or token.startswith("-F"):
+                if token == "-F":
+                    if i + 1 >= len(tokens):
+                        raise CollectError("missing argument after -F")
+                    framework_dir = tokens[i + 1]
                     i += 2
                 else:
+                    framework_dir = token[2:]
                     i += 1
-                continue
-            if token.startswith("-F"):
-                framework_dirs.append(token[2:])
+                raise CollectError(
+                    f"macOS framework search path `{framework_dir}` is not supported in a static SDK manifest"
+                )
+            if token.startswith("-lazy_"):
+                ignored.append(token)
                 i += 1
+                continue
+            if token == "-l":
+                if i + 1 >= len(tokens):
+                    raise CollectError("missing library name after -l")
+                add_lib(tokens[i + 1])
+                i += 2
                 continue
             if token.startswith("-l"):
                 add_lib(normalize_lib_name(token))
@@ -383,10 +468,10 @@ def parse_macos(
     else:
         for fw in framework_tokens:
             if fw:
-                add_fw(fw.removesuffix(".framework"))
+                add_fw(fw)
         for fw in weak_framework_tokens:
             if fw:
-                add_fw(fw.removesuffix(".framework"), weak=True)
+                add_fw(fw, weak=True)
 
     if dynamic_lib and dynamic_lib.is_file():
         otool = shutil.which("otool")
@@ -394,31 +479,44 @@ def parse_macos(
             out = subprocess.check_output(
                 [otool, "-L", str(dynamic_lib)], text=True, errors="replace"
             )
+            deps = []
             for line in out.splitlines()[1:]:
                 dep = line.strip().split(" ", 1)[0]
+                if not dep.startswith("/"):
+                    # Skip the library's own @rpath/@loader_path install name and
+                    # bundled relative dependencies; only system paths are useful.
+                    continue
+                deps.append(os.path.basename(dep))
                 m = re.search(r"/Frameworks/([^/]+)\.framework/", dep)
                 if m:
                     add_fw(m.group(1))
                     continue
-                m = re.search(r"/lib([^/.]+)\.(?:dylib|tbd)", dep)
-                if m and m.group(1) not in {"System", "objc"}:
+                m = re.search(r"/lib([^./]+)(?:\.[^/]*)?\.(?:dylib|tbd)$", dep)
+                if m:
                     name = m.group(1)
-                    if name == "c++":
-                        add_lib("c++")
-                    elif name not in {"System"}:
-                        ignored.append(dep)
+                    if name != "System":
+                        add_lib(name)
+            audit["dynamic_imports_checked"] = True
+            audit["dynamic_imports"] = sorted(set(deps))
+        else:
+            print(
+                "WARNING: otool not found; skipping macOS dynamic dependency cross-check",
+                file=sys.stderr,
+            )
 
+    # The static engine archive always contains Objective-C and C++ runtime references.
     if "c++" not in libs:
         add_lib("c++")
     if "objc" not in libs:
         add_lib("objc")
 
+    audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
         "library_dirs": [],
         "frameworks": frameworks,
         "weak_frameworks": weak_frameworks,
-        "framework_dirs": [d for d in framework_dirs if not d.startswith("/")],
+        "framework_dirs": [],
         "linker_args": [],
         "whole_archive_libraries": [],
     }
@@ -428,7 +526,7 @@ def parse_macos(
         "bundled_libs": ["c++"],
         "rust_target_features": [],
     }
-    return link, requirements
+    return link, requirements, audit
 
 
 def parse_windows(
@@ -436,11 +534,12 @@ def parse_windows(
     *,
     crt_mode: str,
     dynamic_lib: Path | None,
-) -> tuple[dict, dict]:
+) -> tuple[dict, dict, dict]:
     libs: list[str] = []
     ignored: list[str] = []
     seen = set()
     cpp_runtime = "msvcprt" if crt_mode == "md" else "libcpmt"
+    audit: dict = {"dynamic_imports_checked": False}
 
     def add_lib(raw: str) -> None:
         name = normalize_lib_name(raw)
@@ -450,8 +549,9 @@ def parse_windows(
         if low in CRT_LIBS or low in {cpp_runtime.lower(), "msvcprt", "libcpmt"}:
             return
         if low not in WINDOWS_SYSTEM_LIBS:
-            ignored.append(f"non-system lib: {raw}")
-            return
+            raise CollectError(
+                f"unsupported Windows library in static link metadata: {raw!r}"
+            )
         if low not in seen:
             seen.add(low)
             libs.append(low)
@@ -466,7 +566,7 @@ def parse_windows(
                 continue
             add_lib(token)
         else:
-            ignored.append(token)
+            raise CollectError(f"unclassified Windows library token: {token!r}")
 
     for token in variables.get("ldflags", []):
         if not token:
@@ -500,27 +600,23 @@ def parse_windows(
                 "/gl",
                 "/mllvm:",
                 "/version:",
+                "/nologo",
+                "/defaultlib:",
+                "/nodefaultlib:",
             )
-        ) or low.startswith(("/defaultlib:", "/nodefaultlib:")):
-            if low.startswith("/nodefaultlib:"):
-                ignored.append(f"nodefaultlib: {token}")
-            ignored.append(token)
-            continue
-        if token.startswith(("-", "/")) and not token.lower().endswith(".lib"):
+        ):
             ignored.append(token)
             continue
         if token.lower().endswith(".lib"):
             add_lib(token)
             continue
-        ignored.append(token)
+        raise CollectError(f"unclassified Windows linker flag: {token!r}")
 
-    # Dynamic imports are mostly captured by the GN libs list. Record them for
-    # an audit, but do not add system DLLs the GN target does not link.
     if dynamic_lib and dynamic_lib.is_file():
         readobj = shutil.which("llvm-readobj")
         if readobj:
             out = subprocess.check_output(
-                ["llvm-readobj", "--coff-imports", str(dynamic_lib)],
+                [readobj, "--coff-imports", str(dynamic_lib)],
                 text=True,
                 errors="replace",
             )
@@ -529,16 +625,22 @@ def parse_windows(
                 m = re.search(r"Name: (.*\.dll)", line)
                 if m:
                     imports.append(m.group(1))
-            for dll in imports:
-                stem = dll[:-4].lower()
-                if stem in WINDOWS_SYSTEM_LIBS and stem not in seen:
-                    add_lib(stem)
+            # Cross-check is audit-only: Windows system DLLs such as
+            # kernel32/ntdll/CRT API sets are supplied implicitly by the Rust
+            # toolchain, and some do not have import libraries in the MSVC SDK
+            # (for example bcryptprimitives.lib). Record unmatched engine DLLs
+            # for diagnosis without mutating link directives.
+            stems = {dll[:-4].lower() for dll in imports}
+            audit["dynamic_imports_checked"] = True
+            audit["dynamic_imports"] = sorted(set(imports))
+            audit["unmatched_imports"] = sorted(stems - seen)
+        else:
+            print(
+                "WARNING: llvm-readobj not found; skipping Windows import cross-check",
+                file=sys.stderr,
+            )
 
-    # d3d11.lib is needed by ANGLE/D3D shared image code for link-only
-    # interfaces/GUIDs and may not appear as a DLL import in lite builds.
-    if "d3d11" not in seen:
-        add_lib("d3d11")
-
+    audit["ignored_entries"] = len(ignored)
     link = {
         "libraries": libs,
         "library_dirs": [],
@@ -554,7 +656,7 @@ def parse_windows(
         "bundled_libs": [],
         "rust_target_features": [],
     }
-    return link, requirements
+    return link, requirements, audit
 
 
 def discover_roots(archive: Path, platform: str) -> list[str]:
@@ -571,6 +673,8 @@ def discover_roots(archive: Path, platform: str) -> list[str]:
             name = parts[2]
             if platform == "macos" and name.startswith("_"):
                 name = name[1:]
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+                raise CollectError(f"invalid C identifier in probe root list: {name!r}")
             roots.append(name)
     return sorted(set(roots))
 
@@ -585,16 +689,22 @@ def run_probe(
     cc: str | None,
 ) -> None:
     if platform == "windows":
-        # Windows CI validates the manifest through the host static link and
-        # the dynamic import cross-check; a standalone probe needs the MSVC/SDK
-        # lib paths and CRT selection and is covered by the build job's final
-        # link test.
+        # Windows validation is handled by the host static link smoke test; a
+        # standalone probe requires MSVC/SDK lib path setup from the CI runner.
         return
     if not roots:
         raise CollectError("no lynx_* roots found for probe")
-    compiler = cc or shutil.which("clang") or shutil.which("cc")
+    if cc:
+        compiler = cc
+    elif platform == "macos" and Path("/usr/bin/clang").is_file():
+        # Prefer the system toolchain so it uses Apple's linker/TAPI support;
+        # buildtools clang is kept on PATH only for llvm-nm/llvm-readobj.
+        compiler = "/usr/bin/clang"
+    else:
+        compiler = shutil.which("clang") or shutil.which("cc")
     if not compiler:
         raise CollectError("no C compiler found for static probe")
+    link = manifest["link"]
     with tempfile.TemporaryDirectory(prefix="lynx-static-probe-") as tmp:
         tmp_path = Path(tmp)
         probe_c = tmp_path / "probe.c"
@@ -608,31 +718,38 @@ def run_probe(
         cmd = [compiler, str(probe_c), str(archive), "-o", str(probe_bin)]
         if platform == "linux":
             cmd.append("-Wl,--no-undefined")
-            for lib in manifest["link"]["libraries"]:
+            for directory in link.get("library_dirs", []):
+                cmd.append(f"-L{archive.parent / directory}")
+            for lib in link["libraries"]:
                 cmd.append(f"-l{lib}")
+            for lib in link.get("whole_archive_libraries", []):
+                cmd.extend(["-Wl,--whole-archive", f"-l{lib}", "-Wl,--no-whole-archive"])
         else:
             cmd.append("-Wl,-undefined,error")
             if arch:
                 cmd.extend(["-arch", arch])
-            if platform == "macos":
-                sdk = os.environ.get("SDKROOT")
-                if not sdk:
-                    xcrun = shutil.which("xcrun")
-                    if xcrun:
-                        sdk = subprocess.check_output(
-                            [xcrun, "--show-sdk-path"], text=True
-                        ).strip()
-                if sdk:
-                    cmd.extend(["-isysroot", sdk])
+            sdk = os.environ.get("SDKROOT")
+            if not sdk:
+                xcrun = shutil.which("xcrun")
+                if xcrun:
+                    sdk = subprocess.check_output(
+                        [xcrun, "--show-sdk-path"], text=True
+                    ).strip()
+            if sdk:
+                cmd.extend(["-isysroot", sdk])
             cmd.extend(["-L", str(archive.parent)])
-            for lib in manifest["link"]["libraries"]:
+            for directory in link.get("library_dirs", []):
+                cmd.extend(["-L", str(archive.parent / directory)])
+            for lib in link["libraries"]:
                 cmd.append(f"-l{lib}")
-            for fw in manifest["link"]["frameworks"]:
+            for fw in link["frameworks"]:
                 cmd.extend(["-framework", fw])
-            for fw in manifest["link"]["weak_frameworks"]:
+            for fw in link["weak_frameworks"]:
                 cmd.extend(["-weak_framework", fw])
         subprocess.run(cmd, check=True)
-        host_arch = host_platform.machine()
+        host_arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(
+            host_platform.machine(), host_platform.machine()
+        )
         arch_aliases = {
             "x86_64": {"x86_64", "amd64"},
             "arm64": {"arm64", "aarch64"},
@@ -673,11 +790,11 @@ def main() -> int:
 
     variables = parse_target_ninja(target_ninja)
     if args.platform == "linux":
-        link, requirements = parse_linux(variables, dynamic_lib=args.dynamic_lib)
+        link, requirements, audit = parse_linux(variables, dynamic_lib=args.dynamic_lib)
     elif args.platform == "macos":
-        link, requirements = parse_macos(variables, dynamic_lib=args.dynamic_lib)
+        link, requirements, audit = parse_macos(variables, dynamic_lib=args.dynamic_lib)
     else:
-        link, requirements = parse_windows(
+        link, requirements, audit = parse_windows(
             variables, crt_mode=args.crt_mode, dynamic_lib=args.dynamic_lib
         )
 
@@ -693,6 +810,7 @@ def main() -> int:
     manifest["audit"] = {
         "source": target_ninja.name,
         "generated_by": "scripts/collect-static-link-info.py",
+        **audit,
     }
 
     if args.probe and args.platform != "windows":
@@ -707,7 +825,9 @@ def main() -> int:
         )
         manifest["audit"]["probe_roots"] = len(roots)
 
-    args.manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary = args.manifest.with_name(f".{args.manifest.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+    os.replace(temporary, args.manifest)
     print(
         f"==> Collected static link info for {manifest['platform']}: "
         f"{len(link['libraries'])} libs, {len(link['frameworks'])} frameworks"

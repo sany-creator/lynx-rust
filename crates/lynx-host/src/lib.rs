@@ -43,6 +43,11 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi, St
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(all(
+    feature = "static-link",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod embedded_icu;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

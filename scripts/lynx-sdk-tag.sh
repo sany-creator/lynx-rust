@@ -59,10 +59,12 @@ patches_sha256() {
         cat -- "$patch_file"
       done <"$series"
     done
-    if [[ -f "$ROOT_DIR/scripts/build-lynx-sdk.sh" ]]; then
-      printf '\n--- scripts/build-lynx-sdk.sh ---\n'
-      cat -- "$ROOT_DIR/scripts/build-lynx-sdk.sh"
-    fi
+    for helper in build-lynx-sdk.sh collect-static-link-info.py; do
+      if [[ -f "$ROOT_DIR/scripts/$helper" ]]; then
+        printf '\n--- scripts/%s ---\n' "$helper"
+        cat -- "$ROOT_DIR/scripts/$helper"
+      fi
+    done
   } | sha256_stdin
 }
 
