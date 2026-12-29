@@ -2,8 +2,8 @@
 //! windowless software renderer through the statically linked LynxEngine C API.
 //!
 //! The event loop, task scheduling, input routing, IME, clipboard, cursor and rendering
-//! pipeline mirror the Linux backend, while the dynamic library loader, monotonic clock and
-//! window creation use Win32-specific implementations.
+//! pipeline mirror the Linux backend, while the monotonic clock and window creation use
+//! Win32-specific implementations.
 
 mod layered;
 mod presentation;
@@ -536,10 +536,13 @@ unsafe impl Sync for LynxApi {}
 impl LynxApi {
     fn load() -> Self {
         unsafe {
-            let min_level = configured_min_log_level();
-            MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
-            static_api::lynx_log_init(lynx_log_callback);
-            static_api::lynx_log_set_minimum_level(min_level);
+            static LOG_INIT: std::sync::Once = std::sync::Once::new();
+            LOG_INIT.call_once(|| {
+                let min_level = configured_min_log_level();
+                MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
+                static_api::lynx_log_init(lynx_log_callback);
+                static_api::lynx_log_set_minimum_level(min_level);
+            });
 
             let dylib = Self {
                 renderer_get_api: static_api::lynx_renderer_get_api,

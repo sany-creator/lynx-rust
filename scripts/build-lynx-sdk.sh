@@ -23,7 +23,9 @@
 #   <dir>/lynx-sdk-static-windows-x64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 #   <dir>/lynx-cssc-macos-arm64.tar.gz
+#   <dir>/lynx-cssc-macos-x86_64.tar.gz
 #   <dir>/lynx-cssc-linux-x86_64.tar.gz
+#   <dir>/lynx-cssc-linux-arm64.tar.gz
 #   <dir>/lynx-cssc-windows-x64.tar.gz
 
 set -euo pipefail
@@ -96,6 +98,10 @@ apply_patch_series() {
   local series_name="$1"
   local target_dir="$2"
   local series="$ROOT_DIR/patches/$series_name/series"
+  if [[ "${LYNX_SDK_SKIP_PATCH_APPLY:-0}" == "1" ]]; then
+    printf '==> Skipping patches/%s/series (LYNX_SDK_SKIP_PATCH_APPLY=1)\n' "$series_name"
+    return 0
+  fi
   printf '==> Ensuring patches/%s/series are applied to %s\n' "$series_name" "$target_dir"
   while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
     patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
@@ -288,12 +294,27 @@ mac_deployment_target() {
   printf '%s\n' "${value:-10.13.0}"
 }
 
+mac_effective_deployment_target() {
+  local arch="$1"
+  local requested="${2:-$(mac_deployment_target)}"
+  if [[ "$arch" == "arm64" ]]; then
+    # Apple Silicon macOS cannot target below 11.0; match the minos clang
+    # clamps into compiled Mach-O objects.
+    requested="$(awk -v v="$requested" 'BEGIN { split(v, p, "."); if ((p[1] + 0) < 11) print "11.0"; else print v }')"
+  fi
+  printf '%s\n' "$requested"
+}
+
 update_current_symlink() {
   mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
-  if ! ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current" 2>/dev/null; then
+  local link="$ROOT_DIR/.deps/lynx-sdk/current"
+  if [[ -d "$link" && ! -L "$link" ]]; then
+    rm -rf -- "$link"
+  fi
+  if ! (cd -- "$ROOT_DIR/.deps/lynx-sdk" && ln -sfn "$SDK_TAG" current) 2>/dev/null; then
     # Git Bash without symlink privileges falls back to a copied directory.
-    rm -rf -- "$ROOT_DIR/.deps/lynx-sdk/current"
-    cp -R -- "$STAGE_ROOT" "$ROOT_DIR/.deps/lynx-sdk/current"
+    rm -rf -- "$link"
+    cp -R -- "$STAGE_ROOT" "$link"
   fi
 }
 
@@ -479,7 +500,14 @@ EOF
   }
   local target_arch="${platform_id#macos-}"
   local sdk_path="${LYNX_MACOS_SDK_PATH:-$(xcrun --show-sdk-path)}"
-  local deployment_target="${LYNX_MACOS_DEPLOYMENT_TARGET:-$(mac_deployment_target)}"
+  local deployment_target
+  deployment_target="$(mac_effective_deployment_target "$target_arch" "${LYNX_MACOS_DEPLOYMENT_TARGET:-}")"
+  local sdk_version="${LYNX_MACOS_SDK_VERSION:-}"
+  if [[ -z "$sdk_version" ]] && ! sdk_version="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null)"; then
+    printf 'Failed to determine macOS SDK version via xcrun\n' >&2
+    exit 1
+  fi
+  [[ -n "$sdk_version" ]] || { printf 'Empty macOS SDK version\n' >&2; exit 1; }
   local -a static_link_args=()
   while IFS= read -r root; do
     static_link_args+=("-u" "$root")
@@ -489,7 +517,7 @@ EOF
   # native Mach-O objects without invoking Apple clang's LTO backend. Keeping
   # GN objects native avoids LLVM bitcode version skew with older Xcode clang.
   ld -r -arch "$target_arch" \
-    -platform_version macos "$deployment_target" "$deployment_target" \
+    -platform_version macos "$deployment_target" "$sdk_version" \
     -ObjC "${static_link_args[@]}" "$static_archive_src" -o "$prelinked_object"
   strip -x "$prelinked_object"
   ar rcs "$static_dst/libLynx.a" "$prelinked_object"

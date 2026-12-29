@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
 
@@ -11,9 +11,24 @@ const BYTES: &[u8] = include_bytes!(env!("LYNX_HOST_OUT_ICU"));
 /// synced, and atomically renamed to its content-addressed final name. Existing
 /// final files are reused only after verifying their full contents; shared
 /// temp paths are never written through, so symlinks cannot redirect the write.
+/// The cached path is revalidated so temp-directory cleanup does not leave a
+/// deleted path cached forever; materialization failures are retried on demand.
+/// On docs.rs (`DOCS_RS`), build.rs supplies an empty placeholder payload because
+/// rustdoc does not link or run the binary.
 pub(crate) fn data_path() -> Option<PathBuf> {
-    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    PATH.get_or_init(materialize).clone()
+    static PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    let mut cached = PATH
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(path) = cached.as_ref()
+        && path.is_file()
+    {
+        return Some(path.clone());
+    }
+    let path = materialize();
+    *cached = path.clone();
+    path
 }
 
 fn content_hash() -> u64 {
@@ -49,59 +64,78 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
+#[cfg(unix)]
+fn private_directory_in(base: &Path) -> Option<PathBuf> {
+    let uid = current_uid();
+    let stable = base.join(format!("lynx-host-{uid}"));
+    if is_private_directory(&stable) {
+        return Some(stable);
+    }
+    match create_private_directory(&stable) {
+        Ok(()) if is_private_directory(&stable) => return Some(stable),
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            eprintln!(
+                "warning: failed to create private ICU directory {}: {err}",
+                stable.display()
+            );
+        }
+    }
+    // The stable per-user path is occupied by a foreign directory or
+    // symlink; fall back to a process-specific private directory.
+    let fallback = base.join(format!("lynx-host-{uid}-{}", std::process::id()));
+    if is_private_directory(&fallback) {
+        return Some(fallback);
+    }
+    match create_private_directory(&fallback) {
+        Ok(()) if is_private_directory(&fallback) => Some(fallback),
+        Ok(()) => None,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            is_private_directory(&fallback).then_some(fallback)
+        }
+        Err(err) => {
+            eprintln!(
+                "warning: failed to create private ICU directory {}: {err}",
+                fallback.display()
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn is_plain_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .unwrap_or(false)
+}
+
 fn private_directory() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let uid = current_uid();
-        let stable = base.join(format!("lynx-host-{uid}"));
-        if is_private_directory(&stable) {
-            return Some(stable);
+        let mut bases = Vec::new();
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty()) {
+            bases.push(PathBuf::from(xdg));
         }
-        match create_private_directory(&stable) {
-            Ok(()) if is_private_directory(&stable) => return Some(stable),
-            Ok(()) => {}
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-            Err(err) => {
-                eprintln!(
-                    "warning: failed to create private ICU directory {}: {err}",
-                    stable.display()
-                );
-            }
+        let temp = std::env::temp_dir();
+        if !bases.iter().any(|base| base == &temp) {
+            bases.push(temp);
         }
-        // The stable per-user path is occupied by a foreign directory or
-        // symlink; fall back to a process-specific private directory.
-        let fallback = base.join(format!("lynx-host-{uid}-{}", std::process::id()));
-        if is_private_directory(&fallback) {
-            return Some(fallback);
-        }
-        match create_private_directory(&fallback) {
-            Ok(()) if is_private_directory(&fallback) => Some(fallback),
-            Ok(()) => None,
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                is_private_directory(&fallback).then_some(fallback)
-            }
-            Err(err) => {
-                eprintln!(
-                    "warning: failed to create private ICU directory {}: {err}",
-                    fallback.display()
-                );
-                None
-            }
-        }
+        bases.iter().find_map(|base| private_directory_in(base))
     }
     #[cfg(not(unix))]
     {
         let dir = std::env::temp_dir().join("lynx-host");
-        if dir.is_dir() {
+        if is_plain_directory(&dir) {
             return Some(dir);
         }
         match fs::create_dir(&dir) {
-            Ok(()) => Some(dir),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists && dir.is_dir() => Some(dir),
+            Ok(()) if is_plain_directory(&dir) => Some(dir),
+            Ok(()) => None,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists && is_plain_directory(&dir) => {
+                Some(dir)
+            }
             Err(err) => {
                 eprintln!(
                     "warning: failed to create private ICU directory {}: {err}",

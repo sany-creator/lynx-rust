@@ -1,4 +1,5 @@
 use std::env;
+use std::path::PathBuf;
 
 use lynx_build_support::is_truthy_env;
 use lynx_build_support::sdk::{
@@ -7,6 +8,21 @@ use lynx_build_support::sdk::{
 
 fn main() {
     emit_sdk_env_directives();
+
+    if env::var_os("DOCS_RS").is_some() {
+        // rustdoc does not link the final binary, and docs.rs has no prebuilt
+        // static SDK cache. Provide the compile-time ICU path expected by
+        // embedded_icu.rs without requiring a linked engine archive.
+        let out_dir =
+            PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set for build scripts"));
+        let placeholder = out_dir.join("docs-rs-icudtl.dat");
+        std::fs::write(&placeholder, []).expect("failed to write docs.rs ICU placeholder");
+        println!(
+            "cargo:rustc-env=LYNX_HOST_OUT_ICU={}",
+            placeholder.display()
+        );
+        return;
+    }
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if !matches!(target_os.as_str(), "macos" | "linux" | "windows") {
@@ -32,12 +48,12 @@ fn configure_static_runtime(target_os: &str, target_arch: &str) -> Result<(), St
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| format!("{} has no valid file name", archive.display()))?;
-    println!("cargo:rustc-link-search=native={}", parent.display());
-    println!("cargo:rustc-link-lib=static=Lynx");
-
     resolved
         .manifest
         .validate(target_os, target_arch, archive_name, parent)?;
+    let link_name = static_link_library_name(target_os, archive_name)?;
+    println!("cargo:rustc-link-search=native={}", parent.display());
+    println!("cargo:rustc-link-lib=static={link_name}");
     let target_features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
     emit_static_manifest_links(&resolved.manifest, parent, target_os, &target_features)?;
     println!(
@@ -50,6 +66,31 @@ fn configure_static_runtime(target_os: &str, target_arch: &str) -> Result<(), St
         resolved.icu_data.display()
     );
     Ok(())
+}
+
+fn static_link_library_name(target_os: &str, archive_name: &str) -> Result<String, String> {
+    let stem = if target_os == "windows" {
+        archive_name.strip_suffix(".lib").ok_or_else(|| {
+            format!("Windows static SDK archive must end in `.lib`: {archive_name}")
+        })?
+    } else {
+        archive_name
+            .strip_prefix("lib")
+            .and_then(|name| name.strip_suffix(".a"))
+            .ok_or_else(|| {
+                format!("static SDK archive must be named `lib<name>.a`: {archive_name}")
+            })?
+    };
+    if stem.is_empty()
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.'))
+    {
+        return Err(format!(
+            "static SDK archive name contains unsupported characters: {archive_name}"
+        ));
+    }
+    Ok(stem.to_owned())
 }
 
 fn emit_static_manifest_links(

@@ -19,9 +19,9 @@
 //! handlers):
 //! - **macOS** (`Window` / `Dialog` / `Overlay`): the window stays at `alphaValue = 0` until the first
 //!   `OnFrameRasterized` frame-timing callback, which runs after the frame is committed to the
-//!   view's layer. There is no fixed startup timeout. If the linked LynxEngine archive does not
-//!   export the frame-timing client bindings, the window is shown immediately. Native `Sheet`
-//!   windows use AppKit's `beginSheet` animation path and are not alpha-gated.
+//!   view's layer. There is no fixed startup timeout. The linked static SDK provides the
+//!   frame-timing client bindings. Native `Sheet` windows use AppKit's `beginSheet` animation
+//!   path and are not alpha-gated.
 //! - **Linux**: windows are created with `with_visible(false)`. `softbuffer` windows are revealed
 //!   after a complete software frame has been stored and presented into the hidden surface; EGL/GL
 //!   windows are revealed on the main thread after the first successful `on_gl_present`

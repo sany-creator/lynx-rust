@@ -41,7 +41,8 @@ package-macos options:
   -h, --help              Show this help
 
 fetch-sdk options:
-  --platform <name>       macos | linux | windows | android | all (default: host OS)
+  --platform <name>       macos | macos-arm64 | macos-x86_64 | linux | linux-x86_64 |
+                          linux-arm64 | windows | android | all (default: host OS)
   --print-dir             Print the resolved artifact root directory to stdout (single platform)
 
 Environment:
@@ -264,7 +265,7 @@ fn fetch_sdk(config: &FetchSdkConfig) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "invalid --platform `{other}` (expected macos, linux, windows, android, or all)"
+                "invalid --platform `{other}` (expected macos[-arm64|-x86_64], linux[-x86_64|-arm64], windows, android, or all)"
             ));
         }
     };

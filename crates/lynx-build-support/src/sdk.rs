@@ -493,17 +493,39 @@ pub fn ensure_static_desktop_runtime(
     target_arch: &str,
     opts: FetchOptions,
 ) -> Result<StaticDesktopRuntimePaths, String> {
-    if let Some(archive) = non_empty_env_path("LYNX_STATIC_LIB") {
-        return static_runtime_paths(archive);
-    }
+    let paths = if let Some(archive) = non_empty_env_path("LYNX_STATIC_LIB") {
+        static_runtime_paths(archive)?
+    } else {
+        let spec = static_desktop_runtime_spec(target_os, target_arch)?;
+        let slot_dir = ensure_cached_asset_with_files(
+            spec,
+            &[spec.marker_file, "manifest.json", "icudtl.dat"],
+            opts,
+        )?;
+        static_runtime_paths(slot_dir.join(spec.marker_file))?
+    };
+    validate_static_runtime(&paths, target_os, target_arch)?;
+    Ok(paths)
+}
 
-    let spec = static_desktop_runtime_spec(target_os, target_arch)?;
-    let slot_dir = ensure_cached_asset_with_files(
-        spec,
-        &[spec.marker_file, "manifest.json", "icudtl.dat"],
-        opts,
-    )?;
-    static_runtime_paths(slot_dir.join(spec.marker_file))
+fn validate_static_runtime(
+    paths: &StaticDesktopRuntimePaths,
+    target_os: &str,
+    target_arch: &str,
+) -> Result<(), String> {
+    let parent = paths
+        .archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| format!("{} has no parent directory", paths.archive.display()))?;
+    let archive_name = paths
+        .archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{} has no valid file name", paths.archive.display()))?;
+    paths
+        .manifest
+        .validate(target_os, target_arch, archive_name, parent)
 }
 
 /// Resolves or fetches the host `lynx-cssc` compiler binary for the current build host.

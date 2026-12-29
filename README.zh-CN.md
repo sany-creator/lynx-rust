@@ -143,6 +143,8 @@ git clone https://github.com/sany-creator/lynx-rust.git
 cd lynx-rust
 ```
 
+Linux 桌面端构建需要安装系统开发包（即使使用预编译静态 SDK 也需要链接）：`sudo apt install libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev`。
+
 运行桌面端示例（macOS / Linux / Windows）：
 
 ```bash

@@ -143,14 +143,25 @@ validate_tar_archive() {
 fetch_one() {
   local slot="$1"        # <target>-static | android | host-<os>-<arch>
   local asset_name="$2"  # lynx-sdk-*.tar.gz | lynx-cssc-*.tar.gz
-  local marker="${3:-manifest.json}"
-  local extra_marker="${4:-}"
+  shift 2
+  local -a required=("$@")
+  if ((${#required[@]} == 0)); then
+    required=(manifest.json)
+  fi
   local dst="$STAGE_ROOT/$slot"
 
-  if (( ! FORCE )) && [[ -f "$dst/$marker" ]] &&
-      { [[ -z "$extra_marker" ]] || [[ -f "$dst/$extra_marker" ]]; }; then
-    printf '==> Cached %s artifact already present: %s\n' "$slot" "$dst"
-    return 0
+  if (( ! FORCE )); then
+    local all_present=1 marker
+    for marker in "${required[@]}"; do
+      if [[ ! -f "$dst/$marker" ]]; then
+        all_present=0
+        break
+      fi
+    done
+    if ((all_present)); then
+      printf '==> Cached %s artifact already present: %s\n' "$slot" "$dst"
+      return 0
+    fi
   fi
 
   ensure_checksums || return 1
@@ -184,6 +195,14 @@ fetch_one() {
     rm -rf -- "$dst"
     return 1
   fi
+  local marker
+  for marker in "${required[@]}"; do
+    if [[ ! -f "$dst/$marker" ]]; then
+      printf 'Extracted %s but required file %s is missing\n' "$asset_name" "$marker" >&2
+      rm -rf -- "$dst"
+      return 1
+    fi
+  done
   printf '==> Installed %s artifact at %s\n' "$slot" "$dst"
 }
 
@@ -215,40 +234,40 @@ fetch_desktop_static() {
     macos)
       case "$(uname -s)-$(uname -m)" in
         Darwin-arm64)
-          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
           ;;
         Darwin-x86_64)
-          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
           ;;
         *)
-          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
-          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
+          fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
           ;;
       esac
       ;;
     linux)
       case "$(uname -s)-$(uname -m)" in
         Linux-aarch64|Linux-arm64)
-          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
           ;;
         Linux-x86_64)
-          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
           ;;
         *)
-          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
-          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
+          fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
+          fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
           ;;
       esac
       ;;
     windows)
-      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib || exit 1
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib icudtl.dat || exit 1
       ;;
     all)
-      fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a || exit 1
-      fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a || exit 1
-      fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a || exit 1
-      fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
-      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib || exit 1
+      fetch_one macos-static "lynx-sdk-static-macos-arm64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
+      fetch_one macos-x86_64-static "lynx-sdk-static-macos-x86_64.tar.gz" manifest.json libLynx.a libc++.a icudtl.dat || exit 1
+      fetch_one linux-static "lynx-sdk-static-linux-x86_64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
+      fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a icudtl.dat || exit 1
+      fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib icudtl.dat || exit 1
       ;;
   esac
 }
@@ -274,7 +293,7 @@ fetch_host_cssc() {
       "$asset" "$SDK_TAG" >&2
     return 0
   fi
-  if ! fetch_one "$slot" "$asset" "$binary"; then
+  if ! fetch_one "$slot" "$asset" manifest.json "$binary"; then
     printf 'Warning: failed to fetch prebuilt host %s; set LYNX_CSSC or build third_party/lynx/out/lynx-cssc/lynx-cssc\n' \
       "$binary" >&2
   fi
@@ -295,5 +314,12 @@ esac
 fetch_host_cssc
 
 mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
-ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"
-printf '==> Active Lynx SDK: %s -> %s\n' "$ROOT_DIR/.deps/lynx-sdk/current" "$SDK_TAG"
+CURRENT_LINK="$ROOT_DIR/.deps/lynx-sdk/current"
+if [[ -d "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
+  rm -rf -- "$CURRENT_LINK"
+fi
+if ! (cd -- "$ROOT_DIR/.deps/lynx-sdk" && ln -sfn "$SDK_TAG" current) 2>/dev/null; then
+  rm -rf -- "$CURRENT_LINK"
+  cp -R -- "$STAGE_ROOT" "$CURRENT_LINK"
+fi
+printf '==> Active Lynx SDK: %s -> %s\n' "$CURRENT_LINK" "$SDK_TAG"

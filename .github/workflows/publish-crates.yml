@@ -31,7 +31,7 @@ jobs:
           submodules: false
 
       - name: Install Linux host dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev
 
       - name: Install pinned Rust toolchain
         run: |
@@ -57,6 +57,24 @@ jobs:
             echo "::error::Tag v$tag_version does not match [workspace.package].version ($workspace_version)"
             exit 1
           fi
+
+      - name: Prepare pinned static Linux SDK
+        id: sdk
+        run: |
+          set -euo pipefail
+          computed_tag="$(./scripts/lynx-sdk-tag.sh --tag)"
+          pinned_tag="$(
+            awk -F'"' '/^pub const DEFAULT_SDK_TAG:/ { print $2; exit }' \
+              crates/lynx-build-support/src/sdk.rs
+          )"
+          if [[ "$pinned_tag" != "$computed_tag" ]]; then
+            echo "::error::DEFAULT_SDK_TAG ($pinned_tag) does not match computed SDK tag ($computed_tag); publish the static SDK release and pin it before publishing crates"
+            exit 1
+          fi
+          echo "tag=$pinned_tag" >> "$GITHUB_OUTPUT"
+          echo "LYNX_CACHE_DIR=$PWD/.deps" >> "$GITHUB_ENV"
+          echo "LYNX_SDK_TAG=$pinned_tag" >> "$GITHUB_ENV"
+          ./scripts/fetch-lynx-sdk.sh --platform linux --tag "$pinned_tag"
 
       - name: Publish workspace crates (dry run)
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run

@@ -6,8 +6,9 @@ Windows) and Android `LynxView`
 hosting behind one API (`HostApp`, `WindowHandle`, `Host`, `HostBackend`,
 `HostCapabilities`, `WindowConfig`, `WindowPresentation`).
 
-Linux builds require libxkbcommon development files (`libxkbcommon-dev`
-on Debian and Ubuntu), including when using the prebuilt Lynx SDK.
+Linux builds require libxkbcommon plus epoxy/fontconfig/freetype development
+files (`sudo apt install libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev`
+on Debian and Ubuntu), including when using the prebuilt static Lynx SDK.
 
 ## Static LynxEngine linking (desktop)
 

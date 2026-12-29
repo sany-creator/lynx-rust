@@ -513,7 +513,16 @@ jobs:
               fi
             done
           fi
-          (cd dist && sha256sum lynx-sdk-*.tar.gz lynx-cssc-*.tar.gz > SHA256SUMS.txt)
+          (
+            cd dist
+            shopt -s nullglob
+            files=(lynx-sdk-*.tar.gz lynx-cssc-*.tar.gz)
+            if ((${#files[@]} > 0)); then
+              sha256sum "${files[@]}" > SHA256SUMS.txt
+            else
+              : > SHA256SUMS.txt
+            fi
+          )
           cat dist/SHA256SUMS.txt
 
       - name: Create or update GitHub Release

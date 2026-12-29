@@ -171,7 +171,7 @@ traits in optional crates (similar to `raw-window-handle`):
     host applies its base window/renderer/VSync configuration and immediately
     before `lynx_view_create`.
   - Pass a borrowed `LynxViewBuilder<'a>` handle that exposes bounded raw access
-    (`as_raw`) and symbol lookup against the loaded LynxEngine dynamic library.
+    (`as_raw`) and symbol lookup against the linked LynxEngine C API.
   - Provide a resource-retention mechanism (such as
     `retain_until_view_destroyed`) so registered factories and FFI state outlive
     the builder, stay alive for the full lifetime of the `LynxView`, and are
@@ -189,8 +189,8 @@ traits in optional crates (similar to `raw-window-handle`):
 ### Open questions before upstreaming
 
 - **Safety invariants:** Specify thread affinity for builder callbacks and
-  retained resources, and ensure the LynxEngine dynamic library outlives all
-  retained component state.
+  retained resources, and ensure statically linked LynxEngine initialization
+  outlives all retained component state.
 - **Surface interop:** Define how `lynx-native-view` exposes platform graphics
   surfaces (EGL, Metal, software buffers) cleanly across Linux, macOS and
   Windows.

@@ -18,7 +18,7 @@
 ### 非目标
 
 - 不改动 Android 的 AAR / 动态 `liblynx.so` 交付方式。
-- 不要求用户机器安装 pkg-config / CMake / C++ 编译器。
+- 不要求用户机器安装 pkg-config / CMake / C++ 编译器；但 Linux 最终静态链接仍需要系统开发包（Debian/Ubuntu：`libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev`）。
 - 不把系统库（Linux epoxy/fontconfig/freetype、macOS frameworks、Windows 系统 DLL）静态合并进 Lynx 包。
 - 当前静态 SDK 面向 release 参数下的轻量 native-renderer 构建（QuickJS、无 V8/Napi）；采集脚本遇到未识别的第三方 `.lib`、weak framework 或自定义 framework 搜索路径会报错。
 
@@ -172,7 +172,7 @@ Release 中同时保留 Android AAR（`lynx-sdk-android-arm64.tar.gz`）和各�
 ### macOS
 
 1. 同一 `out/clay_macos` 构建动态 `libLynx.dylib`（内部 manifest 来源）和 `lynx_static_library`。macOS 静态/动态 target 均使用 GN `enable_lto = false` 生成原生 Mach-O 对象，避免 Chromium buildtools clang 生成的 ThinLTO bitcode 与旧版 Xcode Apple clang 的 LTO 后端版本不兼容（Xcode 16.4 上曾导致 x86_64 预链接崩溃）。
-2. 提取 API 根符号后，用系统 `ld -r -arch <arch> -platform_version macos <min> <min> -ObjC -u <root>... libLynx.a` 仅拉取从公开 API 根可达的归档成员并合并为原生对象（`-ObjC` 保留独立 TU 中的 Objective-C category）；deployment target 从 `build/config/mac/mac_sdk.gni` 的 `mac_deployment_target` 读取，也支持 `LYNX_MACOS_DEPLOYMENT_TARGET` 覆盖，并透传 `SDKROOT`/deployment target 给采集脚本。最终 Rust 链接默认带 `-dead_strip`，进一步移除未引用原生代码。
+2. 提取 API 根符号后，用系统 `ld -r -arch <arch> -platform_version macos <min> <sdk_version> -ObjC -u <root>... libLynx.a` 仅拉取从公开 API 根可达的归档成员并合并为原生对象（`-ObjC` 保留独立 TU 中的 Objective-C category）；deployment target 从 `build/config/mac/mac_sdk.gni` 的 `mac_deployment_target` 读取（arm64 自动 clamp 到至少 `11.0`），也支持 `LYNX_MACOS_DEPLOYMENT_TARGET` 覆盖；`-platform_version` 的 SDK 版本由 `xcrun --sdk macosx --show-sdk-version`（或 `LYNX_MACOS_SDK_VERSION`）提供，并透传 `SDKROOT`/deployment target 给采集脚本。最终 Rust 链接默认带 `-dead_strip`，进一步移除未引用原生代码。
 3. `strip -x`，`ar rcs libLynx.a`；
 4. 用 `lipo -thin <arch>` 从 buildtools 的 universal `libc++.a` 提取当前架构（单架构归档则校验后直接复制），连同 `icudtl.dat`、manifest 按上表 slot 打包；macOS `tar` 设置 `COPYFILE_DISABLE=1`。
 

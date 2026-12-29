@@ -433,9 +433,9 @@ def parse_macos(
                     ignored.extend(tokens[i : i + 2])
                     i += 2
                     continue
-                if argument == "-weak_framework":
+                if argument in {"-weak_framework", "-lazy_framework", "-lazy_library"}:
                     raise CollectError(
-                        "macOS weak frameworks are not supported in a static SDK manifest"
+                        f"macOS {argument} is not supported in a static SDK manifest"
                     )
                 if argument == "-framework":
                     if i + 3 < len(tokens) and tokens[i + 2] == "-Xlinker":
@@ -450,7 +450,7 @@ def parse_macos(
                         continue
                     raise CollectError(f"missing framework name after {token} {argument}")
                 raise CollectError(f"unsupported macOS -Xlinker argument: {argument!r}")
-            if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-o"}:
+            if token in {"-target", "-isysroot", "-arch", "-syslibroot", "-o", "-L"}:
                 ignored.append(token)
                 if i + 1 >= len(tokens):
                     raise CollectError(f"missing argument after {token}")
@@ -469,16 +469,10 @@ def parse_macos(
                 raise CollectError(
                     f"macOS framework search path `{framework_dir}` is not supported in a static SDK manifest"
                 )
-            if token in {"-lazy_library", "-lazy_framework"}:
-                if i + 1 >= len(tokens):
-                    raise CollectError(f"missing argument after {token}")
-                ignored.extend(tokens[i : i + 2])
-                i += 2
-                continue
-            if token.startswith("-lazy_"):
-                ignored.append(token)
-                i += 1
-                continue
+            if token in {"-lazy_library", "-lazy_framework"} or token.startswith("-lazy_"):
+                raise CollectError(
+                    f"macOS lazy framework/library option {token!r} is not supported in a static SDK manifest"
+                )
             if token == "-l":
                 if i + 1 >= len(tokens):
                     raise CollectError("missing library name after -l")

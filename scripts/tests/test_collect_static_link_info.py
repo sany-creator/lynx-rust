@@ -101,6 +101,21 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(collector.CollectError):
             collector.parse_macos(variables, dynamic_lib=None)
 
+    def test_macos_lazy_flags_fail_closed(self):
+        for variables in (
+            {"libs": ["-lazy_framework", "Metal"], "ldflags": []},
+            {"libs": [], "ldflags": ["-lazy_library", "foo"]},
+            {"libs": [], "ldflags": ["-lazy_framework,QuartzCore"]},
+        ):
+            with self.assertRaises(collector.CollectError):
+                collector.parse_macos(variables, dynamic_lib=None)
+
+    def test_macos_split_library_search_path_is_ignored(self):
+        variables = {"libs": ["-L", "."], "ldflags": []}
+        link, _, _ = collector.parse_macos(variables, dynamic_lib=None)
+        self.assertIn("c++", link["libraries"])
+        self.assertIn("objc", link["libraries"])
+
     def test_windows_link_info_and_unknown_lib_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             ninja = Path(tmp) / "win.ninja"

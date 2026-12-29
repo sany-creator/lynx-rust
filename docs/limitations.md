@@ -43,8 +43,8 @@ The [Linux SDK source build](../scripts/build-lynx-sdk.sh) uses Fontconfig
 for system and user font discovery. It requires `libfontconfig.so.1` at
 runtime with the Fontconfig APIs used at build time (2.13+ for the direct
 binding lookup). Glyph coverage depends on the fonts installed on the desktop.
-The Linux host starts font discovery alongside window initialization when
-the SDK exports `lynx_windowless_preload_fonts`. The first view shares this
+The Linux host starts font discovery alongside window initialization using
+the linked SDK's `lynx_windowless_preload_fonts`. The first view shares this
 manager and waits for initialization if needed.
 
 Prebuilt Linux static SDK archives use the same Fontconfig font manager and
