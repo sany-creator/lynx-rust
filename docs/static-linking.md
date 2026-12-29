@@ -133,7 +133,7 @@ lynx-sdk-static-windows-x64.tar.gz
 - Linux：`readelf -d liblynx.so` 的 `DT_NEEDED` 交叉校验；
 - macOS：`otool -L libLynx.dylib` 的 frameworks / dylibs 交叉校验；
 - Windows：`llvm-readobj --coff-imports lynx.dll` 的 imported DLL 审计（只校验、不修改链接库列表）；
-- 上述工具缺失时脚本输出 warning，并在 `audit.dynamic_imports_checked` 中记录 `false`（构建脚本会把 `buildtools/llvm/bin` 加入采集脚本的 `PATH`）；
+- 上述工具缺失时脚本输出 warning，并在 `audit.dynamic_imports_checked` 中记录 `false`（构建脚本通过 `--llvm-bin` 显式传入 buildtools/LLVM 工具目录，不污染 probe 编译器选择）；
 - 静态归档的链接完整性由 4.4 节的 probe 链接校验覆盖（`nm -u` 本身无法映射到系统库，因此不作为独立校验步骤）。
 
 ### 4.3 分类规则
@@ -154,7 +154,7 @@ lynx-sdk-static-windows-x64.tar.gz
 
 - Linux：使用 `-Wl,--no-undefined` 和系统 `cc`（采集脚本通过 `--llvm-bin` 单独定位 `llvm-nm`/`llvm-readelf`，不再把 buildtools clang 放到 `PATH` 前面），链接后运行 probe；
 - macOS：优先使用系统 `/usr/bin/clang` + `-Wl,-undefined,error`（按目标 arch/SDK/`LYNX_MACOS_DEPLOYMENT_TARGET` 交叉链接；非本机架构只链接不执行；buildtools clang 仅用于 `llvm-nm`）；
-- Windows：发布流程暂不运行独立 probe（需要 MSVC/SDK lib 路径环境），由 `scripts/check-static-feature.sh` 的 static feature 编译/链接检查、`build.rs` manifest 校验及真实 Windows host 静态链接任务覆盖；独立 Windows probe 列为后续补强项。
+- Windows：发布流程暂不运行独立 probe（需要 MSVC/SDK lib 路径环境），由 `scripts/check-static-feature.sh` 的 `cargo check`/clippy 编译检查、`build.rs` manifest 校验及 Windows SDK 构建任务的真实静态 demo smoke-link 覆盖；独立 Windows probe 列为后续补强项。
 
 probe 链接失败就让 CI 失败，确保发布出去的 manifest 在干净环境里足以完成最终链接。
 
@@ -210,47 +210,33 @@ cargo clippy -p lynx-host --all-targets --locked --features static-link -- -D wa
 - `scripts/fetch-lynx-sdk.sh --static` 可下载当前平台（或 `--platform all` 的全部平台）静态归档到对应 slot。
 - `crates/lynx-build-support/src/sdk.rs`：
   - 静态 asset spec 的 slot / asset 名与上表一致；
-  - 缓存/下载的静态 slot 必须同时包含归档文件和 `manifest.json`；
-  - `ensure_static_desktop_runtime` 支持 `LYNX_STATIC_LIB` 显式指定本地归档（可无 manifest 作为 legacy 回退，但会有 warning），否则走缓存/下载；
+  - 缓存/下载的静态 slot 必须同时包含归档文件、`manifest.json` 和 `icudtl.dat`；
+  - `ensure_static_desktop_runtime(target_os, target_arch, opts)` 支持 `LYNX_STATIC_LIB` 显式指定本地归档目录（同样必须带 sibling `manifest.json`，ICU 可用 sibling `icudtl.dat` 或 `LYNX_ICU_DATA_PATH` 覆盖），否则走缓存/下载；
   - `LYNX_ICU_DATA_PATH` 显式指向不存在的文件会直接报错，不再静默忽略；
   - 下载归档在解压前校验 tar 条目路径（拒绝绝对路径、`..`、盘符、反斜杠）和条目类型（只允许普通文件/目录，拒绝 symlink/hardlink）；
   - 仍由 `sha256_file` 校验下载归档：已发布 tag 在 `sdk.rs` 中 pin 哈希；新 tag 在发布前使用同 Release 的 `SHA256SUMS.txt`，**发布新 tag 后必须把 5 个 static asset 的 SHA-256 也 pin 进 `sdk.rs`**。
 - `crates/lynx-host/build.rs` 在 `static-link` feature 下：
-  - 直接使用 `ensure_static_desktop_runtime` 的结果，不再在出错时静默回退到 `third_party/lynx/out/...` 旧归档；
+  - 直接使用 `ensure_static_desktop_runtime` 的结果；没有本地目录/静态默认链接列表回退，manifest 或 ICU 缺失会直接报错；
   - 对 manifest 做完整校验（schema / tag / platform / variant / engine / 路径安全 / 库名 / framework 后缀 / bundled lib 文件存在 / Windows CRT 字段）；
   - 校验 `requirements.rust_target_features` 是当前 target features 的子集；
-  - 找不到 `icudtl.dat` 时直接报错并提示放置位置或设置 `LYNX_ICU_DATA_PATH`；
+  - 解析阶段要求 `icudtl.dat` 存在（sibling 或 `LYNX_ICU_DATA_PATH`），否则报错并提示放置位置；
   - 对 `archive`、`manifest.json`、`icudtl.dat` 输出 `rerun-if-changed`。
 - 内嵌 ICU 数据在运行时由共享的 `embedded_icu` helper 写入每用户私有目录（Unix：`$XDG_RUNTIME_DIR` 或 temp 目录下的 `lynx-host-<uid>` 0700 目录并校验属主/权限；Windows 使用 `%TEMP%/lynx-host`）：先写入同目录唯一 `.tmp`（`create_new`、Unix 0600）、`sync_all`，再原子 `rename` 到内容寻址文件名；已存在文件需完整内容校验，遇到 symlink/外属目录不写入并回退到进程独立私有目录，失败输出明确 warning。`LYNX_ICU_DATA_PATH` 相对路径会先转为绝对路径再传给 `include_bytes!`。
 - Windows 默认选择 MD 静态 SDK；如果需要无 VC++ Redistributable 的 MT 方案，必须由用户显式设置 `RUSTFLAGS=-C target-feature=+crt-static`，`build.rs` 会校验 manifest `crt_mode` 与 Rust `crt-static` 是否一致。
 
-## 7. 当前状态与验证记录
+## 7. 验证与发布要求
 
-已实现：
+验证覆盖（本地与 CI 可重复执行，不代表发布状态）：
 
-- `patches/lynx/0029-Add-static-library-targets.patch`：新增 Linux `linux_static`、Windows `windows_static`（含 `win_v8_config` `public_configs`）、macOS `lynx_static_library`。
-- `scripts/collect-static-link-info.py`：从 target `.ninja` 采集并归一化链接信息，严格分类未知输入，Linux/macOS 全 API probe 校验，原子写 manifest；`scripts/tests/test_collect_static_link_info.py` 覆盖主要 parser 规则。
-- `scripts/build-lynx-sdk.sh`：按 `sdk.rs` slot 生成 5 个静态 stage/归档；Linux 匹配 LLVMgold 版本；macOS 读取 deployment target；Windows 缺少 `llvm-objcopy.exe` 时告警。
-- `.github/workflows/build-lynx-sdk.yml`：上传/合并 static 归档，Linux 构建安装 `llvm-18-linker-tools`，Release notes 说明 static SDK 与 `fetch --static`。
-- `.github/workflows/verify.yml`：Linux/macOS/Windows 都运行 `scripts/check-static-feature.sh`。
-- `crates/lynx-build-support/src/sdk.rs`：新增 static asset spec、严格 manifest 结构/验证、缓存/下载/解包安全校验、`ensure_static_desktop_runtime`。
-- `crates/lynx-host/build.rs`、`src/embedded_icu.rs` 及各平台 static binding：manifest 驱动链接、ICU 安全落盘、静态 feature dead-code/clippy 清理、macOS `lynx_view_unregister_native_renderer_host` 返回类型修正为 `c_int`。
+- `./scripts/verify.sh`：patch series 应用/恢复、workspace check/test、clippy、shellcheck、collector Python 单元测试。
+- `scripts/tests/test_collect_static_link_info.py`：parser 分类、Ninja 转义/续行、Windows 反斜杠路径、原子写 manifest 等单测。
+- `lynx-build-support` 单测：manifest schema/身份/路径安全/Windows CRT 配对/bundled lib/tar 条目校验。
+- `./scripts/check-static-feature.sh`：在 Linux/macOS/Windows CI 上以最小 fixture SDK 对 `lynx-host --features static-link` 执行 `cargo check` 与 `clippy -D warnings`（仅编译/lint，不执行最终链接；真实静态链接由 Windows smoke-link 和本地/CI 产物验证覆盖）。
+- `build-lynx-sdk.yml`：Linux 安装 `llvm-18-linker-tools`，Windows 构建任务在打包后执行真实静态 demo smoke-link。
+- 本地已实测（详细体积/命令见 PR）：Linux 端到端静态 SDK 打包 + manifest 驱动构建（7 个系统库、355 个 probe 根）；macOS collector/manifest + `lynx-dialect-demo` static/dynamic 6/6 快照一致；Windows x64 `cargo-xwin` 静态链接成功。
 
-实测记录（两轮 review 修复后）：
+发布前检查：
 
-- `./scripts/verify.sh`：通过（patch series 应用/恢复、workspace check/test、clippy、shellcheck、collector Python 单元测试）。
-- `scripts/tests/test_collect_static_link_info.py`：13 个 parser/分类/转义/原子写入测试通过；`lynx-build-support` 单测 12 个通过；`cargo test -p lynx-host --lib --features static-link` 14 个测试（含 embedded ICU 私有目录/落盘）通过。
-- `./scripts/check-static-feature.sh`：macOS 主机和 Linux arm64 容器均通过（`cargo check` + `cargo clippy -D warnings`）；Windows target 的 `cargo xwin check/clippy --features static-link` 通过。
-- 第二轮 review 修复后额外验证：macOS manifest + `static=c++` 静态链接 `lynx-dialect-demo` 快照与动态 6/6 一致；Linux `collect-static-link-info.py --llvm-bin` 使用系统 `cc` 完成 355 根 probe；Windows 反斜杠 `.lib` 路径与 Ninja `$` 转义解析单测通过。
-- Linux 端到端（容器内 `build-lynx-sdk.sh --platform linux --skip-sync --package ...`）：生成 `linux-arm64-static` slot 和 `lynx-sdk-static-linux-arm64.tar.gz`；manifest 采集到 7 个系统库（`epoxy`, `rt`, `dl`, `fontconfig`, `freetype`, `pthread`, `m`），`audit.probe_roots = 355`，`audit.source = linux.ninja`，无绝对构建路径泄漏。
-- Linux 缓存槽消费：设置 `LYNX_CACHE_DIR`/`LYNX_SDK_TAG`、不设置 `LYNX_STATIC_LIB`，`cargo build --features lynx-host/static-link` 从 `linux-arm64-static` slot 读取 manifest 并成功链接，strip 后 15,885,200 B。
-- macOS：用采集脚本从真实 `libLynx.dylib` + 合成 target `.ninja` 生成 manifest 并完成 320 根 probe；`lynx-dialect-demo` static（manifest 驱动）与 dynamic 在 `env -i` 干净环境下 6/6 快照 PNG 逐字节一致。
-- Windows x64：用采集脚本生成的 30 库 MD manifest（不再强制 `d3d11`；import 交叉校验仅审计）通过 `cargo-xwin` 静态链接 `lynx-window-modal-demo`，输出 15,654,912 B；`llvm-readobj` import 交叉校验已验证可用并写入 `audit`。
-- ShellCheck 对全部相关脚本无告警；`scripts/check-static-feature.sh` 已加入 `verify.yml` 的 Linux/macOS/Windows 任务；Windows SDK 构建任务新增 Rust static demo smoke-link 步骤。
-
-未完成/需 CI 验证（最新状态以最终复跑和 CI 为准）：
-
-- **SDK tag 发布与 pin**：本轮修改 `patches/`、`scripts/build-lynx-sdk.sh`、`scripts/collect-static-link-info.py` 后会生成新的 SDK tag（以最终提交后的 `scripts/lynx-sdk-tag.sh --tag` 为准）。合并后必须运行 `build-lynx-sdk.yml` 发布新 tag 的 dynamic+static 资产，再更新 `DEFAULT_SDK_TAG` 并把 5 个 static asset 的 SHA-256 pin 到 `sdk.rs`。在此之前 static feature 的默认下载无法命中旧 Release。
-- macOS/Windows 原生打包脚本仍需由对应 CI runner 实际执行验证。
-- Windows 独立 probe 链接校验待补强；Windows 运行时 E2E 仍依赖真实 Windows runner（静态归档未做 root 预链接，最终链接按可达对象拉取，需由 Windows runner 的 smoke-link/运行时验证覆盖纯静态初始化对象）。
-- 新增公开 feature `static-link` 与 `lynx-build-support` 公开 type/function 需要 maintainer 按 Public API Review 流程明确批准后才能合并。
+- **SDK tag 与 checksum pin**：`scripts/lynx-sdk-tag.sh` 的指纹包含 `patches/`、`scripts/build-lynx-sdk.sh` 和 `scripts/collect-static-link-info.py`。修改这些内容会产生新 tag；必须由 `build-lynx-sdk.yml` 发布包含 dynamic+static 资产和 `SHA256SUMS.txt` 的 Release，然后把 `DEFAULT_SDK_TAG` 与 5 个 static asset 的 SHA-256 pin 到 `crates/lynx-build-support/src/sdk.rs`。在 pin 之前，新 tag 的第一次下载会使用同 Release 的 `SHA256SUMS.txt` 校验。
+- **平台验证**：macOS/Windows 的原生静态打包脚本需要在对应 CI runner 上执行；Windows 运行时 E2E 仍需真实 Windows 环境（静态归档未做 root 预链接，最终链接按可达 COFF 对象拉取）。Linux GUI E2E 需要隔离的 Wayland session（见 `docs/wayland-testing.md`）。
+- **Public API Review**：新增的 `lynx-host` feature `static-link`、`lynx-build-support::sdk` 公开类型/函数以及 `ensure_desktop_runtime` 的显式 ICU 路径错误语义变更，需 maintainer 按 `docs/architecture.md#public-api-review` 批准后才能合并发布。

@@ -19,17 +19,17 @@ prebuilt LynxEngine archive into the final binary instead of loading
 cargo build --release --features lynx-host/static-link
 ```
 
-- Resolution order: explicit `LYNX_STATIC_LIB` (archive with optional sibling
-  `manifest.json` + `icudtl.dat`), otherwise the cached/downloaded static SDK
-  release asset. Cached/downloaded static slots always require `manifest.json`.
+- Resolution order: explicit `LYNX_STATIC_LIB` (archive with sibling
+  `manifest.json` and `icudtl.dat`), otherwise the cached/downloaded static SDK
+  release asset. Both explicit paths and cached/downloaded slots require
+  `manifest.json` and `icudtl.dat`.
 - `LYNX_ICU_DATA_PATH` overrides the ICU data file; relative paths are resolved
   against the build script working directory and a missing explicit path is an
   error. When omitted, `icudtl.dat` next to the archive is embedded at compile
   time and materialized into a per-user private temp directory at runtime.
 - `manifest.json` link directives are validated by `build.rs` (schema, target
   identity, path safety, Windows CRT/C++ runtime pairing, bundled libraries,
-  required Rust target features). Explicit `LYNX_STATIC_LIB` without a manifest
-  logs a warning and uses per-platform legacy link defaults.
+  required Rust target features).
 - Windows defaults to the `/MD` static SDK; `/MT` requires
   `RUSTFLAGS="-C target-feature=+crt-static"` and a matching `/MT` manifest.
 - The feature is compiled only for desktop targets; enabling it on Android or

@@ -11,9 +11,8 @@
 //!    in-process, validate tar entry paths/types, and extract atomically into the cache slot under
 //!    a cross-platform lock file.
 //!
-//! Static SDK slots must contain both their archive marker and `manifest.json`; a manifest is
-//! required for cached/downloaded slots and optional only for an explicit legacy
-//! `LYNX_STATIC_LIB` archive.
+//! Static SDK inputs always contain the archive, `manifest.json`, and `icudtl.dat`; explicit
+//! `LYNX_STATIC_LIB` paths and cached/downloaded slots follow the same contract.
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -63,13 +62,13 @@ pub struct DesktopRuntimePaths {
     pub icu_data: Option<PathBuf>,
 }
 
-/// Resolved static LynxEngine archive and optional link metadata.
+/// Resolved static LynxEngine archive, ICU data file, and link metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StaticDesktopRuntimePaths {
     pub archive: PathBuf,
-    pub icu_data: Option<PathBuf>,
-    pub manifest: Option<StaticSdkManifest>,
+    pub icu_data: PathBuf,
+    pub manifest: StaticSdkManifest,
 }
 
 /// Link metadata emitted by `scripts/collect-static-link-info.py`.
@@ -325,7 +324,6 @@ pub fn emit_sdk_env_directives() {
         "LYNX_DYLIB_PATH",
         "LYNX_ICU_DATA_PATH",
         "LYNX_STATIC_LIB",
-        "LYNX_WINDOWS_CPP_RUNTIME",
         "LYNX_CSSC",
         "LYNX_CACHE_DIR",
         "LYNX_SDK_REPO",
@@ -611,10 +609,7 @@ fn read_static_manifest(path: &Path) -> Result<StaticSdkManifest, String> {
     })
 }
 
-fn static_runtime_paths(
-    archive: PathBuf,
-    require_manifest: bool,
-) -> Result<StaticDesktopRuntimePaths, String> {
+fn static_runtime_paths(archive: PathBuf) -> Result<StaticDesktopRuntimePaths, String> {
     let archive = if archive.is_absolute() {
         archive
     } else {
@@ -637,20 +632,30 @@ fn static_runtime_paths(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| format!("{} has no parent directory", archive.display()))?;
-    let icu_data = explicit_icu_data_path()?.or_else(|| {
-        let candidate = parent.join("icudtl.dat");
-        candidate.is_file().then_some(candidate)
-    });
     let manifest_path = parent.join("manifest.json");
-    let manifest = if manifest_path.is_file() {
-        Some(read_static_manifest(&manifest_path)?)
-    } else if require_manifest {
+    if !manifest_path.is_file() {
         return Err(format!(
-            "static SDK directory {} is missing manifest.json",
+            "static Lynx SDK directory {} is missing manifest.json",
             parent.display()
         ));
-    } else {
-        None
+    }
+    let manifest = read_static_manifest(&manifest_path)?;
+    let icu_data = match explicit_icu_data_path()? {
+        Some(path) => path,
+        None => {
+            let candidate = parent.join("icudtl.dat");
+            if !candidate.is_file() {
+                return Err(format!(
+                    "static Lynx SDK directory {} is missing icudtl.dat; place it next to `{}` or set LYNX_ICU_DATA_PATH",
+                    parent.display(),
+                    archive
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("the archive")
+                ));
+            }
+            candidate
+        }
     };
     Ok(StaticDesktopRuntimePaths {
         archive,
@@ -659,27 +664,26 @@ fn static_runtime_paths(
     })
 }
 
-/// Resolves or fetches the static desktop LynxEngine archive and its link manifest.
+/// Resolves or fetches the static desktop LynxEngine archive, manifest, and ICU data file.
 ///
-/// `LYNX_STATIC_LIB` may point at a legacy archive without a sibling manifest; downloaded/cached
-/// SDK slots always require `manifest.json`. `_manifest_dir` is retained for parity with
-/// [`ensure_desktop_runtime`]; static resolution intentionally does not use an in-tree fallback so
-/// explicit path, manifest, and checksum errors are never masked.
+/// `LYNX_STATIC_LIB` must point to an archive with sibling `manifest.json` (and `icudtl.dat`, or
+/// `LYNX_ICU_DATA_PATH`); cached/downloaded SDK slots require the same files.
 pub fn ensure_static_desktop_runtime(
-    _manifest_dir: &Path,
     target_os: &str,
     target_arch: &str,
     opts: FetchOptions,
 ) -> Result<StaticDesktopRuntimePaths, String> {
     if let Some(archive) = non_empty_env_path("LYNX_STATIC_LIB") {
-        return static_runtime_paths(archive, false);
+        return static_runtime_paths(archive);
     }
 
     let spec = static_desktop_runtime_spec(target_os, target_arch)?;
-    let slot_dir =
-        ensure_cached_asset_with_files(spec, &[spec.marker_file, "manifest.json"], opts)?;
-    let archive = slot_dir.join(spec.marker_file);
-    static_runtime_paths(archive, true)
+    let slot_dir = ensure_cached_asset_with_files(
+        spec,
+        &[spec.marker_file, "manifest.json", "icudtl.dat"],
+        opts,
+    )?;
+    static_runtime_paths(slot_dir.join(spec.marker_file))
 }
 
 /// Resolves or fetches the host `lynx-cssc` compiler binary for the current build host.
