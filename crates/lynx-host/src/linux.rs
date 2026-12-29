@@ -258,12 +258,7 @@ type WindowlessBindOnGlProcResolverFn =
     unsafe extern "C" fn(*mut LynxWindowlessRendererOpaque, OnGlProcResolverFn);
 
 type LogCallbackFn = unsafe extern "C" fn(c_int, *const c_char, *const c_char);
-#[cfg(not(feature = "static-link"))]
-type LogInitFn = unsafe extern "C" fn(LogCallbackFn);
-#[cfg(not(feature = "static-link"))]
-type LogSetMinimumLevelFn = unsafe extern "C" fn(c_int);
 
-#[cfg(feature = "static-link")]
 mod static_api {
     use super::*;
 
@@ -487,8 +482,7 @@ fn monotonic_now_micros() -> usize {
 }
 
 #[derive(Clone, Copy)]
-struct LynxDylib {
-    _handle: *mut c_void,
+struct LynxApi {
     renderer_get_api: LynxRendererGetApiFn,
     view_builder_create: ViewBuilderCreateFn,
     view_builder_release: ViewBuilderReleaseFn,
@@ -528,49 +522,15 @@ struct LynxDylib {
     windowless_renderer_run_task: WindowlessRunTaskFn,
     windowless_renderer_send_pointer_event: WindowlessSendPointerEventFn,
     windowless_renderer_send_key_event: WindowlessSendKeyEventFn,
-    resource_fetcher: Option<crate::resource_fetcher::ResourceFetcherApi>,
+    resource_fetcher: crate::resource_fetcher::ResourceFetcherApi,
 }
 
-// SAFETY: `LynxDylib` stores only process-lifetime `dlopen` handles and static function pointers.
-unsafe impl Send for LynxDylib {}
-unsafe impl Sync for LynxDylib {}
+// SAFETY: `LynxApi` stores only static C API function pointers from the linked LynxEngine archive.
+unsafe impl Send for LynxApi {}
+unsafe impl Sync for LynxApi {}
 
-impl LynxDylib {
-    #[cfg(not(feature = "static-link"))]
-    unsafe fn load_symbol<T>(handle: *mut c_void, name: &str) -> Result<T, String> {
-        let cname = CString::new(name).map_err(|e| e.to_string())?;
-        let sym = unsafe { libc::dlsym(handle, cname.as_ptr()) };
-        if sym.is_null() {
-            return Err(format!("missing symbol `{name}` in liblynx.so"));
-        }
-        Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
-    }
-
-    #[cfg(not(feature = "static-link"))]
-    unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
-        let cname = CString::new(name).ok()?;
-        let sym = unsafe { libc::dlsym(handle, cname.as_ptr()) };
-        if sym.is_null() {
-            return None;
-        }
-        Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
-    }
-
-    fn load(explicit_path: Option<&Path>) -> Result<Self, String> {
-        #[cfg(feature = "static-link")]
-        {
-            let _ = explicit_path;
-            Self::load_static()
-        }
-
-        #[cfg(not(feature = "static-link"))]
-        {
-            Self::load_dynamic(explicit_path)
-        }
-    }
-
-    #[cfg(feature = "static-link")]
-    fn load_static() -> Result<Self, String> {
+impl LynxApi {
+    fn load() -> Self {
         unsafe {
             let min_level = configured_min_log_level();
             MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
@@ -578,7 +538,6 @@ impl LynxDylib {
             static_api::lynx_log_set_minimum_level(min_level);
 
             let dylib = Self {
-                _handle: std::ptr::null_mut(),
                 renderer_get_api: static_api::lynx_renderer_get_api,
                 view_builder_create: static_api::lynx_view_builder_create,
                 view_builder_release: static_api::lynx_view_builder_release,
@@ -662,334 +621,28 @@ impl LynxDylib {
                     static_api::lynx_windowless_renderer_send_pointer_event,
                 windowless_renderer_send_key_event:
                     static_api::lynx_windowless_renderer_send_key_event,
-                resource_fetcher: Some(crate::resource_fetcher::ResourceFetcherApi::from_static()),
+                resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::load(),
             };
             let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
-            vsync::load_static();
-            Ok(dylib)
+            vsync::load();
+            dylib
         }
     }
-
-    #[cfg(not(feature = "static-link"))]
-    fn load_dynamic(explicit_path: Option<&Path>) -> Result<Self, String> {
-        let candidates = dylib_candidates(explicit_path);
-        let mut last_err = String::from("no liblynx.so candidate found");
-
-        let mut loaded_handle = std::ptr::null_mut();
-        for path in &candidates {
-            let Some(path_str) = path.to_str() else {
-                continue;
-            };
-            let Ok(cpath) = CString::new(path_str) else {
-                continue;
-            };
-            let handle =
-                unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
-            if !handle.is_null() {
-                loaded_handle = handle;
-                break;
-            }
-            let err_ptr = unsafe { libc::dlerror() };
-            if !err_ptr.is_null() {
-                last_err = unsafe { CStr::from_ptr(err_ptr) }
-                    .to_string_lossy()
-                    .into_owned();
-            }
-        }
-
-        if loaded_handle.is_null() {
-            return Err(format!(
-                "failed to load liblynx.so (tried {:?}): {last_err}",
-                candidates
-            ));
-        }
-
-        unsafe {
-            let min_level = configured_min_log_level();
-            MIN_LOG_LEVEL.store(min_level, Ordering::Relaxed);
-            if let Some(log_init) =
-                Self::try_load_symbol::<LogInitFn>(loaded_handle, "lynx_log_init")
-            {
-                log_init(lynx_log_callback);
-            }
-            if let Some(set_min_log_level) = Self::try_load_symbol::<LogSetMinimumLevelFn>(
-                loaded_handle,
-                "lynx_log_set_minimum_level",
-            ) {
-                set_min_log_level(min_level);
-            }
-
-            let dylib = Self {
-                _handle: loaded_handle,
-                renderer_get_api: Self::load_symbol(loaded_handle, "lynx_renderer_get_api")?,
-                view_builder_create: Self::load_symbol(loaded_handle, "lynx_view_builder_create")?,
-                view_builder_release: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_release",
-                )?,
-                view_builder_set_screen_size: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_screen_size",
-                )?,
-                view_builder_set_frame: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_frame",
-                )?,
-                view_builder_set_windowless_renderer: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_windowless_renderer",
-                )?,
-                view_builder_set_enable_js_runtime: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_enable_js_runtime",
-                )?,
-                view_builder_set_icu_data_path: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_icu_data_path",
-                ),
-                view_builder_set_default_background_color: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_view_builder_set_default_background_color",
-                ),
-                view_create: Self::load_symbol(loaded_handle, "lynx_view_create")?,
-                view_release: Self::load_symbol(loaded_handle, "lynx_view_release")?,
-                view_set_frame: Self::load_symbol(loaded_handle, "lynx_view_set_frame")?,
-                view_update_screen_metrics_v2: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_update_screen_metrics_v2",
-                )?,
-                view_register_native_renderer_host: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_register_native_renderer_host",
-                )?,
-                view_unregister_native_renderer_host: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_view_unregister_native_renderer_host",
-                )?,
-                windowless_set_global_ui_task_runner: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_set_global_ui_task_runner",
-                ),
-                windowless_run_ui_task: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_run_ui_task",
-                ),
-                windowless_renderer_create_with_finalizer: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_create_with_finalizer",
-                )?,
-                windowless_renderer_release: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_release",
-                )?,
-                windowless_renderer_request_redraw: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_request_redraw",
-                ),
-                windowless_renderer_get_user_data: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_get_user_data",
-                )?,
-                windowless_renderer_bind_on_software_present: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_software_present",
-                )?,
-                windowless_renderer_bind_on_software_present_v2: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_software_present_v2",
-                ),
-                windowless_renderer_bind_on_gl_make_current: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_gl_make_current",
-                ),
-                windowless_renderer_bind_on_gl_clear_current: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_gl_clear_current",
-                ),
-                windowless_renderer_bind_on_gl_present: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_gl_present",
-                ),
-                windowless_renderer_bind_on_gl_create_fbo: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_gl_create_fbo",
-                ),
-                windowless_renderer_bind_on_gl_proc_resolver: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_gl_proc_resolver",
-                ),
-                windowless_renderer_bind_on_post_task: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_on_post_task",
-                )?,
-                windowless_renderer_bind_activate_system_cursor: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_activate_system_cursor",
-                ),
-                windowless_renderer_bind_get_clipboard_data: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_get_clipboard_data",
-                ),
-                windowless_renderer_bind_set_clipboard_data: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_set_clipboard_data",
-                ),
-                windowless_renderer_bind_show_text_input: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_show_text_input",
-                ),
-                windowless_renderer_bind_update_caret_position: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_update_caret_position",
-                ),
-                windowless_renderer_bind_set_cursor_position: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_set_cursor_position",
-                ),
-                windowless_renderer_bind_set_editable_transform: Self::try_load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_bind_set_editable_transform",
-                ),
-                windowless_renderer_run_task: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_run_task",
-                )?,
-                windowless_renderer_send_pointer_event: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_send_pointer_event",
-                )?,
-                windowless_renderer_send_key_event: Self::load_symbol(
-                    loaded_handle,
-                    "lynx_windowless_renderer_send_key_event",
-                )?,
-                resource_fetcher: crate::resource_fetcher::ResourceFetcherApi::try_load(
-                    loaded_handle,
-                ),
-            };
-            let _ = RENDERER_GET_USER_DATA.set(dylib.windowless_renderer_get_user_data);
-            vsync::load(loaded_handle);
-            Ok(dylib)
-        }
-    }
-}
-
-fn find_upwards(start: &Path, relative: &str) -> Option<PathBuf> {
-    let mut dir = Some(start);
-    while let Some(cur) = dir {
-        let candidate = cur.join(relative);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        dir = cur.parent();
-    }
-    None
-}
-
-#[cfg(not(feature = "static-link"))]
-fn dylib_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(p) = explicit {
-        out.push(p.to_path_buf());
-    }
-    if let Ok(env_path) = std::env::var("LYNX_DYLIB_PATH")
-        && !env_path.is_empty()
-    {
-        out.push(PathBuf::from(env_path));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        let local = exe_dir.join("liblynx.so");
-        if local.is_file() {
-            out.push(local);
-        }
-        let lib = exe_dir.join("../lib/liblynx.so");
-        if lib.is_file() {
-            out.push(lib);
-        }
-        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/liblynx.so") {
-            out.push(found);
-        }
-        if let Some(found) = find_upwards(exe_dir, "third_party/lynx/out/clay_linux/liblynx.so") {
-            out.push(found);
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for rel in [
-            ".deps/lynx-sdk/current/linux/liblynx.so",
-            "third_party/lynx/out/clay_linux/liblynx.so",
-        ] {
-            if let Some(found) = find_upwards(&cwd, rel)
-                && !out.contains(&found)
-            {
-                out.push(found);
-            }
-        }
-    }
-    if let Some(out_dylib) = option_env!("LYNX_HOST_OUT_DYLIB") {
-        let p = PathBuf::from(out_dylib);
-        if p.is_file() && !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out.push(PathBuf::from("liblynx.so"));
-    out
 }
 
 fn resolve_icu_data_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit
-        && p.is_file()
+    if let Some(path) = explicit
+        && path.is_file()
     {
-        return Some(p.to_path_buf());
+        return Some(path.to_path_buf());
     }
     if let Ok(env_path) = std::env::var("LYNX_ICU_DATA_PATH") {
-        let p = PathBuf::from(env_path);
-        if p.is_file() {
-            return Some(p);
+        let path = PathBuf::from(env_path);
+        if path.is_file() {
+            return Some(path);
         }
     }
-    #[cfg(feature = "static-link")]
-    if let Some(path) = crate::embedded_icu::data_path() {
-        return Some(path);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        let local = exe_dir.join("icudtl.dat");
-        if local.is_file() {
-            return Some(local);
-        }
-        let data = exe_dir.join("../share/lynx/icudtl.dat");
-        if data.is_file() {
-            return Some(data);
-        }
-        if let Some(found) = find_upwards(exe_dir, ".deps/lynx-sdk/current/linux/icudtl.dat") {
-            return Some(found);
-        }
-        if let Some(found) = find_upwards(
-            exe_dir,
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        ) {
-            return Some(found);
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        for rel in [
-            ".deps/lynx-sdk/current/linux/icudtl.dat",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        ] {
-            if let Some(found) = find_upwards(&cwd, rel) {
-                return Some(found);
-            }
-        }
-    }
-    if let Some(out_icu) = option_env!("LYNX_HOST_OUT_ICU") {
-        let p = PathBuf::from(out_icu);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    crate::embedded_icu::data_path()
 }
 
 enum TaskKind {
@@ -1551,7 +1204,7 @@ struct MountedLynxView {
 
 #[allow(clippy::too_many_arguments)]
 fn create_windowless_host(
-    dylib: &LynxDylib,
+    dylib: &LynxApi,
     window: Option<&Arc<Window>>,
     tasks: &TaskQueue,
     proxy: &EventLoopProxy<LinuxEvent>,
@@ -1713,9 +1366,7 @@ fn create_windowless_host(
     let lynx_view = {
         // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
         // of `lynx_view_create`; the guard releases the host's initial refcount right after.
-        let _attached_fetcher = dylib
-            .resource_fetcher
-            .and_then(|rf| rf.attach_to_builder(builder.cast()));
+        let _attached_fetcher = dylib.resource_fetcher.attach_to_builder(builder.cast());
         unsafe { (dylib.view_create)(builder, std::ptr::null_mut()) }
     };
     unsafe { (dylib.view_builder_release)(builder) };
@@ -1798,7 +1449,7 @@ impl LinuxWindow {
 
     fn teardown(
         self,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         mut session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
     ) {
         let view = self.view;
@@ -1875,7 +1526,7 @@ impl MountedLynxView {
         }
     }
 
-    fn ensure_pointer_added(&mut self, dylib: &LynxDylib) {
+    fn ensure_pointer_added(&mut self, dylib: &LynxApi) {
         if self.pointer_added || self.windowless_renderer.is_null() {
             return;
         }
@@ -1885,7 +1536,7 @@ impl MountedLynxView {
         self.send_pointer(dylib, ev);
     }
 
-    fn send_pointer(&self, dylib: &LynxDylib, mut ev: LynxPointerEvent) {
+    fn send_pointer(&self, dylib: &LynxApi, mut ev: LynxPointerEvent) {
         if self.windowless_renderer.is_null() {
             return;
         }
@@ -1894,7 +1545,7 @@ impl MountedLynxView {
         };
     }
 
-    fn update_metrics(&self, dylib: &LynxDylib, logical_w: f64, logical_h: f64) {
+    fn update_metrics(&self, dylib: &LynxApi, logical_w: f64, logical_h: f64) {
         if self.lynx_view.is_null() || logical_w <= 0.0 || logical_h <= 0.0 {
             return;
         }
@@ -1924,14 +1575,14 @@ impl MountedLynxView {
         })
     }
 
-    fn pointer_left(&mut self, dylib: &LynxDylib) {
+    fn pointer_left(&mut self, dylib: &LynxApi) {
         if self.pointer_added && self.pressed_buttons == 0 {
             self.pointer_added = false;
             self.send_pointer(dylib, self.make_pointer_event(K_POINTER_PHASE_REMOVE));
         }
     }
 
-    fn pointer_moved(&mut self, dylib: &LynxDylib, x: f64, y: f64) {
+    fn pointer_moved(&mut self, dylib: &LynxApi, x: f64, y: f64) {
         self.cursor_pos = (x, y);
         self.ensure_pointer_added(dylib);
         self.send_pointer(dylib, self.make_pointer_event(self.motion_phase()));
@@ -1945,7 +1596,7 @@ impl MountedLynxView {
         }
     }
 
-    fn pointer_button(&mut self, dylib: &LynxDylib, mask: i64, pressed: bool) {
+    fn pointer_button(&mut self, dylib: &LynxApi, mask: i64, pressed: bool) {
         if mask == 0 {
             return;
         }
@@ -1955,7 +1606,7 @@ impl MountedLynxView {
     }
 
     /// Dispatches a Clay scroll pointer event using Clay's positive-down/right convention.
-    fn scroll(&mut self, dylib: &LynxDylib, dx: f64, dy: f64, precise: bool) {
+    fn scroll(&mut self, dylib: &LynxApi, dx: f64, dy: f64, precise: bool) {
         self.ensure_pointer_added(dylib);
         let mut ev = self.make_pointer_event(self.motion_phase());
         ev.signal_kind = K_POINTER_SIGNAL_KIND_SCROLL;
@@ -1965,7 +1616,7 @@ impl MountedLynxView {
         self.send_pointer(dylib, ev);
     }
 
-    fn layer_key(&self, dylib: &LynxDylib, input: Input) {
+    fn layer_key(&self, dylib: &LynxApi, input: Input) {
         use crate::WindowInput;
         if self.text_requested {
             let renderer = self.windowless_renderer;
@@ -2000,7 +1651,7 @@ impl MountedLynxView {
 
     fn handle_layer_input(
         &mut self,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         input: crate::linux_layer_shell::LayerShellInput,
     ) {
         use crate::linux_layer_shell::LayerShellInput;
@@ -2165,7 +1816,7 @@ impl LayerShellWindow {
         Ok(())
     }
 
-    fn resume_presentation(&mut self, view: &mut MountedLynxView, dylib: &LynxDylib) {
+    fn resume_presentation(&mut self, view: &mut MountedLynxView, dylib: &LynxApi) {
         if view.shared.egl.is_none() {
             view.update_metrics(
                 dylib,
@@ -2200,7 +1851,7 @@ impl LayerShellWindow {
     fn set_visible(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         session: Option<&mut crate::linux_layer_shell::LayerShellSession>,
         visible: bool,
     ) {
@@ -2248,7 +1899,7 @@ impl LayerShellWindow {
     fn request_resize(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         width: f64,
         height: f64,
     ) {
@@ -2264,7 +1915,7 @@ impl LayerShellWindow {
     fn apply_configure(
         &mut self,
         view: &mut MountedLynxView,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         width: u32,
         height: u32,
     ) {
@@ -2283,7 +1934,7 @@ impl LayerShellWindow {
         view.update_metrics(dylib, lw, lh);
     }
 
-    fn apply_scale(&mut self, view: &mut MountedLynxView, dylib: &LynxDylib, factor: i32) {
+    fn apply_scale(&mut self, view: &mut MountedLynxView, dylib: &LynxApi, factor: i32) {
         let next = factor.max(1);
         if next == self.surface.scale {
             return;
@@ -2303,7 +1954,7 @@ struct WinitWindow {
     surface: Option<softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>>,
 }
 
-fn gl_symbols_present(dylib: &LynxDylib) -> bool {
+fn gl_symbols_present(dylib: &LynxApi) -> bool {
     dylib.windowless_renderer_bind_on_gl_make_current.is_some()
         && dylib.windowless_renderer_bind_on_gl_clear_current.is_some()
         && dylib.windowless_renderer_bind_on_gl_present.is_some()
@@ -2339,7 +1990,7 @@ impl WinitWindow {
     fn handle_resize(
         &self,
         view: &mut MountedLynxView,
-        dylib: &LynxDylib,
+        dylib: &LynxApi,
         size: PhysicalSize<u32>,
         scale: f64,
     ) {
@@ -2497,7 +2148,7 @@ impl PlatformApp for LinuxPlatformApp {
 type StartupFn = Box<dyn FnOnce(&HostApp)>;
 
 struct LinuxDesktopApp {
-    dylib: LynxDylib,
+    dylib: LynxApi,
     host_app: HostApp,
     startup: Option<StartupFn>,
     startup_completed: bool,
@@ -2514,7 +2165,7 @@ struct LinuxDesktopApp {
 }
 
 fn select_egl(
-    dylib: &LynxDylib,
+    dylib: &LynxApi,
     create: impl FnOnce() -> Result<crate::linux_egl::EglWindow, String>,
 ) -> Option<Arc<crate::linux_egl::EglWindow>> {
     use crate::linux_egl::{RendererMode, configured_renderer_mode};
@@ -3354,7 +3005,7 @@ fn window_input(
 }
 
 fn dispatch_key_event(
-    dylib: &LynxDylib,
+    dylib: &LynxApi,
     renderer: *mut LynxWindowlessRendererOpaque,
     event: &KeyEvent,
 ) {
@@ -3567,7 +3218,7 @@ fn make_synthesized_key_events(character: *const c_char) -> (LynxKeyEvent, LynxK
 }
 
 fn dispatch_synthesized_text(
-    dylib: &LynxDylib,
+    dylib: &LynxApi,
     renderer: *mut LynxWindowlessRendererOpaque,
     text: &str,
 ) {
@@ -3626,39 +3277,24 @@ pub(crate) fn run<F>(start: F) -> !
 where
     F: FnOnce(&HostApp) + 'static,
 {
-    run_with_dylib(None, Box::new(start))
+    run_inner(Box::new(start))
 }
 
 pub(crate) fn run_window(config: WindowConfig, page: BoxedMountable) -> ! {
-    let dylib_override = config.lynx_dylib_path.clone();
-    run_with_dylib(
-        dylib_override.as_deref(),
-        Box::new(move |app| {
-            if let Err(err) = app.open_erased(config, page) {
-                eprintln!("[lynx-host] failed to open initial window: {err}");
-            }
-        }),
-    )
+    run_inner(Box::new(move |app| {
+        if let Err(err) = app.open_erased(config, page) {
+            eprintln!("[lynx-host] failed to open initial window: {err}");
+        }
+    }))
 }
 
-fn run_with_dylib(dylib_override: Option<&Path>, startup: StartupFn) -> ! {
-    let dylib = LynxDylib::load(dylib_override).unwrap_or_else(|err| panic!("[lynx-host] {err}"));
-    #[cfg(feature = "static-link")]
-    let preload = Some(static_api::lynx_windowless_preload_fonts);
-    #[cfg(not(feature = "static-link"))]
-    let preload = unsafe {
-        LynxDylib::try_load_symbol::<unsafe extern "C" fn()>(
-            dylib._handle,
-            "lynx_windowless_preload_fonts",
-        )
-    };
-    if let Some(preload) = preload {
-        // The SDK is loaded for the process lifetime. First use in the view
-        // waits for the same thread-safe static if initialization is in flight.
-        let _ = std::thread::Builder::new()
-            .name("lynx-fonts".into())
-            .spawn(move || unsafe { preload() });
-    }
+fn run_inner(startup: StartupFn) -> ! {
+    let dylib = LynxApi::load();
+    // First use in the view waits for the same thread-safe static if font
+    // initialization is still in flight.
+    let _ = std::thread::Builder::new()
+        .name("lynx-fonts".into())
+        .spawn(|| unsafe { static_api::lynx_windowless_preload_fonts() });
 
     let event_loop = EventLoop::<LinuxEvent>::with_user_event()
         .build()

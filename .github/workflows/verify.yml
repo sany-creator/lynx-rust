@@ -18,7 +18,7 @@ jobs:
   verify:
     name: Workspace & Wasm verification
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 240
 
     steps:
       - name: Check out repository
@@ -37,10 +37,26 @@ jobs:
           rustup default 1.97.1
           rustc --version
 
+      - name: Compute SDK tag
+        id: sdk_tag
+        shell: bash
+        run: echo "tag=$(./scripts/lynx-sdk-tag.sh --tag)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore or build static desktop SDK
+        uses: ./.github/actions/static-sdk
+        with:
+          tag: ${{ steps.sdk_tag.outputs.tag }}
+
       - name: Run repository verification
+        env:
+          CI: true
+          LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: ./scripts/verify.sh
 
       - name: Check feature and target matrix
+        env:
+          CI: true
+          LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: |
           # Non-default feature combinations and wasm32 guest builds must stay green.
           cargo check -p lynx-dioxus --no-default-features --locked
@@ -50,13 +66,10 @@ jobs:
           cargo check -p lynx-dioxus --target wasm32-unknown-unknown --locked
           cargo check -p lynx-leptos --no-default-features --target wasm32-unknown-unknown --locked
 
-      - name: Check opt-in static-link feature
-        run: ./scripts/check-static-feature.sh
-
   macos:
     name: macOS host check
     runs-on: [self-hosted, macOS, ARM64, lynx-rust-macos-arm64]
-    timeout-minutes: 30
+    timeout-minutes: 240
 
     steps:
       - name: Check out repository
@@ -70,9 +83,20 @@ jobs:
           rustup default 1.97.1
           rustc --version
 
+      - name: Compute SDK tag
+        id: sdk_tag
+        shell: bash
+        run: echo "tag=$(./scripts/lynx-sdk-tag.sh --tag)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore or build static desktop SDK
+        uses: ./.github/actions/static-sdk
+        with:
+          tag: ${{ steps.sdk_tag.outputs.tag }}
+
       - name: Check macOS host crate
         env:
           CI: true
+          LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: |
           rustup target add x86_64-apple-darwin
           cargo check -p lynx-host --all-targets --locked --target x86_64-apple-darwin
@@ -80,13 +104,16 @@ jobs:
           cargo test -p lynx-host --lib --locked
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings
 
-      - name: Check opt-in static-link feature
-        run: ./scripts/check-static-feature.sh
-
   windows:
     name: Windows host check
-    runs-on: windows-latest
-    timeout-minutes: 30
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
+      GYP_MSVS_VERSION: "2022"
+      vs2022_install: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      GYP_MSVS_OVERRIDE_PATH: 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise'
+      WINDOWSSDKDIR: 'C:\Program Files (x86)\Windows Kits\10'
 
     steps:
       - name: Check out repository
@@ -100,14 +127,21 @@ jobs:
           rustup default 1.97.1
           rustc --version
 
+      - name: Compute SDK tag
+        id: sdk_tag
+        shell: bash
+        run: echo "tag=$(./scripts/lynx-sdk-tag.sh --tag)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore or build static desktop SDK
+        uses: ./.github/actions/static-sdk
+        with:
+          tag: ${{ steps.sdk_tag.outputs.tag }}
+
       - name: Check Windows host crate
         env:
           CI: true
+          LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: |
           cargo check -p lynx-host --all-targets --locked
           cargo test -p lynx-host --lib --locked
           cargo clippy -p lynx-host --all-targets --locked -- -D warnings
-
-      - name: Check opt-in static-link feature
-        shell: bash
-        run: ./scripts/check-static-feature.sh

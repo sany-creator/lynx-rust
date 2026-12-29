@@ -1,18 +1,17 @@
 //! Unified prebuilt Lynx SDK and `lynx-cssc` resolution, caching, and verification.
 //!
-//! Resolution order for every artifact:
-//! 1. Explicit single-file environment override (`LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH` / `LYNX_CSSC`)
-//! 2. Local LynxEngine C++ build output under `third_party/lynx/out/...` (when present; dynamic
-//!    runtime only — static archives require `LYNX_STATIC_LIB` or a cached/downloaded SDK slot)
-//! 3. Cache directory: `$LYNX_CACHE_DIR/lynx-sdk/<TAG>/` (set to `<repo>/.deps` inside the
+//! Desktop LynxEngine is delivered as a static SDK containing the archive, `manifest.json`, and
+//! `icudtl.dat`. Resolution order for desktop and host artifacts:
+//! 1. Explicit environment override (`LYNX_STATIC_LIB` / `LYNX_ICU_DATA_PATH` / `LYNX_CSSC`)
+//! 2. Cache directory: `$LYNX_CACHE_DIR/lynx-sdk/<TAG>/` (set to `<repo>/.deps` inside the
 //!    `lynx-rust` repository via `.cargo/config.toml`, or explicitly configured by users for
 //!    cross-project sharing), otherwise Cargo's `$OUT_DIR/lynx-sdk/<TAG>/`.
-//! 4. On cache miss (when downloads are permitted), download from GitHub Releases, verify SHA-256
+//! 3. On cache miss (when downloads are permitted), download from GitHub Releases, verify SHA-256
 //!    in-process, validate tar entry paths/types, and extract atomically into the cache slot under
 //!    a cross-platform lock file.
 //!
-//! Static SDK inputs always contain the archive, `manifest.json`, and `icudtl.dat`; explicit
-//! `LYNX_STATIC_LIB` paths and cached/downloaded slots follow the same contract.
+//! Explicit `LYNX_STATIC_LIB` paths and cached/downloaded slots follow the same
+//! archive + manifest + ICU contract.
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -53,13 +52,6 @@ impl Default for FetchOptions {
             allow_download: true,
         }
     }
-}
-
-/// Resolved desktop LynxEngine runtime library and companion ICU data file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DesktopRuntimePaths {
-    pub dylib: PathBuf,
-    pub icu_data: Option<PathBuf>,
 }
 
 /// Resolved static LynxEngine archive, ICU data file, and link metadata.
@@ -263,7 +255,6 @@ pub struct AndroidRuntimePaths {
 /// Emits standard Cargo `rerun-if-env-changed` directives for SDK resolution variables.
 pub fn emit_sdk_env_directives() {
     for var in [
-        "LYNX_DYLIB_PATH",
         "LYNX_ICU_DATA_PATH",
         "LYNX_STATIC_LIB",
         "LYNX_CSSC",
@@ -309,77 +300,6 @@ pub fn sdk_cache_root() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir)
         .join("lynx-sdk")
-}
-
-fn desktop_runtime_spec(
-    target_os: &str,
-    target_arch: &str,
-) -> Result<(AssetSpec, &'static str, &'static str), String> {
-    match (target_os, target_arch) {
-        ("macos", "aarch64") => Ok((
-            AssetSpec {
-                slot: "macos",
-                asset_name: "lynx-sdk-macos-arm64.tar.gz",
-                marker_file: "libLynx.dylib",
-                pinned_sha256: Some(
-                    "3df91cf72064eaf579dcc9454982a673a2db3f271c4122d345e6033a23dbfca8",
-                ),
-            },
-            "third_party/lynx/out/clay_macos/libLynx.dylib",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        )),
-        ("macos", "x86_64") => Ok((
-            AssetSpec {
-                slot: "macos-x86_64",
-                asset_name: "lynx-sdk-macos-x86_64.tar.gz",
-                marker_file: "libLynx.dylib",
-                pinned_sha256: Some(
-                    "6f4688d7f34640d86cf5a30850efc0353805c67bec020c75dc04b29f31cebd8f",
-                ),
-            },
-            "third_party/lynx/out/clay_macos/libLynx.dylib",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        )),
-        ("linux", "x86_64") => Ok((
-            AssetSpec {
-                slot: "linux",
-                asset_name: "lynx-sdk-linux-x86_64.tar.gz",
-                marker_file: "liblynx.so",
-                pinned_sha256: Some(
-                    "946db10474ec22bb6a12cee0eb876dadfeffc31de81e81eaddb0e492e0db1bd9",
-                ),
-            },
-            "third_party/lynx/out/clay_linux/liblynx.so",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        )),
-        ("linux", "aarch64") => Ok((
-            AssetSpec {
-                slot: "linux-arm64",
-                asset_name: "lynx-sdk-linux-arm64.tar.gz",
-                marker_file: "liblynx.so",
-                pinned_sha256: Some(
-                    "e35d9c83959900e5feb474afa87a586392439b40a24429ae12eb8d35c044b411",
-                ),
-            },
-            "third_party/lynx/out/clay_linux/liblynx.so",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        )),
-        ("windows", "x86_64") => Ok((
-            AssetSpec {
-                slot: "windows",
-                asset_name: "lynx-sdk-windows-x64.tar.gz",
-                marker_file: "lynx.dll",
-                pinned_sha256: Some(
-                    "4570c93192b3f84d08c9c35c54069fe94037e982bb63bfa9941ccd6a620d9138",
-                ),
-            },
-            "third_party/lynx/out/clay_windows/lynx.dll",
-            "third_party/lynx/third_party/icu/flutter/icudtl.dat",
-        )),
-        _ => Err(format!(
-            "unsupported desktop Lynx SDK target `{target_os}-{target_arch}`; set LYNX_DYLIB_PATH to provide a custom Lynx library"
-        )),
-    }
 }
 
 fn static_desktop_runtime_spec(target_os: &str, target_arch: &str) -> Result<AssetSpec, String> {
@@ -496,48 +416,6 @@ fn explicit_icu_data_path() -> Result<Option<PathBuf>, String> {
         ));
     }
     Ok(Some(path))
-}
-
-/// Resolves or fetches the desktop LynxEngine runtime library (`libLynx.dylib` / `liblynx.so` /
-/// `lynx.dll`) and `icudtl.dat` for `(target_os, target_arch)`.
-pub fn ensure_desktop_runtime(
-    manifest_dir: &Path,
-    target_os: &str,
-    target_arch: &str,
-    opts: FetchOptions,
-) -> Result<DesktopRuntimePaths, String> {
-    let explicit_icu = explicit_icu_data_path()?;
-    if let Some(dylib) = non_empty_env_path("LYNX_DYLIB_PATH") {
-        let icu_data = explicit_icu.or_else(|| {
-            let sibling = dylib.parent()?.join("icudtl.dat");
-            sibling.is_file().then_some(sibling)
-        });
-        return Ok(DesktopRuntimePaths { dylib, icu_data });
-    }
-
-    let (spec, local_dylib_rel, local_icu_rel) = desktop_runtime_spec(target_os, target_arch)?;
-
-    if let Some(root) = workspace_root(manifest_dir) {
-        let local_dylib = root.join(local_dylib_rel);
-        if local_dylib.is_file() {
-            let icu_data = explicit_icu.or_else(|| {
-                let candidate = root.join(local_icu_rel);
-                candidate.is_file().then_some(candidate)
-            });
-            return Ok(DesktopRuntimePaths {
-                dylib: local_dylib,
-                icu_data,
-            });
-        }
-    }
-
-    let slot_dir = ensure_cached_asset(spec, opts)?;
-    let dylib = slot_dir.join(spec.marker_file);
-    let icu_data = explicit_icu.or_else(|| {
-        let candidate = slot_dir.join("icudtl.dat");
-        candidate.is_file().then_some(candidate)
-    });
-    Ok(DesktopRuntimePaths { dylib, icu_data })
 }
 
 fn read_static_manifest(path: &Path) -> Result<StaticSdkManifest, String> {
@@ -964,20 +842,6 @@ impl Drop for DirLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn desktop_specs_cover_all_supported_platforms() {
-        for (os, arch, expected_asset) in [
-            ("macos", "aarch64", "lynx-sdk-macos-arm64.tar.gz"),
-            ("macos", "x86_64", "lynx-sdk-macos-x86_64.tar.gz"),
-            ("linux", "x86_64", "lynx-sdk-linux-x86_64.tar.gz"),
-            ("linux", "aarch64", "lynx-sdk-linux-arm64.tar.gz"),
-            ("windows", "x86_64", "lynx-sdk-windows-x64.tar.gz"),
-        ] {
-            let (spec, _, _) = desktop_runtime_spec(os, arch).unwrap();
-            assert_eq!(spec.asset_name, expected_asset);
-        }
-    }
 
     #[test]
     fn static_desktop_specs_cover_all_supported_platforms() {

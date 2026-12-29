@@ -115,28 +115,23 @@ jobs:
           fi
 
           if [[ "$FORCE_REBUILD" != "true" ]]; then
-            if grep -qx 'lynx-sdk-macos-arm64.tar.gz' <<<"$existing_assets" &&
-                grep -qx 'lynx-sdk-static-macos-arm64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-macos-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-arm64.tar.gz' <<<"$existing_assets"; then
               want_macos=false
             fi
-            if grep -qx 'lynx-sdk-macos-x86_64.tar.gz' <<<"$existing_assets" &&
-                grep -qx 'lynx-sdk-static-macos-x86_64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-macos-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-x86_64.tar.gz' <<<"$existing_assets"; then
               want_macos_x86_64=false
             fi
-            if grep -qx 'lynx-sdk-linux-x86_64.tar.gz' <<<"$existing_assets" &&
-                grep -qx 'lynx-sdk-static-linux-x86_64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-linux-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-x86_64.tar.gz' <<<"$existing_assets"; then
               want_linux=false
             fi
-            if grep -qx 'lynx-sdk-linux-arm64.tar.gz' <<<"$existing_assets" &&
-                grep -qx 'lynx-sdk-static-linux-arm64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-linux-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-arm64.tar.gz' <<<"$existing_assets"; then
               want_linux_arm64=false
             fi
-            if grep -qx 'lynx-sdk-windows-x64.tar.gz' <<<"$existing_assets" &&
-                grep -qx 'lynx-sdk-static-windows-x64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-windows-x64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-windows-x64.tar.gz' <<<"$existing_assets"; then
               want_windows=false
             fi
@@ -199,7 +194,6 @@ jobs:
         with:
           name: lynx-sdk-macos-arm64
           path: |
-            dist/lynx-sdk-macos-arm64.tar.gz
             dist/lynx-sdk-static-macos-arm64.tar.gz
             dist/lynx-cssc-macos-arm64.tar.gz
           retention-days: 1
@@ -250,7 +244,6 @@ jobs:
         with:
           name: lynx-sdk-macos-x86_64
           path: |
-            dist/lynx-sdk-macos-x86_64.tar.gz
             dist/lynx-sdk-static-macos-x86_64.tar.gz
             dist/lynx-cssc-macos-x86_64.tar.gz
           retention-days: 1
@@ -309,7 +302,6 @@ jobs:
         with:
           name: lynx-sdk-linux-x86_64
           path: |
-            dist/lynx-sdk-linux-x86_64.tar.gz
             dist/lynx-sdk-static-linux-x86_64.tar.gz
             dist/lynx-cssc-linux-x86_64.tar.gz
           retention-days: 1
@@ -356,7 +348,6 @@ jobs:
         with:
           name: lynx-sdk-linux-arm64
           path: |
-            dist/lynx-sdk-linux-arm64.tar.gz
             dist/lynx-sdk-static-linux-arm64.tar.gz
             dist/lynx-cssc-linux-arm64.tar.gz
           retention-days: 1
@@ -467,14 +458,13 @@ jobs:
         run: |
           export LYNX_SDK_TAG="$(./scripts/lynx-sdk-tag.sh --tag)"
           cargo build --release --locked --target x86_64-pc-windows-msvc \
-            -p lynx-window-modal-demo --features lynx-host/static-link
+            -p lynx-window-modal-demo
 
       - name: Upload Windows SDK archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lynx-sdk-windows-x64
           path: |
-            dist/lynx-sdk-windows-x64.tar.gz
             dist/lynx-sdk-static-windows-x64.tar.gz
             dist/lynx-cssc-windows-x64.tar.gz
           retention-days: 1
@@ -507,19 +497,14 @@ jobs:
           set -euo pipefail
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for asset in \
-              lynx-sdk-macos-arm64.tar.gz \
               lynx-sdk-static-macos-arm64.tar.gz \
               lynx-cssc-macos-arm64.tar.gz \
-              lynx-sdk-macos-x86_64.tar.gz \
               lynx-sdk-static-macos-x86_64.tar.gz \
               lynx-cssc-macos-x86_64.tar.gz \
-              lynx-sdk-linux-x86_64.tar.gz \
               lynx-sdk-static-linux-x86_64.tar.gz \
               lynx-cssc-linux-x86_64.tar.gz \
-              lynx-sdk-linux-arm64.tar.gz \
               lynx-sdk-static-linux-arm64.tar.gz \
               lynx-cssc-linux-arm64.tar.gz \
-              lynx-sdk-windows-x64.tar.gz \
               lynx-sdk-static-windows-x64.tar.gz \
               lynx-cssc-windows-x64.tar.gz \
               lynx-sdk-android-arm64.tar.gz; do
@@ -539,7 +524,7 @@ jobs:
           PATCHES_HASH: ${{ needs.plan.outputs.patches_hash }}
         run: |
           set -euo pipefail
-          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nDynamic runtime archives (`.dylib`/`.so`/`.dll`) and static SDK archives (desktop single-binary builds with `lynx-host` feature `static-link`) are published together.\n\nFetch locally without building C++ (includes the prebuilt host `lynx-cssc` compiler on macOS/Linux/Windows):\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform windows\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n# add --static to also fetch lynx-sdk-static-*.tar.gz desktop archives\n./scripts/fetch-lynx-sdk.sh --platform linux --static\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
+          NOTES="$(printf 'Prebuilt Lynx SDK artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nDesktop LynxEngine is distributed as static SDK archives (`lynx-sdk-static-*.tar.gz`) only; `lynx-host` links the engine statically and embeds ICU data. Android continues to ship the AAR.\n\nFetch locally without building C++ (includes the prebuilt host `lynx-cssc` compiler on macOS/Linux/Windows):\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform windows\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
           else

@@ -13,7 +13,6 @@ readonly SCRIPTS=(
   "$ROOT_DIR/scripts/android-build-utils.sh"
   "$ROOT_DIR/scripts/build-lynx-sdk.sh"
   "$ROOT_DIR/scripts/check-architecture.sh"
-  "$ROOT_DIR/scripts/check-static-feature.sh"
   "$ROOT_DIR/scripts/fetch-lynx-sdk.sh"
   "$ROOT_DIR/scripts/lynx-sdk-tag.sh"
   "$ROOT_DIR/scripts/prepare-hab.sh"

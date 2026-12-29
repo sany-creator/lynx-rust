@@ -1,5 +1,3 @@
-#[cfg(not(feature = "static-link"))]
-use super::LynxDylib;
 use super::{EventLoopProxy, LinuxEvent, LynxViewBuilderOpaque, monotonic_now_nanos};
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -19,23 +17,7 @@ struct Api {
 
 static API: OnceLock<Api> = OnceLock::new();
 
-#[cfg(not(feature = "static-link"))]
-pub(super) fn load(handle: *mut c_void) -> Option<()> {
-    // As with the renderer callbacks, the SDK stays loaded for the process lifetime.
-    let api = unsafe {
-        Api {
-            create: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_create_with_finalizer")?,
-            data: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_get_user_data")?,
-            bind: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_bind_request_vsync_func")?,
-            set: LynxDylib::try_load_symbol(handle, "lynx_view_builder_set_custom_vsync_monitor")?,
-        }
-    };
-    let _ = API.set(api);
-    Some(())
-}
-
-#[cfg(feature = "static-link")]
-pub(super) fn load_static() {
+pub(super) fn load() {
     unsafe extern "C" {
         fn lynx_vsync_monitor_create_with_finalizer(
             user_data: *mut c_void,

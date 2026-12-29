@@ -1,10 +1,8 @@
 use std::env;
-use std::path::PathBuf;
 
 use lynx_build_support::is_truthy_env;
 use lynx_build_support::sdk::{
-    FetchOptions, StaticSdkManifest, emit_sdk_env_directives, ensure_desktop_runtime,
-    ensure_static_desktop_runtime,
+    FetchOptions, StaticSdkManifest, emit_sdk_env_directives, ensure_static_desktop_runtime,
 };
 
 fn main() {
@@ -15,43 +13,8 @@ fn main() {
         return;
     }
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-
-    if env::var_os("CARGO_FEATURE_STATIC_LINK").is_some() {
-        if let Err(err) = configure_static_runtime(&target_os, &target_arch) {
-            panic!("failed to configure static LynxEngine runtime: {err}");
-        }
-        return;
-    }
-
-    // `libLynx` is loaded dynamically via `dlopen` at runtime, so CI check/test jobs that run
-    // against `MockHost` do not need to download the desktop runtime archive.
-    let opts = FetchOptions {
-        allow_download: !is_truthy_env("CI"),
-    };
-
-    match ensure_desktop_runtime(&manifest_dir, &target_os, &target_arch, opts) {
-        Ok(paths) => {
-            if paths.dylib.is_file() {
-                println!("cargo:rerun-if-changed={}", paths.dylib.display());
-                println!(
-                    "cargo:rustc-env=LYNX_HOST_OUT_DYLIB={}",
-                    paths.dylib.display()
-                );
-            }
-            if let Some(icu) = paths.icu_data
-                && icu.is_file()
-            {
-                println!("cargo:rustc-env=LYNX_HOST_OUT_ICU={}", icu.display());
-            }
-        }
-        Err(err) => {
-            if !is_truthy_env("CI") && env::var_os("DOCS_RS").is_none() {
-                println!(
-                    "cargo:warning=Could not resolve prebuilt {target_os}-{target_arch} Lynx SDK ({err}); set LYNX_DYLIB_PATH or LYNX_SDK_NO_AUTO_FETCH=1."
-                );
-            }
-        }
+    if let Err(err) = configure_static_runtime(&target_os, &target_arch) {
+        panic!("failed to configure LynxEngine runtime: {err}");
     }
 }
 

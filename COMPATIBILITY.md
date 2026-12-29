@@ -7,7 +7,7 @@ revisions, native targets, and evidence behind the current support claim.
 
 | Component | Revision or target | Evidence |
 | --- | --- | --- |
-| LynxEngine | `fb3beae2f0d2f7e536b686fb551f1d4723d14eef` | Pinned gitlink, 14-patch `0001-0014` series, public-header byte comparison, native renderer tests, `scripts/check-architecture.sh` |
+| LynxEngine | `fb3beae2f0d2f7e536b686fb551f1d4723d14eef` | Pinned gitlink, full `patches/lynx/series`, public-header byte comparison, native renderer tests, `scripts/check-architecture.sh` |
 | Dioxus | `0.7.10` | Real `VirtualDom` and `WriteMutations` adapter, renderer/macro integration tests |
 | Rust | `1.88` MSRV, `1.97.1` pinned toolchain | `rust-version` workspace metadata; `cargo +1.88.0 check --workspace --all-targets`, pinned-toolchain check/test/Clippy |
 | Native renderer ABI | `LynxNativeRendererApiV1`, version 1 | Size/version/function validation, opaque handles, callbacks, timers, compiled stylesheet import |
@@ -52,17 +52,18 @@ native renderer and the Rust bridge library (including the embedded pure-Rust
 
 | Target | Prebuilt SDK contents |
 | --- | --- |
-| macOS `arm64` | `libLynx.dylib`, `icudtl.dat`, `host-macos-arm64/lynx-cssc` |
-| macOS `x86_64` | `libLynx.dylib`, `icudtl.dat`, `host-macos-x86_64/lynx-cssc` |
-| Linux `x86_64` | `liblynx.so`, `icudtl.dat`, `host-linux-x86_64/lynx-cssc` |
-| Linux `arm64` | `liblynx.so`, `icudtl.dat`, `host-linux-arm64/lynx-cssc` |
-| Windows `x86_64` | `lynx.dll`, `icudtl.dat`, `host-windows-x64/lynx-cssc.exe` |
+| macOS `arm64` | `libLynx.a` (+ bundled `libc++.a`), `icudtl.dat`, `manifest.json`, `host-macos-arm64/lynx-cssc` |
+| macOS `x86_64` | `libLynx.a` (+ bundled `libc++.a`), `icudtl.dat`, `manifest.json`, `host-macos-x86_64/lynx-cssc` |
+| Linux `x86_64` | `libLynx.a`, `icudtl.dat`, `manifest.json`, `host-linux-x86_64/lynx-cssc` |
+| Linux `arm64` | `libLynx.a`, `icudtl.dat`, `manifest.json`, `host-linux-arm64/lynx-cssc` |
+| Windows `x86_64` | `Lynx.lib`, `icudtl.dat`, `manifest.json`, `host-windows-x64/lynx-cssc.exe` |
 | Android `arm64-v8a` | Maven `lynx-native-renderer` AAR |
 
-Prebuilt artifacts cover only the targets above. Windows ARM64 and other Android
-ABIs require a local engine build; the scripts in this repository assemble the
-six listed targets. `lynx-host` warns and leaves the engine unloaded when no
-matching prebuilt artifact exists.
+Prebuilt desktop artifacts are static-only for new SDK tags; legacy dynamic
+desktop archives remain in older releases. Windows ARM64 and other Android ABIs
+require a local engine build; the scripts in this repository assemble the six
+listed targets. `lynx-host` requires a matching static SDK (or explicit
+`LYNX_STATIC_LIB`) and fails build resolution when it is missing.
 
 ## Limits
 
@@ -72,9 +73,9 @@ Dioxus scheduling; or production use. See
 [Known Limitations & Integration Gaps](docs/limitations.md) for the current
 integration gaps.
 
-Engine-facing tests in CI use the in-memory `MockHost`. Loading a real
-`libLynx`, physical-device runs, headless screenshot checks, and the CSS
-compiler smoke test are manual steps; no CI job currently covers them.
+Engine-facing tests in CI use the in-memory `MockHost` with a real static SDK
+built or restored by the verify workflow. Physical-device runs, headless
+screenshot checks, and the CSS compiler smoke test remain manual/platform-runner steps; no CI job currently covers them.
 
-A Lynx pin change requires rebasing `0001-0014` and rerunning patch, header,
-host, Android, and device verification.
+A Lynx pin change requires rebasing `patches/lynx/series` and rerunning patch,
+header, host, Android, and device verification.

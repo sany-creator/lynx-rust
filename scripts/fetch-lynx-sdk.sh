@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Downloads prebuilt Lynx SDK runtime artifacts and the host `lynx-cssc` compiler for the
-# current checkout from GitHub Releases into `.deps/lynx-sdk/<TAG>/` and updates
-# `.deps/lynx-sdk/current`.
+# Downloads prebuilt static desktop Lynx SDK archives (plus the Android AAR and host
+# `lynx-cssc` compiler) for the current checkout from GitHub Releases into
+# `.deps/lynx-sdk/<TAG>/` and updates `.deps/lynx-sdk/current`.
 #
 # Developers do NOT need to clone `third_party/lynx` or build any C++ code.
 
@@ -14,7 +14,6 @@ REPO="${LYNX_SDK_REPO:-sany-creator/lynx-rust}"
 PLATFORM=""
 TAG_OVERRIDE=""
 FORCE=0
-STATIC=0
 
 usage() {
   cat <<'EOF'
@@ -25,7 +24,6 @@ Options:
   --tag <tag>                           Override computed SDK tag
   --repo <owner/name>                   GitHub repository (default: sany-creator/lynx-rust)
   --force                               Re-download even if already cached locally
-  --static                              Also fetch static SDK archives (desktop platforms)
   -h, --help                            Show this help
 EOF
 }
@@ -46,10 +44,6 @@ while (($# > 0)); do
       ;;
     --force)
       FORCE=1
-      shift
-      ;;
-    --static)
-      STATIC=1
       shift
       ;;
     -h|--help)
@@ -79,10 +73,6 @@ case "$PLATFORM" in
     exit 2
     ;;
 esac
-if (( STATIC )) && [[ "$PLATFORM" == "android" ]]; then
-  printf 'Static SDK archives are only published for macOS, Linux, and Windows\n' >&2
-  exit 2
-fi
 
 SDK_TAG="${TAG_OVERRIDE:-$("$ROOT_DIR/scripts/lynx-sdk-tag.sh" --tag)}"
 STAGE_ROOT="$ROOT_DIR/.deps/lynx-sdk/$SDK_TAG"
@@ -151,7 +141,7 @@ validate_tar_archive() {
 }
 
 fetch_one() {
-  local slot="$1"        # macos | linux | windows | android | host-<os>-<arch>
+  local slot="$1"        # <target>-static | android | host-<os>-<arch>
   local asset_name="$2"  # lynx-sdk-*.tar.gz | lynx-cssc-*.tar.gz
   local marker="${3:-manifest.json}"
   local extra_marker="${4:-}"
@@ -219,7 +209,7 @@ host_binary_name() {
   esac
 }
 
-fetch_static_for_platform() {
+fetch_desktop_static() {
   local platform="$1"
   case "$platform" in
     macos)
@@ -260,10 +250,6 @@ fetch_static_for_platform() {
       fetch_one linux-arm64-static "lynx-sdk-static-linux-arm64.tar.gz" manifest.json libLynx.a || exit 1
       fetch_one windows-static "lynx-sdk-static-windows-x64.tar.gz" manifest.json Lynx.lib || exit 1
       ;;
-    android)
-      printf 'Static SDK archives are only published for macOS, Linux, and Windows\n' >&2
-      exit 2
-      ;;
   esac
 }
 
@@ -295,29 +281,18 @@ fetch_host_cssc() {
 }
 
 case "$PLATFORM" in
-  macos)
-    fetch_one macos "lynx-sdk-macos-arm64.tar.gz" || exit 1
-    ;;
-  linux)
-    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz" || exit 1
-    ;;
-  windows)
-    fetch_one windows "lynx-sdk-windows-x64.tar.gz" || exit 1
+  macos|linux|windows)
+    fetch_desktop_static "$PLATFORM"
     ;;
   android)
     fetch_one android "lynx-sdk-android-arm64.tar.gz" || exit 1
     ;;
   all)
-    fetch_one macos "lynx-sdk-macos-arm64.tar.gz" || exit 1
-    fetch_one linux "lynx-sdk-linux-x86_64.tar.gz" || exit 1
-    fetch_one windows "lynx-sdk-windows-x64.tar.gz" || exit 1
+    fetch_desktop_static all
     fetch_one android "lynx-sdk-android-arm64.tar.gz" || exit 1
     ;;
 esac
 fetch_host_cssc
-if (( STATIC )); then
-  fetch_static_for_platform "$PLATFORM"
-fi
 
 mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
 ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current"

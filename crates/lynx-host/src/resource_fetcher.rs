@@ -86,8 +86,7 @@ type ResponseReleaseFn = unsafe extern "C" fn(*mut LynxResourceResponseOpaque);
 type ViewBuilderSetGenericResourceFetcherFn =
     unsafe extern "C" fn(*mut c_void, *mut LynxGenericResourceFetcherOpaque);
 
-/// The subset of the resource-fetcher CAPI the host needs, resolved once from the already-open
-/// `liblynx.so` / `libLynx.dylib` handle.
+/// The subset of the resource-fetcher CAPI the host needs, linked directly from LynxEngine.
 #[derive(Clone, Copy)]
 pub(crate) struct ResourceFetcherApi {
     create_with_finalizer: FetcherCreateWithFinalizerFn,
@@ -106,49 +105,8 @@ pub(crate) struct ResourceFetcherApi {
     view_builder_set_generic_resource_fetcher: ViewBuilderSetGenericResourceFetcherFn,
 }
 
-// ---------------------------------------------------------------------------------------------
-// `dlsym` / `GetProcAddress` resolution for each desktop platform without extra dependencies.
-// ---------------------------------------------------------------------------------------------
-
-#[cfg(all(target_os = "linux", not(feature = "static-link")))]
-unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
-    unsafe { libc::dlsym(handle, name) }
-}
-
-#[cfg(all(target_os = "macos", not(feature = "static-link")))]
-unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
-    // `dlsym` lives in libSystem on macOS; declare it locally (mirrors `macos.rs`) rather than
-    // pulling `libc` in as a new macOS dependency.
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    unsafe { dlsym(handle, name) }
-}
-
-#[cfg(all(target_os = "windows", not(feature = "static-link")))]
-unsafe fn resolve_symbol(handle: *mut c_void, name: *const c_char) -> *mut c_void {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
-    }
-    unsafe { GetProcAddress(handle, name) }
-}
-
-// SAFETY: `handle` must be a valid `dlopen` handle; `name` a NUL-terminated symbol name. Returns
-// `None` when the symbol is absent so `ResourceFetcherApi::try_load` can degrade cleanly.
-#[cfg(not(feature = "static-link"))]
-unsafe fn try_load_symbol<T>(handle: *mut c_void, name: &str) -> Option<T> {
-    let cname = CString::new(name).ok()?;
-    let sym = unsafe { resolve_symbol(handle, cname.as_ptr()) };
-    if sym.is_null() {
-        return None;
-    }
-    Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&sym) })
-}
-
 impl ResourceFetcherApi {
-    #[cfg(feature = "static-link")]
-    pub(crate) unsafe fn from_static() -> Self {
+    pub(crate) unsafe fn load() -> Self {
         unsafe extern "C" {
             fn lynx_generic_resource_fetcher_create_with_finalizer(
                 user_data: *mut c_void,
@@ -213,50 +171,6 @@ impl ResourceFetcherApi {
             view_builder_set_generic_resource_fetcher:
                 lynx_view_builder_set_generic_resource_fetcher,
         }
-    }
-
-    // SAFETY: `handle` must be a valid `dlopen` handle to `liblynx.so` / `libLynx.dylib`. Every
-    // required symbol is resolved with `try_load_symbol`; if any is missing this returns `None`
-    // and the host simply runs without a resource fetcher.
-    #[cfg(not(feature = "static-link"))]
-    pub(crate) unsafe fn try_load(handle: *mut c_void) -> Option<Self> {
-        Some(Self {
-            create_with_finalizer: unsafe {
-                try_load_symbol(
-                    handle,
-                    "lynx_generic_resource_fetcher_create_with_finalizer",
-                )?
-            },
-            get_user_data: unsafe {
-                try_load_symbol(handle, "lynx_generic_resource_fetcher_get_user_data")?
-            },
-            bind_fetch_resource: unsafe {
-                try_load_symbol(handle, "lynx_generic_resource_fetcher_bind_fetch_resource")?
-            },
-            bind_cancel_fetch: unsafe {
-                try_load_symbol(handle, "lynx_generic_resource_fetcher_bind_cancel_fetch")?
-            },
-            release: unsafe { try_load_symbol(handle, "lynx_generic_resource_fetcher_release")? },
-            request_get_id: unsafe { try_load_symbol(handle, "lynx_resource_request_get_id")? },
-            request_get_url: unsafe { try_load_symbol(handle, "lynx_resource_request_get_url")? },
-            request_release: unsafe { try_load_symbol(handle, "lynx_resource_request_release")? },
-            response_set_code: unsafe {
-                try_load_symbol(handle, "lynx_resource_response_set_code")?
-            },
-            response_set_error_message: unsafe {
-                try_load_symbol(handle, "lynx_resource_response_set_error_message")?
-            },
-            response_set_data: unsafe {
-                try_load_symbol(handle, "lynx_resource_response_set_data")?
-            },
-            response_callback: unsafe {
-                try_load_symbol(handle, "lynx_resource_response_callback")?
-            },
-            response_release: unsafe { try_load_symbol(handle, "lynx_resource_response_release")? },
-            view_builder_set_generic_resource_fetcher: unsafe {
-                try_load_symbol(handle, "lynx_view_builder_set_generic_resource_fetcher")?
-            },
-        })
     }
 }
 

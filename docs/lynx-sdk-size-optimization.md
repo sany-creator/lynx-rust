@@ -1,5 +1,12 @@
 # Lynx SDK 体积优化方案
 
+> **Historical note:** this document records the earlier dynamic desktop SDK
+> size-optimization work (`libLynx.dylib` / `liblynx.so` / `lynx.dll`). Starting
+> with the static-only desktop delivery, release archives contain the static
+> `libLynx.a` / `Lynx.lib` SDK packages; the Android AAR remains dynamic. See
+> [Static Linking](static-linking.md) for the current delivery layout and
+> measurements.
+
 本文档记录预编译 Lynx SDK（macOS Clay、Linux Clay 与 Android `arm64-v8a`）的体积基线、已落地的配置级裁剪与后续可选的深度裁剪方案。
 
 ## 1. 当前体积基线

@@ -8,9 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lynx_build_support::is_truthy_env;
 use lynx_build_support::sdk::{
-    FetchOptions, ensure_android_runtime, ensure_desktop_runtime, ensure_host_cssc,
+    FetchOptions, ensure_android_runtime, ensure_host_cssc, ensure_static_desktop_runtime,
 };
 
 const USAGE: &str = "\
@@ -19,10 +18,11 @@ Usage: cargo package-macos [options] [-- <extra cargo build args>]
        cargo xtask fetch-sdk [--platform <macos|linux|windows|android|all>] [--print-dir]
 
 Tasks:
-  package-macos           Builds a self-contained macOS `.app` bundle containing the executable,
-                          `libLynx.dylib`, and `icudtl.dat`.
-  fetch-sdk               Fetches prebuilt Lynx SDK runtime artifacts and host `lynx-cssc` into
-                          the configured SDK cache (`LYNX_CACHE_DIR`, default `.deps` in this repo).
+  package-macos           Builds a self-contained macOS `.app` bundle from the statically linked
+                          executable (LynxEngine and ICU data are embedded).
+  fetch-sdk               Fetches prebuilt static desktop Lynx SDK archives (plus Android AAR and
+                          host `lynx-cssc`) into the configured SDK cache (`LYNX_CACHE_DIR`,
+                          default `.deps` in this repo).
 
 package-macos options:
   --package <name>        Cargo package to build (default: lynx-dioxus-calculator)
@@ -33,8 +33,6 @@ package-macos options:
   --profile <name>        Cargo profile: release or debug (default: release)
   --output-dir <dir>      Output directory (default: <target>/macos-package)
   --features <list>       Forwarded as `--features <list>` to cargo build
-  --dylib <path>          Explicit libLynx.dylib (default: LYNX_DYLIB_PATH or SDK cache)
-  --icu <path>            Explicit icudtl.dat (default: LYNX_ICU_DATA_PATH or SDK cache)
   --icon <path>           Optional .icns file copied into Contents/Resources
   --sign-identity <id>    codesign identity (default: \"-\" ad-hoc)
   --skip-build            Reuse an already built executable
@@ -47,7 +45,7 @@ fetch-sdk options:
   --print-dir             Print the resolved artifact root directory to stdout (single platform)
 
 Environment:
-  LYNX_CACHE_DIR, LYNX_DYLIB_PATH, LYNX_ICU_DATA_PATH, LYNX_CSSC, LYNX_OFFLINE,
+  LYNX_CACHE_DIR, LYNX_STATIC_LIB, LYNX_ICU_DATA_PATH, LYNX_CSSC, LYNX_OFFLINE,
   LYNX_SDK_NO_AUTO_FETCH, LYNX_SDK_REPO, LYNX_SDK_TAG, CARGO_TARGET_DIR.
 
 Examples:
@@ -66,8 +64,6 @@ struct Config {
     profile: String,
     output_dir: Option<PathBuf>,
     features: Option<String>,
-    dylib: Option<PathBuf>,
-    icu: Option<PathBuf>,
     icon: Option<PathBuf>,
     sign_identity: String,
     skip_build: bool,
@@ -87,8 +83,6 @@ impl Default for Config {
             profile: "release".to_owned(),
             output_dir: None,
             features: None,
-            dylib: None,
-            icu: None,
             icon: None,
             sign_identity: "-".to_owned(),
             skip_build: false,
@@ -163,8 +157,6 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                 config.output_dir = Some(PathBuf::from(take_value(args, &mut index, arg)?));
             }
             "--features" => config.features = Some(take_value(args, &mut index, arg)?),
-            "--dylib" => config.dylib = Some(PathBuf::from(take_value(args, &mut index, arg)?)),
-            "--icu" => config.icu = Some(PathBuf::from(take_value(args, &mut index, arg)?)),
             "--icon" => config.icon = Some(PathBuf::from(take_value(args, &mut index, arg)?)),
             "--sign-identity" => config.sign_identity = take_value(args, &mut index, arg)?,
             "--skip-build" => config.skip_build = true,
@@ -219,50 +211,53 @@ fn parse_fetch_sdk_args(args: &[String]) -> Result<ParsedArgs, String> {
     }))
 }
 
+fn ensure_static_for(
+    target_os: &str,
+    target_arch: &str,
+    opts: FetchOptions,
+) -> Result<PathBuf, String> {
+    let paths = ensure_static_desktop_runtime(target_os, target_arch, opts)?;
+    paths
+        .archive
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("{} has no parent directory", paths.archive.display()))
+}
+
 fn fetch_sdk(config: &FetchSdkConfig) -> Result<(), String> {
     let root = workspace_root();
     let opts = FetchOptions::default();
 
     let resolved_dir: Option<PathBuf> = match config.platform.as_str() {
         "macos" => {
-            let paths = ensure_desktop_runtime(&root, "macos", env::consts::ARCH, opts)?;
+            let dir = ensure_static_for("macos", env::consts::ARCH, opts)?;
             let _ = ensure_host_cssc(&root, opts);
-            paths.dylib.parent().map(Path::to_path_buf)
+            Some(dir)
         }
-        "macos-arm64" => {
-            let paths = ensure_desktop_runtime(&root, "macos", "aarch64", opts)?;
-            paths.dylib.parent().map(Path::to_path_buf)
-        }
-        "macos-x86_64" => {
-            let paths = ensure_desktop_runtime(&root, "macos", "x86_64", opts)?;
-            paths.dylib.parent().map(Path::to_path_buf)
-        }
+        "macos-arm64" => Some(ensure_static_for("macos", "aarch64", opts)?),
+        "macos-x86_64" => Some(ensure_static_for("macos", "x86_64", opts)?),
         "linux" => {
-            let paths = ensure_desktop_runtime(&root, "linux", env::consts::ARCH, opts)?;
+            let dir = ensure_static_for("linux", env::consts::ARCH, opts)?;
             let _ = ensure_host_cssc(&root, opts);
-            paths.dylib.parent().map(Path::to_path_buf)
+            Some(dir)
         }
-        "linux-x86_64" => {
-            let paths = ensure_desktop_runtime(&root, "linux", "x86_64", opts)?;
-            paths.dylib.parent().map(Path::to_path_buf)
-        }
-        "linux-arm64" => {
-            let paths = ensure_desktop_runtime(&root, "linux", "aarch64", opts)?;
-            paths.dylib.parent().map(Path::to_path_buf)
-        }
+        "linux-x86_64" => Some(ensure_static_for("linux", "x86_64", opts)?),
+        "linux-arm64" => Some(ensure_static_for("linux", "aarch64", opts)?),
         "windows" => {
-            let paths = ensure_desktop_runtime(&root, "windows", "x86_64", opts)?;
+            let dir = ensure_static_for("windows", "x86_64", opts)?;
             let _ = ensure_host_cssc(&root, opts);
-            paths.dylib.parent().map(Path::to_path_buf)
+            Some(dir)
         }
         "android" => {
             let paths = ensure_android_runtime(opts)?;
             Some(paths.root)
         }
         "all" => {
-            let _ = ensure_desktop_runtime(&root, "macos", "aarch64", opts)?;
-            let _ = ensure_desktop_runtime(&root, "linux", "x86_64", opts)?;
-            let _ = ensure_desktop_runtime(&root, "windows", "x86_64", opts)?;
+            let _ = ensure_static_for("macos", "aarch64", opts)?;
+            let _ = ensure_static_for("macos", "x86_64", opts)?;
+            let _ = ensure_static_for("linux", "x86_64", opts)?;
+            let _ = ensure_static_for("linux", "aarch64", opts)?;
+            let _ = ensure_static_for("windows", "x86_64", opts)?;
             let _ = ensure_android_runtime(opts)?;
             let _ = ensure_host_cssc(&root, opts);
             None
@@ -322,15 +317,6 @@ fn package_macos(config: &Config) -> Result<(), String> {
         .unwrap_or_else(|| format!("com.lynx.rust.{}", slugify(&app_name)));
 
     let target_dir = resolve_target_dir(&root);
-    let resolved_dylib =
-        resolve_dylib(&root, &target_dir, &config.profile, config.dylib.as_deref())?;
-    let resolved_icu = resolve_icu(
-        &root,
-        &target_dir,
-        &config.profile,
-        &resolved_dylib,
-        config.icu.as_deref(),
-    )?;
     if let Some(icon) = &config.icon {
         ensure_file(icon, "icon")?;
     }
@@ -374,19 +360,16 @@ fn package_macos(config: &Config) -> Result<(), String> {
 
     let contents = app_bundle.join("Contents");
     let macos_dir = contents.join("MacOS");
-    let frameworks_dir = contents.join("Frameworks");
     let resources_dir = contents.join("Resources");
-    for dir in [&macos_dir, &frameworks_dir, &resources_dir] {
-        fs::create_dir_all(dir)
-            .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+    fs::create_dir_all(&macos_dir)
+        .map_err(|err| format!("failed to create {}: {err}", macos_dir.display()))?;
+    if config.icon.is_some() {
+        fs::create_dir_all(&resources_dir)
+            .map_err(|err| format!("failed to create {}: {err}", resources_dir.display()))?;
     }
 
     let exe_dst = macos_dir.join(&bin_name);
-    let dylib_dst = frameworks_dir.join("libLynx.dylib");
-    let icu_dst = resources_dir.join("icudtl.dat");
     copy_with_mode(&bin_src, &exe_dst, 0o755)?;
-    copy_with_mode(&resolved_dylib, &dylib_dst, 0o755)?;
-    copy_with_mode(&resolved_icu, &icu_dst, 0o644)?;
 
     let icon_entry = if let Some(icon) = &config.icon {
         copy_with_mode(icon, &resources_dir.join("AppIcon.icns"), 0o644)?;
@@ -409,7 +392,7 @@ fn package_macos(config: &Config) -> Result<(), String> {
             "==> Signing {app_name}.app (identity: {})",
             config.sign_identity
         );
-        for target in [&dylib_dst, &exe_dst, &app_bundle] {
+        for target in [&exe_dst, &app_bundle] {
             let mut sign = Command::new("codesign");
             sign.arg("--force")
                 .arg("--sign")
@@ -428,8 +411,6 @@ fn package_macos(config: &Config) -> Result<(), String> {
 
     println!("==> Packaged {}", app_bundle.display());
     println!("    executable: {}", exe_dst.display());
-    println!("    runtime:    {}", dylib_dst.display());
-    println!("    icu data:   {}", icu_dst.display());
 
     if config.run_after {
         let status = Command::new(&exe_dst)
@@ -547,128 +528,6 @@ fn build_package(root: &Path, config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_dylib(
-    root: &Path,
-    target_dir: &Path,
-    profile: &str,
-    explicit: Option<&Path>,
-) -> Result<PathBuf, String> {
-    if let Some(path) = explicit {
-        return ensure_file(path, "libLynx.dylib");
-    }
-    let opts = FetchOptions {
-        allow_download: !is_truthy_env("CI"),
-    };
-    match ensure_desktop_runtime(root, "macos", env::consts::ARCH, opts) {
-        Ok(paths) if paths.dylib.is_file() => Ok(paths.dylib),
-        Ok(_) | Err(_) => find_out_dir_artifact(target_dir, profile, "libLynx.dylib")
-            .ok_or_else(|| {
-                "no macOS libLynx.dylib found; set LYNX_DYLIB_PATH or run `cargo xtask fetch-sdk --platform macos`"
-                    .to_owned()
-            }),
-    }
-}
-
-fn resolve_icu(
-    root: &Path,
-    target_dir: &Path,
-    profile: &str,
-    dylib: &Path,
-    explicit: Option<&Path>,
-) -> Result<PathBuf, String> {
-    if let Some(path) = explicit {
-        return ensure_file(path, "icudtl.dat");
-    }
-    if let Some(path) = non_empty_env_path("LYNX_ICU_DATA_PATH") {
-        return ensure_file(&path, "LYNX_ICU_DATA_PATH");
-    }
-
-    let mut candidates = Vec::new();
-    if let Some(parent) = dylib.parent() {
-        candidates.push(parent.join("icudtl.dat"));
-    }
-    candidates.push(root.join(".deps/lynx-sdk/current/macos/icudtl.dat"));
-    candidates.push(root.join("third_party/lynx/third_party/icu/flutter/icudtl.dat"));
-    if let Some(found) = first_existing(&candidates) {
-        return Ok(found);
-    }
-    if let Some(found) = find_out_dir_artifact(target_dir, profile, "icudtl.dat") {
-        return Ok(found);
-    }
-    Err("no icudtl.dat found next to libLynx.dylib or in SDK cache; set LYNX_ICU_DATA_PATH".into())
-}
-
-fn find_out_dir_artifact(target_dir: &Path, profile: &str, name: &str) -> Option<PathBuf> {
-    for build_dir in [
-        target_dir.join(profile).join("build"),
-        target_dir.join("build"),
-    ] {
-        let entries = match fs::read_dir(&build_dir) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        let mut host_dirs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|file_name| file_name.to_str())
-                    .is_some_and(|file_name| file_name.starts_with("lynx-host-"))
-            })
-            .collect();
-        host_dirs.sort();
-        for host_dir in host_dirs {
-            let sdk_dir = host_dir.join("out").join("lynx-sdk");
-            let entries = match fs::read_dir(&sdk_dir) {
-                Ok(entries) => entries,
-                Err(_) => continue,
-            };
-            let mut sdk_versions: Vec<PathBuf> =
-                entries.flatten().map(|entry| entry.path()).collect();
-            sdk_versions.sort();
-            for sdk_version in sdk_versions {
-                let candidate = sdk_version.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn ensure_file(path: &Path, label: &str) -> Result<PathBuf, String> {
-    if path.is_file() {
-        Ok(path.to_path_buf())
-    } else {
-        Err(format!("{label} not found: {}", path.display()))
-    }
-}
-
-fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|path| path.is_file()).cloned()
-}
-
-fn non_empty_env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
 fn copy_with_mode(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
     fs::copy(src, dst).map_err(|err| {
         format!(
@@ -688,6 +547,28 @@ fn copy_with_mode(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
         let _ = mode;
     }
     Ok(())
+}
+
+fn ensure_file(path: &Path, label: &str) -> Result<(), String> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(format!("{label} not found: {}", path.display()))
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn run_checked(mut command: Command, label: &str) -> Result<(), String> {
