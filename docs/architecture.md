@@ -155,7 +155,8 @@ that would shape any extension to this contract.
 | **Core (FFI)** | [`crates/lynx-renderer-sys`](../crates/lynx-renderer-sys) | Minimal `#[repr(C)]` FFI bindings | [API Spec](native-renderer-api.md) |
 | **Core (Safe)** | [`crates/lynx-renderer`](../crates/lynx-renderer) | Safe Rust API, `Mountable`, `ElementQuery`, `MockHost`, `wasm32` guest ABI | [Core README](../crates/lynx-renderer/README.md) |
 | **DOM Bridge** | [`crates/lynx-dom`](../crates/lynx-dom) | Framework-agnostic tag/event/UA mappings and `DomBridge` consolidated `NodeState` bookkeeping | — |
-| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`); desktop backends guarantee first-frame-direct window reveal | [Host README](../crates/lynx-host/README.md) |
+| **Host** | [`crates/lynx-host`](../crates/lynx-host) | Cross-platform host (`Host`, `HostApp`, `HostCapabilities`, `HostBackend`, `WindowHandle`, `WindowPresentation`, desktop `LynxViewBuilder` hook); desktop backends guarantee first-frame-direct window reveal | [Host README](../crates/lynx-host/README.md) |
+| **Native Views** | [`crates/lynx-native-view`](../crates/lynx-native-view) | Desktop Clay extension crate (`NativeViewBuilderExt`, `NativeView`, `NativeViewContext`, `SurfaceHandle`) for registering host-rendered components | [Native View README](../crates/lynx-native-view/README.md) |
 | **Build Support** | [`crates/lynx-build-support`](../crates/lynx-build-support) | Shared native SDK download/checksum helpers, cache dir discovery, offline policy | — |
 | **DSL** | [`crates/lynx-dioxus`](../crates/lynx-dioxus) | Dioxus 0.7 backend (`dioxus-html`, `dioxus-hooks`, `<Modal>`, `MountedData`, `launch`) | [Dioxus README](../crates/lynx-dioxus/README.md) |
 | **Wasm Runtime** | [`crates/lynx-wasm`](../crates/lynx-wasm) | Pure-Rust `wasmi` runtime (`WasmApp`, `WasmHandler`) | — |

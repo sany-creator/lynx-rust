@@ -69,6 +69,15 @@ require(
     not (deps("lynx-host") & UI_FRAMEWORKS),
     f"lynx-host must not depend on UI frameworks: {sorted(deps('lynx-host') & UI_FRAMEWORKS)}",
 )
+if "lynx-native-view" in pkgs:
+    require(
+        deps("lynx-native-view") <= {"lynx-host", "lynx-renderer"},
+        f"lynx-native-view may only depend on lynx-host and lynx-renderer, got {sorted(deps('lynx-native-view'))}",
+    )
+    require(
+        not (deps("lynx-native-view") & (UI_FRAMEWORKS | OS_WINDOWING)),
+        f"lynx-native-view must not depend on OS windowing or UI framework crates: {sorted(deps('lynx-native-view'))}",
+    )
 require(
     "lynx-dioxus" not in deps("lynx-wasm") and "lynx-wasm" not in deps("lynx-dioxus"),
     "lynx-dioxus and lynx-wasm must remain peer page runtimes without cross-dependencies",

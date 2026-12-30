@@ -22,8 +22,8 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSString};
 
 use crate::{
-    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, OverlayAnchor, PlatformApp,
-    SnapshotCallback, WindowConfig, WindowPresentation,
+    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, LynxViewBuilder, OverlayAnchor,
+    PlatformApp, RetainedViewResource, SnapshotCallback, WindowConfig, WindowPresentation,
 };
 
 unsafe extern "C" {
@@ -507,6 +507,7 @@ struct WindowInner {
     first_frame_gate: Option<Arc<FirstFrameGate>>,
     host_token: u64,
     host: Option<Host>,
+    retained_view_resources: Vec<RetainedViewResource>,
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     scale: f64,
     closing: bool,
@@ -558,6 +559,7 @@ impl LynxWindowController {
                 first_frame_gate: None,
                 host_token: 0,
                 host: None,
+                retained_view_resources: Vec::new(),
                 on_close: config.on_close.clone(),
                 scale: 2.0,
                 closing: false,
@@ -700,6 +702,19 @@ impl LynxWindowController {
             (inner.lynx_api.view_builder_set_enable_js_runtime)(builder, false);
         }
 
+        let mut retained_view_resources = Vec::new();
+        if let Some(configure) = config.configure_lynx_view.as_ref() {
+            let mut builder_handle = unsafe {
+                LynxViewBuilder::from_raw_parts(builder.cast(), &mut retained_view_resources)
+            };
+            if let Err(err) = configure(&mut builder_handle) {
+                unsafe { (inner.lynx_api.view_builder_release)(builder) };
+                window.setDelegate(None);
+                window.setContentView(None);
+                return Err(err);
+            }
+        }
+
         let view = {
             // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
             // of `lynx_view_create`; the guard releases the host's initial refcount right after.
@@ -711,23 +726,52 @@ impl LynxWindowController {
         };
         unsafe { (inner.lynx_api.view_builder_release)(builder) };
         if view.is_null() {
+            window.setDelegate(None);
+            window.setContentView(None);
             return Err(Error::new(Status::HostError, "lynx_view_create failed"));
         }
-        inner.lynx_view = view;
 
         let host_token = unsafe { (inner.lynx_api.view_register_native_renderer_host)(view) };
         let Some(host_id) = HostId::new(host_token) else {
+            window.setDelegate(None);
+            window.setContentView(None);
+            unsafe { (inner.lynx_api.view_release)(view) };
+            drop(retained_view_resources);
             return Err(Error::new(
                 Status::HostError,
                 "lynx_view_register_native_renderer_host failed",
             ));
         };
-        inner.host_token = host_token;
 
-        let api = unsafe { RendererApi::from_get_api(inner.lynx_api.renderer_get_api) }?;
+        let api = match unsafe { RendererApi::from_get_api(inner.lynx_api.renderer_get_api) } {
+            Ok(api) => api,
+            Err(err) => {
+                window.setDelegate(None);
+                window.setContentView(None);
+                unsafe {
+                    let _ = (inner.lynx_api.view_unregister_native_renderer_host)(view, host_token);
+                    (inner.lynx_api.view_release)(view);
+                }
+                drop(retained_view_resources);
+                return Err(err);
+            }
+        };
         let mut host = Host::from_api(api, host_id);
-        host.mount_erased(page)?;
+        if let Err(err) = host.mount_erased(page) {
+            drop(host);
+            window.setDelegate(None);
+            window.setContentView(None);
+            unsafe {
+                let _ = (inner.lynx_api.view_unregister_native_renderer_host)(view, host_token);
+                (inner.lynx_api.view_release)(view);
+            }
+            drop(retained_view_resources);
+            return Err(err);
+        }
+        inner.lynx_view = view;
+        inner.host_token = host_token;
         inner.host = Some(host);
+        inner.retained_view_resources = retained_view_resources;
 
         let sheet_parent = if config.presentation == WindowPresentation::Sheet {
             // Floating panels may be key but must not own an attached sheet.
@@ -916,6 +960,7 @@ impl LynxWindowController {
         let release = inner.lynx_api.view_release;
         let window = inner.window.take();
         let sheet_parent = inner.sheet_parent.take();
+        let retained_view_resources = std::mem::take(&mut inner.retained_view_resources);
         let on_close = inner.on_close.take();
         drop(inner);
 
@@ -951,6 +996,8 @@ impl LynxWindowController {
         if !view.is_null() {
             unsafe { release(view) };
         }
+        // Release builder-retained factories/state only after `lynx_view_release` completes.
+        drop(retained_view_resources);
         drop(window);
 
         MAC_WINDOWS.with(|map| {

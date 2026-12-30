@@ -27,7 +27,8 @@ use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel}
 mod vsync;
 
 use crate::{
-    BoxedMountable, Host, HostApp, HostCapabilities, PlatformApp, WindowConfig, WindowPresentation,
+    BoxedMountable, Host, HostApp, HostCapabilities, LynxViewBuilder, PlatformApp,
+    RetainedViewResource, WindowConfig, WindowPresentation,
 };
 
 #[repr(C)]
@@ -1189,6 +1190,7 @@ struct MountedLynxView {
     lynx_view: *mut LynxViewOpaque,
     host_token: u64,
     host: Host,
+    retained_view_resources: Vec<RetainedViewResource>,
     clock: vsync::FrameClock,
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     on_input: Option<Arc<dyn Fn(crate::WindowInput) + Send + Sync>>,
@@ -1370,6 +1372,19 @@ fn create_windowless_host(
     }
 
     vsync::attach(builder, id, proxy);
+    let mut retained_view_resources = Vec::new();
+    if let Some(configure) = config.configure_lynx_view.as_ref() {
+        let mut builder_handle = unsafe {
+            LynxViewBuilder::from_raw_parts(builder.cast(), &mut retained_view_resources)
+        };
+        if let Err(err) = configure(&mut builder_handle) {
+            unsafe {
+                (lynx_api.view_builder_release)(builder);
+                (lynx_api.windowless_renderer_release)(windowless_renderer);
+            }
+            return Err(err);
+        }
+    }
     let lynx_view = {
         // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
         // of `lynx_view_create`; the guard releases the host's initial refcount right after.
@@ -1388,6 +1403,7 @@ fn create_windowless_host(
             (lynx_api.view_release)(lynx_view);
             (lynx_api.windowless_renderer_release)(windowless_renderer);
         }
+        drop(retained_view_resources);
         return Err(Error::new(
             Status::HostError,
             "lynx_view_register_native_renderer_host failed",
@@ -1402,6 +1418,7 @@ fn create_windowless_host(
             (lynx_api.view_release)(lynx_view);
             (lynx_api.windowless_renderer_release)(windowless_renderer);
         }
+        drop(retained_view_resources);
         return Err(err);
     }
 
@@ -1411,6 +1428,7 @@ fn create_windowless_host(
         lynx_view,
         host_token,
         host,
+        retained_view_resources,
         clock: vsync::FrameClock::new(config.target_fps),
         on_close: config.on_close.clone(),
         on_input: config.on_input.clone(),
@@ -1469,6 +1487,8 @@ impl LinuxWindow {
             (lynx_api.view_release)(view.lynx_view);
             (lynx_api.windowless_renderer_release)(view.windowless_renderer);
         }
+        // Release builder-retained factories/state only after `lynx_view_release` completes.
+        drop(view.retained_view_resources);
         if let Some(egl) = view.shared.egl.as_deref() {
             egl.destroy();
         }

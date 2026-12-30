@@ -134,9 +134,13 @@ Current limitations:
 - **System integration**: no window menu/shortcut API, clipboard API, theme or
   appearance change notifications, application lifecycle (foreground/background)
   callbacks, permissions, notifications, or deep-link handling.
-- **Custom native components**: there is no host-side registration API for new
-  native elements or behaviors. Extending the element set requires an engine
-  change.
+- **Custom native components**: desktop Clay backends support host-side leaf
+  component registration through `WindowConfig::configure_lynx_view`
+  (`LynxViewBuilder`) and the `lynx-native-view` extension crate (returning
+  platform surface handles such as `IOSurfaceRef` on macOS, SHM images on Linux,
+  and D3D shared `HANDLE`s on Windows). Mobile (`Android` / `iOS`) custom
+  component registration and container/transfer elements that host Lynx children
+  are not yet exposed.
 
 ## Verification
 

@@ -34,8 +34,8 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::{
-    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, PlatformApp, WindowConfig,
-    WindowPresentation,
+    BoxedMountable, HeadlessFrame, Host, HostApp, HostCapabilities, LynxViewBuilder, PlatformApp,
+    RetainedViewResource, WindowConfig, WindowPresentation,
 };
 
 #[repr(C)]
@@ -1112,6 +1112,7 @@ struct WindowsWindow {
     lynx_view: *mut LynxViewOpaque,
     host_token: u64,
     host: Option<Host>,
+    retained_view_resources: Vec<RetainedViewResource>,
     on_close: Option<Arc<dyn Fn() + Send + Sync>>,
     background_rgb: u32,
     scale: f64,
@@ -1322,6 +1323,8 @@ impl WindowsWindow {
             unsafe { (lynx_api.windowless_renderer_release)(self.windowless_renderer) };
             self.windowless_renderer = std::ptr::null_mut();
         }
+        // Release builder-retained factories/state only after `lynx_view_release` completes.
+        self.retained_view_resources.clear();
         drop(self.surface);
         drop(self.window);
         if let Some(on_close) = self.on_close.take() {
@@ -1620,6 +1623,20 @@ impl WindowsDesktopApp {
             (self.lynx_api.view_builder_set_enable_js_runtime)(builder, false);
         }
 
+        let mut retained_view_resources = Vec::new();
+        if let Some(configure) = config.configure_lynx_view.as_ref() {
+            let mut builder_handle = unsafe {
+                LynxViewBuilder::from_raw_parts(builder.cast(), &mut retained_view_resources)
+            };
+            if let Err(err) = configure(&mut builder_handle) {
+                unsafe {
+                    (self.lynx_api.view_builder_release)(builder);
+                    (self.lynx_api.windowless_renderer_release)(windowless_renderer);
+                }
+                return Err(err);
+            }
+        }
+
         let lynx_view = {
             // Attach the generic resource fetcher (http(s)://, file://, data:) for the lifetime
             // of `lynx_view_create`; the guard releases the host's initial refcount right after.
@@ -1641,13 +1658,26 @@ impl WindowsDesktopApp {
                 (self.lynx_api.view_release)(lynx_view);
                 (self.lynx_api.windowless_renderer_release)(windowless_renderer);
             }
+            drop(retained_view_resources);
             return Err(Error::new(
                 Status::HostError,
                 "lynx_view_register_native_renderer_host failed",
             ));
         };
 
-        let api = unsafe { RendererApi::from_get_api(self.lynx_api.renderer_get_api) }?;
+        let api = match unsafe { RendererApi::from_get_api(self.lynx_api.renderer_get_api) } {
+            Ok(api) => api,
+            Err(err) => {
+                unsafe {
+                    let _ =
+                        (self.lynx_api.view_unregister_native_renderer_host)(lynx_view, host_token);
+                    (self.lynx_api.view_release)(lynx_view);
+                    (self.lynx_api.windowless_renderer_release)(windowless_renderer);
+                }
+                drop(retained_view_resources);
+                return Err(err);
+            }
+        };
         let mut host = Host::from_api(api, host_id_token);
         if let Err(err) = host.mount_erased(page) {
             drop(host);
@@ -1656,6 +1686,7 @@ impl WindowsDesktopApp {
                 (self.lynx_api.view_release)(lynx_view);
                 (self.lynx_api.windowless_renderer_release)(windowless_renderer);
             }
+            drop(retained_view_resources);
             return Err(err);
         }
 
@@ -1673,6 +1704,7 @@ impl WindowsDesktopApp {
                 lynx_view,
                 host_token,
                 host: Some(host),
+                retained_view_resources,
                 on_close: config.on_close,
                 background_rgb,
                 scale,

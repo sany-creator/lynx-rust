@@ -1,0 +1,27 @@
+[package]
+name = "lynx-native-view-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lynx-native-view-demo"
+path = "src/main.rs"
+
+[[test]]
+name = "e2e_macos_host"
+path = "tests/e2e_macos_host.rs"
+harness = false
+
+[dependencies]
+lynx-renderer.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lynx-host.workspace = true
+lynx-native-view.workspace = true
+lynx-wasm.workspace = true

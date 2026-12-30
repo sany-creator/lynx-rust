@@ -35,6 +35,8 @@
 //! Custom [`HostBackend`] implementations own their own window visibility policy. Platform notes
 //! and capability details are also in `crates/lynx-host/README.md`.
 
+use std::any::Any;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -502,6 +504,60 @@ pub enum WindowInput {
     FocusLost,
 }
 
+/// Type-erased resource retained until its desktop `LynxView` has been released.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) type RetainedViewResource = Box<dyn Any + Send + 'static>;
+
+/// Callback invoked on desktop Clay backends immediately before `lynx_view_create`.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub type LynxViewConfigurator =
+    Arc<dyn Fn(&mut LynxViewBuilder<'_>) -> Result<(), Error> + Send + Sync>;
+
+/// Borrowed handle to a native `lynx_view_builder_t` passed to [`WindowConfig::configure_lynx_view`].
+///
+/// Valid strictly for the duration of the configurator callback (immediately before
+/// `lynx_view_create`). Extension crates (such as `lynx-native-view`) implement extension traits
+/// on this type to register host-side Clay capabilities without expanding `lynx-host`.
+///
+/// LynxEngine is statically linked into the desktop host binary, and any resource passed to
+/// [`Self::retain_until_view_destroyed`] is kept alive until after `lynx_view_release` completes
+/// (or dropped immediately if configuration or view creation fails).
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub struct LynxViewBuilder<'a> {
+    raw: *mut c_void,
+    retained: &'a mut Vec<RetainedViewResource>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl<'a> LynxViewBuilder<'a> {
+    /// Constructs a [`LynxViewBuilder`] from raw components.
+    ///
+    /// Intended for custom desktop backends and extension-crate unit tests.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must be a valid `lynx_view_builder_t*` for the duration `'a`.
+    pub unsafe fn from_raw_parts(
+        raw: *mut c_void,
+        retained: &'a mut Vec<Box<dyn Any + Send + 'static>>,
+    ) -> Self {
+        Self { raw, retained }
+    }
+
+    /// Returns the raw `lynx_view_builder_t*` pointer, valid for the duration of the callback.
+    pub fn as_raw(&self) -> *mut c_void {
+        self.raw
+    }
+
+    /// Retains `value` until after the associated `LynxView` has been released.
+    ///
+    /// If the configurator returns an error or `lynx_view_create` fails, all retained values are
+    /// dropped before opening returns.
+    pub fn retain_until_view_destroyed<T: Send + 'static>(&mut self, value: T) {
+        self.retained.push(Box::new(value));
+    }
+}
+
 /// Cross-platform window / activity configuration for [`HostApp::open`].
 #[derive(Clone)]
 pub struct WindowConfig {
@@ -512,6 +568,9 @@ pub struct WindowConfig {
     /// Observes input on the event loop thread without consuming renderer events.
     #[cfg(target_os = "linux")]
     pub on_input: Option<Arc<dyn Fn(WindowInput) + Send + Sync>>,
+    /// Optional desktop Clay builder hook invoked immediately before `lynx_view_create`.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    pub configure_lynx_view: Option<LynxViewConfigurator>,
     pub title: String,
     pub width: f64,
     pub height: f64,
@@ -544,6 +603,8 @@ impl std::fmt::Debug for WindowConfig {
         let mut config = f.debug_struct("WindowConfig");
         #[cfg(target_os = "linux")]
         config.field("target_fps", &self.target_fps);
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        config.field("configure_lynx_view", &self.configure_lynx_view.is_some());
         config
             .field("title", &self.title)
             .field("width", &self.width)
@@ -570,6 +631,8 @@ impl Default for WindowConfig {
             target_fps: None,
             #[cfg(target_os = "linux")]
             on_input: None,
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+            configure_lynx_view: None,
             width: 460.0,
             height: 760.0,
             min_size: None,
@@ -640,6 +703,26 @@ impl WindowConfig {
 
     pub fn with_on_close(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_close = Some(Arc::new(callback));
+        self
+    }
+
+    /// Registers a desktop Clay builder hook invoked immediately before `lynx_view_create`.
+    ///
+    /// Calling this method multiple times composes hooks in registration order; if an earlier hook
+    /// returns an error, later hooks are skipped and window creation fails with that error.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    pub fn with_lynx_view_configurator<F>(mut self, configurator: F) -> Self
+    where
+        F: Fn(&mut LynxViewBuilder<'_>) -> Result<(), Error> + Send + Sync + 'static,
+    {
+        let next: LynxViewConfigurator = Arc::new(configurator);
+        self.configure_lynx_view = match self.configure_lynx_view.take() {
+            Some(prev) => Some(Arc::new(move |builder| {
+                prev(builder)?;
+                next(builder)
+            })),
+            None => Some(next),
+        };
         self
     }
 }
@@ -1359,5 +1442,78 @@ mod tests {
                 (handle.id(), "visible:true".to_owned()),
             ]
         );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn lynx_view_builder_composes_configurators_and_retains_resources() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let dropped = Arc::new(AtomicBool::new(false));
+
+        let order_a = Arc::clone(&order);
+        let dropped_a = Arc::clone(&dropped);
+        let order_b = Arc::clone(&order);
+
+        let config = WindowConfig::default()
+            .with_lynx_view_configurator(move |builder| {
+                assert!(!builder.as_raw().is_null());
+                builder.retain_until_view_destroyed(DropFlag(Arc::clone(&dropped_a)));
+                order_a.lock().unwrap().push("first");
+                Ok(())
+            })
+            .with_lynx_view_configurator(move |_builder| {
+                order_b.lock().unwrap().push("second");
+                Ok(())
+            });
+
+        let mut retained = Vec::new();
+        let mut fake_builder = 0u8;
+        {
+            let mut builder = unsafe {
+                LynxViewBuilder::from_raw_parts(
+                    (&mut fake_builder as *mut u8).cast(),
+                    &mut retained,
+                )
+            };
+            let configure = config.configure_lynx_view.as_ref().expect("configurator");
+            configure(&mut builder).expect("configure ok");
+        }
+
+        assert_eq!(*order.lock().unwrap(), vec!["first", "second"]);
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(retained);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn lynx_view_builder_short_circuits_on_configurator_error() {
+        let second_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_flag = Arc::clone(&second_ran);
+        let config = WindowConfig::default()
+            .with_lynx_view_configurator(|_| Err(Error::new(Status::InvalidArgument, "bad tag")))
+            .with_lynx_view_configurator(move |_| {
+                second_flag.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+
+        let mut retained = Vec::new();
+        let mut fake_builder = 0u8;
+        let mut builder = unsafe {
+            LynxViewBuilder::from_raw_parts((&mut fake_builder as *mut u8).cast(), &mut retained)
+        };
+        let err = (config.configure_lynx_view.as_ref().unwrap())(&mut builder)
+            .expect_err("first configurator should fail");
+        assert_eq!(err.status, Status::InvalidArgument);
+        assert!(!second_ran.load(Ordering::SeqCst));
     }
 }
