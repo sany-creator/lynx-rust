@@ -97,3 +97,77 @@ plus a consumer cleanup in `skia`), add one focused patch to each directory.
   the SDK tag and requires rebuilding/publishing the prebuilt SDK via
   `.github/workflows/build-lynx-sdk.yml` and pinning the new tag and checksums
   in `crates/lynx-build-support/src/sdk.rs`.
+
+## Changing a Patch: PR, SDK Release, and Merge Flow
+
+Follow this sequence when a PR changes `third_party/lynx` or any patch file:
+
+1. **Edit and verify the patch series**
+   - Apply the current series to the target checkout, make the change there,
+     regenerate the patch with `git format-patch --no-signature`, update
+     `series`, and update the directory's `README.md` status table.
+   - Keep the target checkout clean after exporting the patch (only ignored
+     build directories may remain).
+   - Run `./scripts/verify.sh`. It verifies patch application/reversion, the
+     pinned header copy, workspace tests, formatting, Clippy, and scripts.
+   - If the change affects engine behavior, build a local static SDK with
+     `./scripts/build-lynx-sdk.sh --platform macos|linux|windows` and point
+     `LYNX_STATIC_LIB` (or `LYNX_SDK_TAG` after populating the cache) at it.
+     `verify.sh` only prints a note when `DEFAULT_SDK_TAG` trails the computed
+     patch tag; CI uses the computed tag and builds it from source on a cache
+     miss.
+
+2. **Open the PR and let Verify run**
+   - `verify.yml` runs on every PR. Each job computes the new tag with
+     `./scripts/lynx-sdk-tag.sh --tag`; `.github/actions/static-sdk` restores
+     `lynx-static-sdk-v1-<os>-<arch>-<tag>` from Actions cache and, on a cache
+     miss, builds the real static SDK from source on that platform and saves it.
+   - The first run for a new tag is therefore much slower than a normal Rust PR.
+   - `build-lynx-sdk.yml` does not run on `pull_request`; it runs on pushes to
+     `main` (path-filtered) or via `workflow_dispatch`.
+
+3. **Publish the new SDK tag and pin it in the same PR (recommended)**
+   - Dispatch the release build from the PR branch:
+     ```bash
+     gh workflow run build-lynx-sdk.yml \
+       --repo sany-creator/lynx-rust \
+       --ref <pr-branch> \
+       -f platform=all
+     ```
+   - Wait for all build jobs and the publish job to succeed. The release
+     contains the 5 static desktop archives, 5 host `lynx-cssc` archives, the
+     Android AAR, and `SHA256SUMS.txt`.
+   - Download `SHA256SUMS.txt` and update
+     `crates/lynx-build-support/src/sdk.rs`:
+     - `DEFAULT_SDK_TAG` to the new tag;
+     - the 5 static desktop `pinned_sha256` values;
+     - the 5 host `lynx-cssc` `pinned_sha256` values;
+     - the Android AAR `pinned_sha256` value.
+   - Commit and push the pin to the same PR. The tag is unchanged, so Verify
+     can reuse the cache created by step 2.
+
+4. **Merge**
+   - Confirm all Verify jobs are green, the PR is mergeable/clean, and any
+     Public API change has explicit maintainer approval per
+     `docs/architecture.md#public-api-review`.
+   - Merge using the repository's normal merge-commit style.
+   - After merge, the push to `main` triggers `build-lynx-sdk.yml` again; the
+     `plan` job detects that all assets for this tag already exist and skips
+     rebuilding them. Use `force_rebuild=true` only when intentionally
+     republishing a tag.
+
+5. **Publish crates (when releasing a version)**
+   - Update the workspace version in the root `Cargo.toml`; pushing a matching
+     `vX.Y.Z` tag triggers `publish-crates.yml`.
+   - That workflow verifies the tag equals the workspace version, verifies
+     `DEFAULT_SDK_TAG == ./scripts/lynx-sdk-tag.sh --tag`, fetches the pinned
+     static Linux SDK and host `lynx-cssc`, and only then runs/publishes the
+     crates. It deliberately fails before the SDK pin is updated.
+
+If a patch PR must be merged before its SDK release is ready, merge it first and
+open a follow-up pin PR after the `main` build workflow publishes the tag.
+Until that follow-up lands, the default SDK tag remains the previous release and
+crate publication is blocked by the tag gate above.
+
+See `docs/static-linking.md` for the static SDK layout, manifest validation,
+cache/download details, and platform build notes.

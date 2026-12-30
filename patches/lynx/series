@@ -25,3 +25,4 @@
 0027-Support-native-renderer-only-builds-without-libquick.patch
 0028-Gate-unused-macOS-frameworks-and-napi_binding_jsc.patch
 0029-Add-static-library-targets.patch
+0030-Document-desktop-static-library-targets.patch

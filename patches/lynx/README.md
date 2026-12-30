@@ -37,6 +37,7 @@ patches and application order.
 | `0027-Support-native-renderer-only-builds-without-libquick.patch` | Feature | Wire `enable_native_renderer_only` into Android Gradle/`BuildConfig`/GN so `liblynx.so` builds and loads without `libquick.so`. | Depends on `0024` |
 | `0028-Gate-unused-macOS-frameworks-and-napi_binding_jsc.patch` | Build | Gate `CoreData`, `WebKit`, `JavaScriptCore`, and `napi_binding_jsc` in `platform/darwin/macos/BUILD.gn` behind `enable_lite_production` / `enable_napi_binding`. | Upstreamable |
 | `0029-Add-static-library-targets.patch` | Build | Add `complete_static_lib` targets on Linux, Windows, and macOS (`linux_static`, `windows_static`, `lynx_static_library`) for prebuilt static SDK artifacts. | Upstreamable |
+| `0030-Document-desktop-static-library-targets.patch` | Build | Document the Linux/macOS/Windows `complete_static_lib` targets and their final-link system library contract. | Depends on `0029` |
 
 Habitat dependency patches live in their own repository directories:
 [`../lynx-buildroot/`](../lynx-buildroot/README.md),
