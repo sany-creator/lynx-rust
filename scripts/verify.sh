@@ -163,6 +163,11 @@ verify_patch_series() {
 
 printf '==> Checking shell scripts\n'
 bash -n "${SCRIPTS[@]}"
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])' \
+    "$ROOT_DIR/scripts/collect-static-link-info.py"
+  python3 -m unittest discover -s "$ROOT_DIR/scripts/tests" -p 'test_*.py'
+fi
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -x -P SCRIPTDIR "${SCRIPTS[@]}"
 else

@@ -81,7 +81,7 @@ cargo run
 
 首次构建时，`lynx-host` 会自动下载与当前版本匹配的预编译 LynxEngine SDK，无需手动编译引擎。
 
-> **Windows：** `lynx-host` 通过同一套 SDK 解析逻辑加载 `lynx.dll` + `icudtl.dat`（`.deps/lynx-sdk/current/windows/`、`LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH` 或 `third_party/lynx/out/clay_windows/`）。如需在 Windows 本地构建引擎，请在 Git Bash 中运行 `./scripts/build-lynx-sdk.sh --platform windows`，并预先安装 Visual Studio 2022（含 Clang/LLVM 组件）和 Python。GUI 程序建议添加 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`（示例程序已添加），避免双击 exe 启动时弹出控制台黑框。
+> **Windows：** 桌面端 `lynx-host` 静态链接预编译 LynxEngine SDK（`lynx-sdk-static-windows-x64.tar.gz`）。如需在 Windows 本地构建引擎，请在 Git Bash 中运行 `./scripts/build-lynx-sdk.sh --platform windows`，并预先安装 Visual Studio 2022（含 Clang/LLVM 组件）和 Python。GUI 程序建议添加 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`（示例程序已添加），避免双击 exe 启动时弹出控制台黑框。
 
 ### 自定义窗口配置
 
@@ -143,6 +143,8 @@ git clone https://github.com/sany-creator/lynx-rust.git
 cd lynx-rust
 ```
 
+Linux 桌面端构建需要安装系统开发包（即使使用预编译静态 SDK 也需要链接）：`sudo apt install libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev`。
+
 运行桌面端示例（macOS / Linux / Windows）：
 
 ```bash
@@ -179,7 +181,7 @@ cargo run -p frame-rate -- 60 120
 
 ### 打包 macOS `.app`
 
-在 macOS 上，可以把任意使用 `lynx-host` 的 workspace 二进制打成自包含的 `.app`，自动把 `libLynx.dylib` 放入 `Contents/Frameworks`、`icudtl.dat` 放入 `Contents/Resources`：
+在 macOS 上，可以把任意使用 `lynx-host` 的 workspace 二进制打成自包含的 `.app`（LynxEngine 与 ICU 数据已经静态链接/内嵌进可执行文件）：
 
 ```bash
 cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator"
@@ -188,7 +190,7 @@ cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator
 cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" --run
 ```
 
-`cargo package-macos` 是 `cargo xtask package-macos` 的 Cargo alias（配置在 `.cargo/config.toml`）。默认使用 ad-hoc 签名，产物可复制到仓库外运行（`lynx-host` 的运行时加载会优先使用 `Contents/Frameworks` 与 `Contents/Resources`）。支持 `--output-dir`、`--dylib` / `--icu`、`--sign-identity`、`--skip-build`、`--skip-sign`，`--` 之后的参数会透传给 `cargo build`（例如 `-- --locked`）。完整选项见 `cargo package-macos --help`。
+`cargo package-macos` 是 `cargo xtask package-macos` 的 Cargo alias（配置在 `.cargo/config.toml`）。默认使用 ad-hoc 签名，产物可复制到仓库外运行；包内只有静态可执行文件（以及可选的 `AppIcon.icns`）。支持 `--output-dir`、`--sign-identity`、`--skip-build`、`--skip-sign`，`--` 之后的参数会透传给 `cargo build`（例如 `-- --locked`）。完整选项见 `cargo package-macos --help`。
 
 ## 实现思路简介
 

@@ -19,9 +19,9 @@
 //! handlers):
 //! - **macOS** (`Window` / `Dialog` / `Overlay`): the window stays at `alphaValue = 0` until the first
 //!   `OnFrameRasterized` frame-timing callback, which runs after the frame is committed to the
-//!   view's layer. There is no fixed startup timeout. If the loaded `libLynx.dylib` does not
-//!   export the frame-timing client bindings, the window is shown immediately. Native `Sheet`
-//!   windows use AppKit's `beginSheet` animation path and are not alpha-gated.
+//!   view's layer. There is no fixed startup timeout. The linked static SDK provides the
+//!   frame-timing client bindings. Native `Sheet` windows use AppKit's `beginSheet` animation
+//!   path and are not alpha-gated.
 //! - **Linux**: windows are created with `with_visible(false)`. `softbuffer` windows are revealed
 //!   after a complete software frame has been stored and presented into the hidden surface; EGL/GL
 //!   windows are revealed on the main thread after the first successful `on_gl_present`
@@ -43,6 +43,8 @@ use lynx_renderer::{Error, Handler, HostId, Mountable, Renderer, RendererApi, St
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod embedded_icu;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -530,8 +532,6 @@ pub struct WindowConfig {
     /// Optional ARGB background color (e.g. `0xFF1C191C`). Applied to Android `LynxView` and
     /// desktop windows where supported.
     pub background_color: Option<u32>,
-    /// Optional explicit path to `libLynx.dylib` (macOS), `liblynx.so` (Linux), or `lynx.dll` (Windows).
-    pub lynx_dylib_path: Option<PathBuf>,
     /// Optional explicit path to `icudtl.dat` (desktop).
     pub icu_data_path: Option<PathBuf>,
     /// Optional callback invoked when the window / activity is closed (e.g. macOS close button
@@ -556,7 +556,6 @@ impl std::fmt::Debug for WindowConfig {
             .field("focusable", &self.focusable)
             .field("presentation", &self.presentation)
             .field("background_color", &self.background_color)
-            .field("lynx_dylib_path", &self.lynx_dylib_path)
             .field("icu_data_path", &self.icu_data_path)
             .field("on_close", &self.on_close.is_some())
             .finish()
@@ -581,7 +580,6 @@ impl Default for WindowConfig {
             focusable: true,
             presentation: WindowPresentation::Window,
             background_color: None,
-            lynx_dylib_path: None,
             icu_data_path: None,
             on_close: None,
         }

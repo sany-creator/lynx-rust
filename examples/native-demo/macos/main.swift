@@ -45,6 +45,9 @@ final class DemoAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         lynx_view_builder_set_frame(builder, &x, &y, &w, &h)
         lynx_view_builder_set_parent(builder, Unmanaged.passUnretained(contentView).toOpaque())
         lynx_view_builder_set_enable_js_runtime(builder, false)
+        if let icuPath = Bundle.main.path(forResource: "icudtl", ofType: "dat") {
+            icuPath.withCString { lynx_view_builder_set_icu_data_path(builder, $0) }
+        }
 
         let view = lynx_view_create(builder, nil)
         lynx_view_builder_release(builder)

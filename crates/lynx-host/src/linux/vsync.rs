@@ -1,4 +1,4 @@
-use super::{EventLoopProxy, LinuxEvent, LynxDylib, LynxViewBuilderOpaque, monotonic_now_nanos};
+use super::{EventLoopProxy, LinuxEvent, LynxViewBuilderOpaque, monotonic_now_nanos};
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -17,18 +17,26 @@ struct Api {
 
 static API: OnceLock<Api> = OnceLock::new();
 
-pub(super) fn load(handle: *mut c_void) -> Option<()> {
-    // As with the renderer callbacks, the SDK stays loaded for the process lifetime.
-    let api = unsafe {
-        Api {
-            create: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_create_with_finalizer")?,
-            data: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_get_user_data")?,
-            bind: LynxDylib::try_load_symbol(handle, "lynx_vsync_monitor_bind_request_vsync_func")?,
-            set: LynxDylib::try_load_symbol(handle, "lynx_view_builder_set_custom_vsync_monitor")?,
-        }
-    };
-    let _ = API.set(api);
-    Some(())
+pub(super) fn load() {
+    unsafe extern "C" {
+        fn lynx_vsync_monitor_create_with_finalizer(
+            user_data: *mut c_void,
+            finalizer: Finalizer,
+        ) -> Monitor;
+        fn lynx_vsync_monitor_get_user_data(monitor: Monitor) -> *mut c_void;
+        fn lynx_vsync_monitor_bind_request_vsync_func(monitor: Monitor, request: RequestFn);
+        fn lynx_view_builder_set_custom_vsync_monitor(
+            builder: *mut LynxViewBuilderOpaque,
+            monitor: Monitor,
+        );
+    }
+
+    let _ = API.set(Api {
+        create: lynx_vsync_monitor_create_with_finalizer,
+        data: lynx_vsync_monitor_get_user_data,
+        bind: lynx_vsync_monitor_bind_request_vsync_func,
+        set: lynx_view_builder_set_custom_vsync_monitor,
+    });
 }
 
 struct Context {

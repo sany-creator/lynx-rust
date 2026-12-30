@@ -6,8 +6,41 @@ Windows) and Android `LynxView`
 hosting behind one API (`HostApp`, `WindowHandle`, `Host`, `HostBackend`,
 `HostCapabilities`, `WindowConfig`, `WindowPresentation`).
 
-Linux builds require libxkbcommon development files (`libxkbcommon-dev`
-on Debian and Ubuntu), including when using the prebuilt Lynx SDK.
+Linux builds require libxkbcommon plus epoxy/fontconfig/freetype development
+files (`sudo apt install libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev`
+on Debian and Ubuntu), including when using the prebuilt static Lynx SDK.
+
+## Static LynxEngine linking (desktop)
+
+Desktop builds (macOS, Linux, Windows) link LynxEngine statically into the final
+binary and embed ICU data; there is no runtime shared-library loader and no
+dynamic desktop SDK distribution.
+
+```bash
+cargo build --release
+```
+
+- Resolution order: explicit `LYNX_STATIC_LIB` (an archive with sibling
+  `manifest.json` and `icudtl.dat`), otherwise the cached/downloaded static SDK
+  release asset. Both explicit paths and cached/downloaded slots require
+  `manifest.json` and `icudtl.dat`.
+- `LYNX_ICU_DATA_PATH` overrides the ICU data file; relative paths are resolved
+  against the build script working directory and a missing explicit path is an
+  error. When omitted, `icudtl.dat` next to the archive is embedded at compile
+  time and materialized into a per-user private temp directory at runtime.
+- `manifest.json` link directives are validated by `build.rs` (schema, target
+  identity, name safety, Windows CRT/C++ runtime pairing, bundled libraries).
+- Windows defaults to the `/MD` static SDK; `/MT` requires
+  `RUSTFLAGS="-C target-feature=+crt-static"` and a matching `/MT` manifest.
+- Release archives are stripped for size. To debug engine code, build an
+  unstripped/debug static SDK locally (GN `is_debug = true`, `symbol_level = 2`,
+  and no strip step), point `LYNX_STATIC_LIB` at it, and use lldb/gdb. C++
+  unwind tables are retained for crash diagnostics.
+- Windows static objects retain `__declspec(dllexport)` directives from the C
+  API, which is harmless for executables; linking `lynx-host` statically into a
+  downstream Windows DLL may expose those symbols from that DLL.
+- Design, manifest schema, link collection, debugging, and release pipeline
+  details are in [`docs/static-linking.md`](../../docs/static-linking.md).
 
 ## First-frame-direct presentation
 
@@ -18,10 +51,8 @@ window hidden until its first rendered frame has been produced and presented:
 - **macOS** — `Window`, `Overlay` and `Dialog` windows stay at `alphaValue = 0` until the first
   `OnFrameRasterized` frame-timing callback, which fires after the frame has been
   committed to the view's layer. There is no fixed startup timeout, so a slow cold start
-  still waits for the complete first frame instead of revealing early. When the loaded
-  `libLynx.dylib` does not export the frame-timing client bindings, the window falls back
-  to being shown immediately. Native `Sheet` windows use AppKit's `beginSheet` animation
-  path and are not alpha-gated.
+  still waits for the complete first frame instead of revealing early. Native `Sheet`
+  windows use AppKit's `beginSheet` animation path and are not alpha-gated.
 - **Linux** — windows are created with `with_visible(false)`. `softbuffer` windows are
   revealed only after a complete software frame has been stored and presented into the
   hidden surface; the host presents once more after mapping and requests a redraw so the
@@ -49,7 +80,7 @@ at runtime.
 
 | Platform | Capabilities |
 | --- | --- |
-| macOS | `OVERLAY`, `NON_ACTIVATING`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, plus `SNAPSHOT` when `libLynx.dylib` exports `lynx_view_take_snapshot` |
+| macOS | `OVERLAY`, `NON_ACTIVATING`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW`, `SNAPSHOT` |
 | Linux | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW`, plus `TRANSPARENT` for ordinary windows when EGL is available. `OVERLAY` and `NON_ACTIVATING` require `zwlr_layer_shell_v1` and either EGL or `wl_shm`. Both overlay renderers preserve alpha. |
 | Windows | `OVERLAY`, `NON_ACTIVATING`, `TRANSPARENT`, `WINDOW`, `DIALOG`, `SHEET`, `HEADLESS`, `MULTI_WINDOW` |
 | Android | `WINDOW`, `DIALOG`, `SHEET`, `MULTI_WINDOW` |

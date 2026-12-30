@@ -1,0 +1,67 @@
+From 79a2868df512468a26ce3c524cd6501aff17021a Mon Sep 17 00:00:00 2001
+From: ykai <me@ykai.cc>
+Date: Tue, 29 Dec 2026 10:36:30 +0800
+Subject: [PATCH] Add static library targets for desktop LynxEngine builds
+
+Expose complete_static_lib targets for Linux, Windows, and macOS so prebuilt static SDK artifacts can be produced from the same dependency graph as the shared libraries. Platform consumers still supply system libraries and frameworks at final link time.
+---
+ platform/darwin/macos/BUILD.gn | 12 ++++++++++++
+ platform/linux/BUILD.gn        |  9 +++++++++
+ platform/windows/BUILD.gn      | 10 ++++++++++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/platform/darwin/macos/BUILD.gn b/platform/darwin/macos/BUILD.gn
+index 060fb69..b552da8 100644
+--- a/platform/darwin/macos/BUILD.gn
++++ b/platform/darwin/macos/BUILD.gn
+@@ -120,3 +120,15 @@ action("package_sdk") {
+     ":lynx_shared_library",
+   ]
+ }
++
++static_library("lynx_static_library") {
++  output_name = "Lynx"
++  complete_static_lib = true
++  deps = [ ":lynx_common_deps" ]
++  if (jsengine_type == "v8") {
++    deps += [ "../../../third_party/NativeScript:NativeScript" ]
++  }
++  if (use_flutter_cxx) {
++    deps += [ "//third_party/libcxx" ]
++  }
++}
+diff --git a/platform/linux/BUILD.gn b/platform/linux/BUILD.gn
+index a905e5f..9ce3982 100644
+--- a/platform/linux/BUILD.gn
++++ b/platform/linux/BUILD.gn
+@@ -79,3 +79,12 @@ action("package_sdk") {
+     ":lynx_core",
+   ]
+ }
++
++static_library("linux_static") {
++  output_name = "Lynx"
++  complete_static_lib = true
++  deps = [ ":lynx_linux_group" ]
++  if (use_flutter_cxx) {
++    deps += [ "//third_party/libcxx" ]
++  }
++}
+diff --git a/platform/windows/BUILD.gn b/platform/windows/BUILD.gn
+index 1cd46cf..f3fd275 100644
+--- a/platform/windows/BUILD.gn
++++ b/platform/windows/BUILD.gn
+@@ -79,3 +79,13 @@ action("package_sdk") {
+     ":windows",
+   ]
+ }
++
++static_library("windows_static") {
++  output_name = "Lynx"
++  complete_static_lib = true
++  public_configs = [ ":win_v8_config" ]
++  deps = [ ":lynx_windows_group" ]
++  if (use_flutter_cxx) {
++    deps += [ "//third_party/libcxx" ]
++  }
++}

@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# Builds and stages prebuilt Lynx SDK runtime artifacts for macOS (Clay), Linux (Clay),
-# Windows (Clay, via Git Bash), and/or Android.
+# Builds and stages prebuilt Lynx SDK artifacts: static desktop SDKs for macOS, Linux, and
+# Windows (the shared-library targets are still built internally as manifest/probe sources), plus
+# the Android AAR and host `lynx-cssc` compiler.
 # Shared by GitHub Actions (`.github/workflows/build-lynx-sdk.yml`) and local developers
 # who modify `third_party/lynx` or `patches/lynx/`.
 #
 # Output layout:
-#   .deps/lynx-sdk/<TAG>/macos/{libLynx.dylib,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/linux/{liblynx.so,icudtl.dat,manifest.json}
-#   .deps/lynx-sdk/<TAG>/windows/{lynx.dll,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/macos-static/{libLynx.a,libc++.a,icudtl.dat,manifest.json}      (arm64)
+#   .deps/lynx-sdk/<TAG>/macos-x86_64-static/{libLynx.a,libc++.a,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/linux-static/{libLynx.a,icudtl.dat,manifest.json}              (x86_64)
+#   .deps/lynx-sdk/<TAG>/linux-arm64-static/{libLynx.a,icudtl.dat,manifest.json}
+#   .deps/lynx-sdk/<TAG>/windows-static/{Lynx.lib,icudtl.dat,manifest.json}
 #   .deps/lynx-sdk/<TAG>/android/{maven/...,jniLibs/arm64-v8a/,manifest.json}
 #   .deps/lynx-sdk/<TAG>/host-<os>-<arch>/{lynx-cssc[.exe],manifest.json}
 #   .deps/lynx-sdk/current -> <TAG>
 #
 # Optional `--package <dir>` also emits release tarballs:
-#   <dir>/lynx-sdk-macos-arm64.tar.gz
-#   <dir>/lynx-sdk-linux-x86_64.tar.gz
-#   <dir>/lynx-sdk-windows-x64.tar.gz
+#   <dir>/lynx-sdk-static-macos-arm64.tar.gz
+#   <dir>/lynx-sdk-static-macos-x86_64.tar.gz
+#   <dir>/lynx-sdk-static-linux-x86_64.tar.gz
+#   <dir>/lynx-sdk-static-linux-arm64.tar.gz
+#   <dir>/lynx-sdk-static-windows-x64.tar.gz
 #   <dir>/lynx-sdk-android-arm64.tar.gz
 #   <dir>/lynx-cssc-macos-arm64.tar.gz
+#   <dir>/lynx-cssc-macos-x86_64.tar.gz
 #   <dir>/lynx-cssc-linux-x86_64.tar.gz
+#   <dir>/lynx-cssc-linux-arm64.tar.gz
 #   <dir>/lynx-cssc-windows-x64.tar.gz
 
 set -euo pipefail
@@ -91,6 +98,10 @@ apply_patch_series() {
   local series_name="$1"
   local target_dir="$2"
   local series="$ROOT_DIR/patches/$series_name/series"
+  if [[ "${LYNX_SDK_SKIP_PATCH_APPLY:-0}" == "1" ]]; then
+    printf '==> Skipping patches/%s/series (LYNX_SDK_SKIP_PATCH_APPLY=1)\n' "$series_name"
+    return 0
+  fi
   printf '==> Ensuring patches/%s/series are applied to %s\n' "$series_name" "$target_dir"
   while IFS= read -r patch_name || [[ -n "$patch_name" ]]; do
     patch_name="${patch_name#"${patch_name%%[![:space:]]*}"}"
@@ -209,12 +220,101 @@ write_manifest() {
 EOF
 }
 
+collect_static_link_info() {
+  local platform="$1"
+  local arch="$2"
+  local manifest="$3"
+  local target_ninja="$4"
+  local engine="$5"
+  local static_archive="$6"
+  local dynamic_lib="$7"
+  local crt_mode="${8:-md}"
+  local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
+  local -a args=(
+    --platform "$platform"
+    --arch "$arch"
+    --manifest "$manifest"
+    --target-ninja "$target_ninja"
+    --engine "$engine"
+    --static-archive "$static_archive"
+    --llvm-bin "$llvm_bin"
+  )
+  if [[ -n "$dynamic_lib" ]]; then
+    args+=(--dynamic-lib "$dynamic_lib")
+  fi
+  if [[ "$platform" == "windows" ]]; then
+    args+=(--crt-mode "$crt_mode")
+  else
+    args+=(--probe)
+  fi
+  python3 "$ROOT_DIR/scripts/collect-static-link-info.py" "${args[@]}"
+}
+
+find_llvm_gold_plugin() {
+  local clang="$LYNX_SOURCE_DIR/buildtools/llvm/bin/clang"
+  local major=""
+  local candidate
+  if [[ -x "$clang" ]]; then
+    major="$("$clang" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+  fi
+  local -a candidates=()
+  if [[ -n "$major" ]]; then
+    candidates+=("/usr/lib/llvm-$major/lib/LLVMgold.so")
+  fi
+  candidates+=(/usr/lib/llvm-*/lib/LLVMgold.so)
+  for candidate in "${candidates[@]}"; do
+    if [[ -f "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+static_slot_for_platform_id() {
+  case "$1" in
+    macos-arm64) printf 'macos-static\n' ;;
+    macos-x86_64) printf 'macos-x86_64-static\n' ;;
+    linux-x86_64) printf 'linux-static\n' ;;
+    linux-arm64) printf 'linux-arm64-static\n' ;;
+    windows-x64) printf 'windows-static\n' ;;
+    *)
+      printf 'Unsupported static SDK platform id: %s\n' "$1" >&2
+      return 1
+      ;;
+  esac
+}
+
+mac_deployment_target() {
+  local file="$LYNX_SOURCE_DIR/build/config/mac/mac_sdk.gni"
+  local value=""
+  if [[ -f "$file" ]]; then
+    value="$(awk -F'"' '/^[[:space:]]*mac_deployment_target[[:space:]]*=/{print $2; exit}' "$file")"
+  fi
+  printf '%s\n' "${value:-10.13.0}"
+}
+
+mac_effective_deployment_target() {
+  local arch="$1"
+  local requested="${2:-$(mac_deployment_target)}"
+  if [[ "$arch" == "arm64" ]]; then
+    # Apple Silicon macOS cannot target below 11.0; match the minos clang
+    # clamps into compiled Mach-O objects.
+    requested="$(awk -v v="$requested" 'BEGIN { split(v, p, "."); if ((p[1] + 0) < 11) print "11.0"; else print v }')"
+  fi
+  printf '%s\n' "$requested"
+}
+
 update_current_symlink() {
   mkdir -p -- "$ROOT_DIR/.deps/lynx-sdk"
-  if ! ln -sfn "$SDK_TAG" "$ROOT_DIR/.deps/lynx-sdk/current" 2>/dev/null; then
+  local link="$ROOT_DIR/.deps/lynx-sdk/current"
+  if [[ -d "$link" && ! -L "$link" ]]; then
+    rm -rf -- "$link"
+  fi
+  if ! (cd -- "$ROOT_DIR/.deps/lynx-sdk" && ln -sfn "$SDK_TAG" current) 2>/dev/null; then
     # Git Bash without symlink privileges falls back to a copied directory.
-    rm -rf -- "$ROOT_DIR/.deps/lynx-sdk/current"
-    cp -R -- "$STAGE_ROOT" "$ROOT_DIR/.deps/lynx-sdk/current"
+    rm -rf -- "$link"
+    cp -R -- "$STAGE_ROOT" "$link"
   fi
 }
 
@@ -235,7 +335,7 @@ stage_host_cssc() {
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
     local archive="$PACKAGE_DIR/lynx-cssc-${platform_id}.tar.gz"
-    tar -C "$dst" -czf "$archive" "$binary" manifest.json
+    COPYFILE_DISABLE=1 tar -C "$dst" -czf "$archive" "$binary" manifest.json
     printf '==> Packaged %s\n' "$archive"
   fi
 }
@@ -313,7 +413,9 @@ enable_lite = true
 enable_lite_production = true
 enable_embedder_lite = false
 enable_native_renderer_only = true
-enable_lto = true
+# Keep macOS objects native: ThinLTO bitcode produced by buildtools clang cannot
+# be reliably prelinked by the older Apple clang shipped on some CI runners.
+enable_lto = false
 enable_v8 = false
 enable_lepusng_worklet = false
 enable_napi_binding = false
@@ -347,6 +449,7 @@ EOF
     set -u
     gn gen out/clay_macos
     ninja -C out/clay_macos lynx_shared_library
+    ninja -C out/clay_macos lynx_static_library
   )
 
   printf '==> Building macOS host lynx-cssc\n'
@@ -368,23 +471,89 @@ EOF
   [[ -f "$dylib_src" ]] || { printf 'Missing %s\n' "$dylib_src" >&2; exit 1; }
   [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
 
-  local dst="$STAGE_ROOT/macos"
-  rm -rf -- "$dst"
-  mkdir -p -- "$dst"
-  cp -- "$dylib_src" "$dst/libLynx.dylib"
-  strip -x "$dst/libLynx.dylib"
-  cp -- "$icu_src" "$dst/icudtl.dat"
-  write_manifest "$dst" "$platform_id"
   stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
+
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "$platform_id")"
+  local static_dst="$STAGE_ROOT/$static_slot"
+  rm -rf -- "$static_dst"
+  mkdir -p -- "$static_dst"
+  local static_archive_src="$out_dir/obj/platform/darwin/macos/libLynx.a"
+  [[ -f "$static_archive_src" ]] || {
+    printf 'Missing macOS static archive: %s\n' "$static_archive_src" >&2
+    exit 1
+  }
+  local tool
+  for tool in strip ar lipo ld; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Missing required macOS tool: %s\n' "$tool" >&2
+      exit 1
+    }
+  done
+  local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
+  local roots_file="$out_dir/static-roots.txt"
+  "$llvm_bin/llvm-nm" -g --defined-only "$static_archive_src" 2>/dev/null |
+    awk '$2 ~ /^[TDSBWV]$/ && $3 ~ /^_lynx_/ {print $3}' | sort -u >"$roots_file"
+  [[ -s "$roots_file" ]] || {
+    printf 'No _lynx_* roots found in %s\n' "$static_archive_src" >&2
+    exit 1
+  }
+  local target_arch="${platform_id#macos-}"
+  local sdk_path="${LYNX_MACOS_SDK_PATH:-$(xcrun --show-sdk-path)}"
+  local deployment_target
+  deployment_target="$(mac_effective_deployment_target "$target_arch" "${LYNX_MACOS_DEPLOYMENT_TARGET:-}")"
+  local sdk_version="${LYNX_MACOS_SDK_VERSION:-}"
+  if [[ -z "$sdk_version" ]] && ! sdk_version="$(xcrun --sdk "$sdk_path" --show-sdk-version 2>/dev/null)"; then
+    printf 'Failed to determine macOS SDK version via xcrun\n' >&2
+    exit 1
+  fi
+  [[ -n "$sdk_version" ]] || { printf 'Empty macOS SDK version\n' >&2; exit 1; }
+  local -a static_link_args=()
+  while IFS= read -r root; do
+    static_link_args+=("-u" "$root")
+  done <"$roots_file"
+  local prelinked_object="$out_dir/libLynx.static.o"
+  # Select only archive members reachable from the public API roots and merge
+  # native Mach-O objects without invoking Apple clang's LTO backend. Keeping
+  # GN objects native avoids LLVM bitcode version skew with older Xcode clang.
+  ld -r -arch "$target_arch" \
+    -platform_version macos "$deployment_target" "$sdk_version" \
+    -ObjC "${static_link_args[@]}" "$static_archive_src" -o "$prelinked_object"
+  strip -x "$prelinked_object"
+  ar rcs "$static_dst/libLynx.a" "$prelinked_object"
+  local libcxx_archive="$LYNX_SOURCE_DIR/buildtools/llvm/lib/libc++.a"
+  if [[ -f "$libcxx_archive" ]]; then
+    local libcxx_info
+    libcxx_info="$(lipo -info "$libcxx_archive" 2>&1)" || {
+      printf 'Failed to inspect %s: %s\n' "$libcxx_archive" "$libcxx_info" >&2
+      exit 1
+    }
+    if [[ "$libcxx_info" == *"Architectures in the fat file"* ]]; then
+      lipo -thin "$target_arch" "$libcxx_archive" -output "$static_dst/libc++.a"
+    else
+      lipo -verify_arch "$target_arch" "$libcxx_archive"
+      cp -- "$libcxx_archive" "$static_dst/libc++.a"
+    fi
+  else
+    printf 'Missing bundled libc++.a at %s\n' "$libcxx_archive" >&2
+    exit 1
+  fi
+  cp -- "$icu_src" "$static_dst/icudtl.dat"
+  write_manifest "$static_dst" "$platform_id"
+  SDKROOT="$sdk_path" LYNX_MACOS_DEPLOYMENT_TARGET="$deployment_target" \
+    collect_static_link_info \
+    macos "$target_arch" \
+    "$static_dst/manifest.json" \
+    "$out_dir/obj/platform/darwin/macos/lynx_shared_library.ninja" \
+    libLynx.a "$static_dst/libLynx.a" "$dylib_src"
   update_current_symlink
-
-  printf '==> Staged macOS SDK at %s\n' "$dst"
-
+  printf '==> Staged static macOS SDK at %s\n' "$static_dst"
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
-    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
-    tar -C "$dst" -czf "$archive" libLynx.dylib icudtl.dat manifest.json
-    printf '==> Packaged %s\n' "$archive"
+    local static_archive="$PACKAGE_DIR/lynx-sdk-static-${platform_id}.tar.gz"
+    COPYFILE_DISABLE=1 tar -C "$static_dst" -czf "$static_archive" \
+      libLynx.a libc++.a icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$static_archive"
   fi
 }
 
@@ -655,6 +824,7 @@ EOF
     set -u
     gn gen out/clay_linux --root-target=//platform/linux:linux
     ninja -C out/clay_linux platform/linux:linux
+    ninja -C out/clay_linux platform/linux:linux_static
   )
 
   printf '==> Building Linux host lynx-cssc\n'
@@ -674,25 +844,66 @@ EOF
   [[ -f "$lib_src" ]] || { printf 'Missing %s\n' "$lib_src" >&2; exit 1; }
   [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
 
-  local dst="$STAGE_ROOT/linux"
-  rm -rf -- "$dst"
-  mkdir -p -- "$dst"
-  cp -- "$lib_src" "$dst/liblynx.so"
-  if command -v strip >/dev/null 2>&1; then
-    strip --strip-unneeded -R .comment -R .note.gnu.gold-version "$dst/liblynx.so"
-  fi
-  cp -- "$icu_src" "$dst/icudtl.dat"
-  write_manifest "$dst" "$platform_id"
   stage_host_cssc "$platform_id" "$cssc_src" "lynx-cssc"
+
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "$platform_id")"
+  local static_dst="$STAGE_ROOT/$static_slot"
+  rm -rf -- "$static_dst"
+  mkdir -p -- "$static_dst"
+  local static_archive_src="$out_dir/obj/platform/linux/libLynx.a"
+  [[ -f "$static_archive_src" ]] || {
+    printf 'Missing Linux static archive: %s\n' "$static_archive_src" >&2
+    exit 1
+  }
+  local tool
+  for tool in ld strip ar; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf 'Missing required Linux tool: %s\n' "$tool" >&2
+      exit 1
+    }
+  done
+  local llvm_bin="$LYNX_SOURCE_DIR/buildtools/llvm/bin"
+  local roots_file="$out_dir/static-roots.txt"
+  "$llvm_bin/llvm-nm" -g --defined-only "$static_archive_src" 2>/dev/null |
+    awk '$2 ~ /^[TDSBWV]$/ && $3 ~ /^_?lynx_/ {print $3}' | sort -u >"$roots_file"
+  [[ -s "$roots_file" ]] || {
+    printf 'No lynx_* roots found in %s\n' "$static_archive_src" >&2
+    exit 1
+  }
+  local gold_plugin
+  gold_plugin="$(find_llvm_gold_plugin)" || {
+    printf 'LLVMgold plugin not found (install llvm-18-linker-tools on Linux CI)\n' >&2
+    exit 1
+  }
+  local -a root_args=()
+  while IFS= read -r root; do
+    root_args+=(-u "$root")
+  done <"$roots_file"
+  local native_object="$out_dir/libLynx.static.o"
+  local stripped_object="$out_dir/libLynx.static.strip.o"
+  ld -r --gc-sections --gc-keep-exported \
+    --plugin "$gold_plugin" \
+    -plugin-opt=O2 \
+    -plugin-opt=-function-sections -plugin-opt=-data-sections \
+    "${root_args[@]}" "$static_archive_src" -o "$native_object"
+  strip --strip-unneeded -R .comment -o "$stripped_object" "$native_object"
+  ar rcs "$static_dst/libLynx.a" "$stripped_object"
+  cp -- "$icu_src" "$static_dst/icudtl.dat"
+  write_manifest "$static_dst" "$platform_id"
+  collect_static_link_info \
+    linux "${platform_id#linux-}" \
+    "$static_dst/manifest.json" \
+    "$out_dir/obj/platform/linux/linux.ninja" \
+    libLynx.a "$static_dst/libLynx.a" "$lib_src"
   update_current_symlink
-
-  printf '==> Staged Linux SDK at %s\n' "$dst"
-
+  printf '==> Staged static Linux SDK at %s\n' "$static_dst"
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
-    local archive="$PACKAGE_DIR/lynx-sdk-${platform_id}.tar.gz"
-    tar -C "$dst" -czf "$archive" liblynx.so icudtl.dat manifest.json
-    printf '==> Packaged %s\n' "$archive"
+    local static_archive="$PACKAGE_DIR/lynx-sdk-static-${platform_id}.tar.gz"
+    tar -C "$static_dst" -czf "$static_archive" \
+      libLynx.a icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$static_archive"
   fi
 }
 
@@ -785,6 +996,14 @@ GNARGS
   [[ -x "$gn_exe" || -f "$gn_exe" ]] || { printf 'Missing Windows GN at %s\n' "$gn_exe" >&2; exit 1; }
   [[ -x "$ninja_exe" || -f "$ninja_exe" ]] || { printf 'Missing Windows Ninja at %s\n' "$ninja_exe" >&2; exit 1; }
 
+  local static_out_dir="$LYNX_SOURCE_DIR/out/clay_windows_static"
+  mkdir -p -- "$static_out_dir"
+  cp -- "$out_dir/args.gn" "$static_out_dir/args.gn"
+  cat >>"$static_out_dir/args.gn" <<'EOF'
+windows_runtime_library_mode = "md"
+symbol_level = 0
+EOF
+
   printf '==> Building Windows Clay lynx.dll (windows-x64)\n'
   (
     cd -- "$LYNX_SOURCE_DIR"
@@ -794,6 +1013,8 @@ GNARGS
     set -u
     "$gn_exe" gen out/clay_windows --root-target=//platform/windows:windows
     "$ninja_exe" -C out/clay_windows platform/windows:windows
+    "$gn_exe" gen out/clay_windows_static --root-target=//platform/windows:windows
+    "$ninja_exe" -C out/clay_windows_static platform/windows:windows_static
   )
 
   printf '==> Building Windows host lynx-cssc.exe\n'
@@ -813,22 +1034,45 @@ GNARGS
   [[ -f "$dll_src" ]] || { printf 'Missing %s\n' "$dll_src" >&2; exit 1; }
   [[ -f "$icu_src" ]] || { printf 'Missing %s\n' "$icu_src" >&2; exit 1; }
 
-  local dst="$STAGE_ROOT/windows"
-  rm -rf -- "$dst"
-  mkdir -p -- "$dst"
-  cp -- "$dll_src" "$dst/lynx.dll"
-  cp -- "$icu_src" "$dst/icudtl.dat"
-  write_manifest "$dst" "windows-x64"
   stage_host_cssc "windows-x64" "$cssc_src" "lynx-cssc.exe"
+
+  local static_slot
+  static_slot="$(static_slot_for_platform_id "windows-x64")"
+  local static_dst="$STAGE_ROOT/$static_slot"
+  rm -rf -- "$static_dst"
+  mkdir -p -- "$static_dst"
+  local static_archive_src="$static_out_dir/obj/platform/windows/Lynx.lib"
+  [[ -f "$static_archive_src" ]] || {
+    printf 'Missing Windows static archive: %s\n' "$static_archive_src" >&2
+    exit 1
+  }
+  local objcopy_exe="$LYNX_SOURCE_DIR/buildtools/llvm/bin/llvm-objcopy.exe"
+  if [[ -x "$objcopy_exe" || -f "$objcopy_exe" ]]; then
+    "$objcopy_exe" --strip-debug --remove-section=.llvm_addrsig \
+      "$static_archive_src" "$static_dst/Lynx.lib"
+  else
+    printf 'Warning: %s not found; packaging unstripped %s\n' \
+      "$objcopy_exe" "$static_archive_src" >&2
+    cp -- "$static_archive_src" "$static_dst/Lynx.lib"
+  fi
+  cp -- "$icu_src" "$static_dst/icudtl.dat"
+  write_manifest "$static_dst" "windows-x64"
+  # The static target itself has no link step/Ninja link variables; the
+  # matching dynamic target's generated Ninja file carries the resolved system
+  # import libraries, and parse_windows overrides CRT metadata to /MD.
+  collect_static_link_info \
+    windows x64 \
+    "$static_dst/manifest.json" \
+    "$out_dir/obj/platform/windows/windows.ninja" \
+    Lynx.lib "$static_dst/Lynx.lib" "$dll_src" md
   update_current_symlink
-
-  printf '==> Staged Windows SDK at %s\n' "$dst"
-
+  printf '==> Staged static Windows SDK at %s\n' "$static_dst"
   if [[ -n "$PACKAGE_DIR" ]]; then
     mkdir -p -- "$PACKAGE_DIR"
-    local archive="$PACKAGE_DIR/lynx-sdk-windows-x64.tar.gz"
-    tar -C "$dst" -czf "$archive" lynx.dll icudtl.dat manifest.json
-    printf '==> Packaged %s\n' "$archive"
+    local static_archive="$PACKAGE_DIR/lynx-sdk-static-windows-x64.tar.gz"
+    tar -C "$static_dst" -czf "$static_archive" \
+      Lynx.lib icudtl.dat manifest.json
+    printf '==> Packaged %s\n' "$static_archive"
   fi
 }
 

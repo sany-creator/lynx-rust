@@ -1,0 +1,104 @@
+name: Static desktop SDK cache
+description: Restore or build (from source) the static desktop Lynx SDK for the computed SDK tag
+
+inputs:
+  tag:
+    description: Computed SDK tag (from scripts/lynx-sdk-tag.sh --tag)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore static SDK cache
+      id: cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .deps/lynx-sdk/${{ inputs.tag }}
+        key: lynx-static-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tag }}
+
+    - name: Initialize third_party/lynx submodule
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git submodule update --init --force --depth 1 third_party/lynx
+        for repo in third_party/lynx third_party/lynx/build third_party/lynx/third_party/skia third_party/lynx/third_party/freetype2; do
+          if git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            git -C "$repo" reset --hard HEAD
+            git -C "$repo" clean -fd
+          fi
+        done
+
+    - name: Install Node.js and pnpm dependencies
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version-file: .nvmrc
+
+    - name: Enable pnpm
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: corepack enable || npm install -g pnpm
+
+    - name: Install Linux linker tools
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y llvm-18-linker-tools gperf
+
+    - name: Install Lynx Python dependencies (Unix)
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        rm -rf "$RUNNER_TEMP/lynx-venv"
+        /usr/bin/python3 -m venv "$RUNNER_TEMP/lynx-venv"
+        "$RUNNER_TEMP/lynx-venv/bin/pip" install -r third_party/lynx/tools/vpython_tools/requirements.txt
+        echo "$RUNNER_TEMP/lynx-venv/bin" >> "$GITHUB_PATH"
+
+    - name: Install Lynx Python dependencies (Windows)
+      if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: bash
+      run: |
+        python -m venv "$RUNNER_TEMP/lynx-venv"
+        "$RUNNER_TEMP/lynx-venv/Scripts/python.exe" -m pip install -r third_party/lynx/tools/vpython_tools/requirements.txt
+        # GN build files invoke `python3`; provide a venv shim so scripts use the same interpreter.
+        cp "$RUNNER_TEMP/lynx-venv/Scripts/python.exe" "$RUNNER_TEMP/lynx-venv/Scripts/python3.exe"
+        echo "$RUNNER_TEMP/lynx-venv/Scripts" >> "$GITHUB_PATH"
+
+    - name: Build static desktop SDK
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == "Linux" ]]; then
+          ./scripts/build-lynx-sdk.sh --platform linux
+        elif [[ "$RUNNER_OS" == "macOS" ]]; then
+          rm -rf third_party/lynx/out/clay_macos third_party/lynx/out/lynx-cssc
+          LYNX_MACOS_TARGET_CPU=arm64 ./scripts/build-lynx-sdk.sh --platform macos
+          rm -rf third_party/lynx/out/clay_macos third_party/lynx/out/lynx-cssc
+          LYNX_SDK_SKIP_PATCH_APPLY=1 LYNX_MACOS_TARGET_CPU=x64 ./scripts/build-lynx-sdk.sh --platform macos --skip-sync
+        elif [[ "$RUNNER_OS" == "Windows" ]]; then
+          ./scripts/build-lynx-sdk.sh --platform windows
+        else
+          printf 'Unsupported runner OS: %s\n' "$RUNNER_OS" >&2
+          exit 1
+        fi
+
+    - name: Save static SDK cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .deps/lynx-sdk/${{ inputs.tag }}
+        key: lynx-static-sdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tag }}
+
+    - name: Restore clean third_party/lynx state and free build outputs
+      if: always() && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        for repo in third_party/lynx third_party/lynx/build third_party/lynx/third_party/skia third_party/lynx/third_party/freetype2; do
+          if git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            git -C "$repo" reset --hard HEAD
+            git -C "$repo" clean -fd
+          fi
+        done
+        rm -rf third_party/lynx/out

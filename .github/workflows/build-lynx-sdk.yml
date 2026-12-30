@@ -16,6 +16,7 @@ on:
       - patches/freetype2/series
       - patches/freetype2/*.patch
       - scripts/build-lynx-sdk.sh
+      - scripts/collect-static-link-info.py
       - scripts/lynx-sdk-tag.sh
       - scripts/prepare-hab.sh
       - android/hab.lock
@@ -114,23 +115,23 @@ jobs:
           fi
 
           if [[ "$FORCE_REBUILD" != "true" ]]; then
-            if grep -qx 'lynx-sdk-macos-arm64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-macos-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-arm64.tar.gz' <<<"$existing_assets"; then
               want_macos=false
             fi
-            if grep -qx 'lynx-sdk-macos-x86_64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-macos-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-macos-x86_64.tar.gz' <<<"$existing_assets"; then
               want_macos_x86_64=false
             fi
-            if grep -qx 'lynx-sdk-linux-x86_64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-linux-x86_64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-x86_64.tar.gz' <<<"$existing_assets"; then
               want_linux=false
             fi
-            if grep -qx 'lynx-sdk-linux-arm64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-linux-arm64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-linux-arm64.tar.gz' <<<"$existing_assets"; then
               want_linux_arm64=false
             fi
-            if grep -qx 'lynx-sdk-windows-x64.tar.gz' <<<"$existing_assets" &&
+            if grep -qx 'lynx-sdk-static-windows-x64.tar.gz' <<<"$existing_assets" &&
                 grep -qx 'lynx-cssc-windows-x64.tar.gz' <<<"$existing_assets"; then
               want_windows=false
             fi
@@ -193,7 +194,7 @@ jobs:
         with:
           name: lynx-sdk-macos-arm64
           path: |
-            dist/lynx-sdk-macos-arm64.tar.gz
+            dist/lynx-sdk-static-macos-arm64.tar.gz
             dist/lynx-cssc-macos-arm64.tar.gz
           retention-days: 1
 
@@ -243,7 +244,7 @@ jobs:
         with:
           name: lynx-sdk-macos-x86_64
           path: |
-            dist/lynx-sdk-macos-x86_64.tar.gz
+            dist/lynx-sdk-static-macos-x86_64.tar.gz
             dist/lynx-cssc-macos-x86_64.tar.gz
           retention-days: 1
 
@@ -275,7 +276,7 @@ jobs:
         run: git submodule update --init --depth 1 third_party/lynx
 
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev llvm-18-linker-tools
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -301,7 +302,7 @@ jobs:
         with:
           name: lynx-sdk-linux-x86_64
           path: |
-            dist/lynx-sdk-linux-x86_64.tar.gz
+            dist/lynx-sdk-static-linux-x86_64.tar.gz
             dist/lynx-cssc-linux-x86_64.tar.gz
           retention-days: 1
 
@@ -321,7 +322,7 @@ jobs:
         run: git submodule update --init --depth 1 third_party/lynx
 
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev gperf
+        run: sudo apt-get update && sudo apt-get install -y libepoxy-dev libfontconfig1-dev gperf llvm-18-linker-tools
 
       - name: Install Node.js and pnpm
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -347,7 +348,7 @@ jobs:
         with:
           name: lynx-sdk-linux-arm64
           path: |
-            dist/lynx-sdk-linux-arm64.tar.gz
+            dist/lynx-sdk-static-linux-arm64.tar.gz
             dist/lynx-cssc-linux-arm64.tar.gz
           retention-days: 1
 
@@ -404,7 +405,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build_windows == 'true'
     runs-on: windows-2022
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2022"
@@ -444,12 +445,27 @@ jobs:
         shell: bash
         run: ./scripts/build-lynx-sdk.sh --platform windows --package dist
 
+      - name: Install Rust for static link smoke test
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+
+      - name: Smoke-link Windows static demo
+        shell: bash
+        env:
+          CI: "true"
+        run: |
+          export LYNX_SDK_TAG="$(./scripts/lynx-sdk-tag.sh --tag)"
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            -p lynx-window-modal-demo
+
       - name: Upload Windows SDK archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lynx-sdk-windows-x64
           path: |
-            dist/lynx-sdk-windows-x64.tar.gz
+            dist/lynx-sdk-static-windows-x64.tar.gz
             dist/lynx-cssc-windows-x64.tar.gz
           retention-days: 1
 
@@ -481,15 +497,15 @@ jobs:
           set -euo pipefail
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             for asset in \
-              lynx-sdk-macos-arm64.tar.gz \
+              lynx-sdk-static-macos-arm64.tar.gz \
               lynx-cssc-macos-arm64.tar.gz \
-              lynx-sdk-macos-x86_64.tar.gz \
+              lynx-sdk-static-macos-x86_64.tar.gz \
               lynx-cssc-macos-x86_64.tar.gz \
-              lynx-sdk-linux-x86_64.tar.gz \
+              lynx-sdk-static-linux-x86_64.tar.gz \
               lynx-cssc-linux-x86_64.tar.gz \
-              lynx-sdk-linux-arm64.tar.gz \
+              lynx-sdk-static-linux-arm64.tar.gz \
               lynx-cssc-linux-arm64.tar.gz \
-              lynx-sdk-windows-x64.tar.gz \
+              lynx-sdk-static-windows-x64.tar.gz \
               lynx-cssc-windows-x64.tar.gz \
               lynx-sdk-android-arm64.tar.gz; do
               if [[ ! -f "dist/$asset" ]]; then
@@ -497,7 +513,16 @@ jobs:
               fi
             done
           fi
-          (cd dist && sha256sum lynx-sdk-*.tar.gz lynx-cssc-*.tar.gz > SHA256SUMS.txt)
+          (
+            cd dist
+            shopt -s nullglob
+            files=(lynx-sdk-*.tar.gz lynx-cssc-*.tar.gz)
+            if ((${#files[@]} > 0)); then
+              sha256sum "${files[@]}" > SHA256SUMS.txt
+            else
+              : > SHA256SUMS.txt
+            fi
+          )
           cat dist/SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -508,7 +533,7 @@ jobs:
           PATCHES_HASH: ${{ needs.plan.outputs.patches_hash }}
         run: |
           set -euo pipefail
-          NOTES="$(printf 'Prebuilt Lynx SDK runtime artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nFetch locally without building C++ (includes the prebuilt host `lynx-cssc` compiler on macOS/Linux/Windows):\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform windows\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
+          NOTES="$(printf 'Prebuilt Lynx SDK artifacts for `lynx-rust`.\n\n- **Lynx submodule**: `%s`\n- **Patches SHA-256**: `%s`\n\nDesktop LynxEngine is distributed as static SDK archives (`lynx-sdk-static-*.tar.gz`) only; `lynx-host` links the engine statically and embeds ICU data. Android continues to ship the AAR.\n\nFetch locally without building C++ (includes the prebuilt host `lynx-cssc` compiler on macOS/Linux/Windows):\n```bash\n./scripts/fetch-lynx-sdk.sh --platform macos\n./scripts/fetch-lynx-sdk.sh --platform linux\n./scripts/fetch-lynx-sdk.sh --platform windows\n./scripts/fetch-lynx-sdk.sh --platform android\n./scripts/fetch-lynx-sdk.sh --platform all\n```\n' "$LYNX_SHA" "$PATCHES_HASH")"
           if gh release view "$SDK_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$SDK_TAG" -R "$GITHUB_REPOSITORY" dist/* --clobber
           else

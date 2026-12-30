@@ -8,9 +8,9 @@ it whenever a listed behavior changes.
 
 | Platform | Current support | Known gap |
 | --- | --- | --- |
-| macOS | AppKit window host + LynxEngine Clay embedder; prebuilt SDK for Apple Silicon | No prebuilt Intel (`x86_64`) engine SDK |
-| Linux | `winit` host with `softbuffer` and optional EGL; prebuilt SDK for `x86_64` | No prebuilt `aarch64` SDK; no headless renderer |
-| Windows | `winit` host driving LynxEngine's windowless renderer through `lynx.dll`; prebuilt SDK for `x86_64` | Software rendering only; no GPU/accelerated presentation path |
+| macOS | AppKit window host + static LynxEngine Clay embedder; prebuilt static SDK for Apple Silicon and Intel (`x86_64`) | No dynamic SDK distribution for new versions; old dynamic releases remain legacy |
+| Linux | `winit` host with `softbuffer` and optional EGL; prebuilt static SDK for `x86_64` and `aarch64` | No headless renderer; GUI checks require an isolated Wayland session |
+| Windows | `winit` host driving the statically linked LynxEngine windowless renderer; prebuilt static SDK for `x86_64` | Software rendering only; no GPU/accelerated presentation path |
 | Android | `LynxHostActivity` / `LynxView` bridge, `arm64-v8a` only | The Kotlin host runtime, lifecycle, and `<input>` behavior live in `examples/android`; no reusable AAR/library artifact and no CI device or emulator job |
 | iOS | None | No host backend, SDK build, or application integration |
 
@@ -43,13 +43,13 @@ The [Linux SDK source build](../scripts/build-lynx-sdk.sh) uses Fontconfig
 for system and user font discovery. It requires `libfontconfig.so.1` at
 runtime with the Fontconfig APIs used at build time (2.13+ for the direct
 binding lookup). Glyph coverage depends on the fonts installed on the desktop.
-The Linux host starts font discovery alongside window initialization when
-the SDK exports `lynx_windowless_preload_fonts`. The first view shares this
+The Linux host starts font discovery alongside window initialization using
+the linked SDK's `lynx_windowless_preload_fonts`. The first view shares this
 manager and waits for initialization if needed.
 
-The pinned `lynx-sdk-fb3beae2-f0f2b332` prebuilt scans `/usr/share/fonts/`
-on first use in each process. For Chinese text with that build, install
-Noto Sans CJK SC under that directory and set `font-family: Noto Sans CJK SC`.
+Prebuilt Linux static SDK archives use the same Fontconfig font manager and
+scan `/usr/share/fonts/` on first use in each process. For Chinese text,
+install Noto Sans CJK SC under that directory and set `font-family: Noto Sans CJK SC`.
 
 ## Interaction events
 

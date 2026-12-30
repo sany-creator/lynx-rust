@@ -53,17 +53,20 @@ upstream upgrade costs.
 
 ## SDK portability and runtime dependencies
 
-**Status: audit baseline; minimum supported systems remain open.** These
-observations come from the checksum-verified [GitHub SDK archives](https://github.com/sany-creator/lynx-rust/releases/tag/lynx-sdk-fb3beae2-429158e2).
-They describe direct binary imports and deployment metadata. An application
-can require a newer OS through its own Rust executable, graphics drivers,
-plugins or other dependencies. The `lynx-cssc` host tool runs at build time.
+**Status: audit baseline; minimum supported systems remain open.** The table
+below records a historical audit of the pre-static dynamic desktop SDKs
+([legacy GitHub SDK archives](https://github.com/sany-creator/lynx-rust/releases/tag/lynx-sdk-fb3beae2-429158e2)).
+New desktop SDK releases are static-only (`lynx-sdk-static-*.tar.gz`); repeat
+this audit against the final statically linked executables after publishing a
+new SDK tag. An application can require a newer OS through its own Rust
+executable, graphics drivers, plugins or other dependencies. The `lynx-cssc`
+host tool runs at build time.
 
 | Target | Runtime observations | Packaging and compatibility checks |
 | --- | --- | --- |
-| Linux x86-64 | `liblynx.so` imports glibc symbols through `GLIBC_2.18` and requires `libepoxy.so.0` and `libfontconfig.so.1` even with software rendering. | Ship `icudtl.dat`. The Rust host links libxkbcommon. Check the final executable separately. Test software fallback and EGL; Wayland overlays also need `zwlr_layer_shell_v1`. |
-| macOS arm64 | `libLynx.dylib` targets macOS 11.0 and links system libraries and frameworks including WebKit, JavaScriptCore and Metal. | Verify the signed app resolves `@rpath/libLynx.dylib` and bundles ICU data. Check the deployment target of the executable too. |
-| Windows x64 | `lynx.dll` imports Windows system DLLs including DXGI, Direct3D 9 and OpenGL. No direct MSVC runtime DLL imports were found. | Test the packaged app on a clean Windows image without development tools. Check the executable's imports separately. |
+| Linux x86-64 (legacy dynamic) | `liblynx.so` imports glibc symbols through `GLIBC_2.18` and requires `libepoxy.so.0` and `libfontconfig.so.1` even with software rendering. | Ship `icudtl.dat`. The Rust host links libxkbcommon. Check the final executable separately. Test software fallback and EGL; Wayland overlays also need `zwlr_layer_shell_v1`. |
+| macOS arm64 (legacy dynamic) | `libLynx.dylib` targets macOS 11.0 and links system libraries and frameworks including WebKit, JavaScriptCore and Metal. | Verify the signed app resolves `@rpath/libLynx.dylib` and bundles ICU data. Check the deployment target of the executable too. |
+| Windows x64 (legacy dynamic) | `lynx.dll` imports Windows system DLLs including DXGI, Direct3D 9 and OpenGL. No direct MSVC runtime DLL imports were found. | Test the packaged app on a clean Windows image without development tools. Check the executable's imports separately. |
 | Android arm64-v8a | `liblynx.so` requires `liblynxbase.so`, `liblynxgfx.so` and `libquick.so` alongside system libraries. The first two come from companion AARs; `libquick.so` ships separately in `jniLibs/arm64-v8a/`. | Inspect the final APK for all native libraries, including the Rust bridge. The AAR manifests declare API 16 and the demo uses API 24. Verify APK alignment and runtime behavior on 16 KB page devices. |
 
 The Linux CSS compiler imports `GLIBC_2.17` and `GLIBCXX_3.4.22`. The
@@ -217,7 +220,7 @@ traits in optional crates (similar to `raw-window-handle`):
     host applies its base window/renderer/VSync configuration and immediately
     before `lynx_view_create`.
   - Pass a borrowed `LynxViewBuilder<'a>` handle that exposes bounded raw access
-    (`as_raw`) and symbol lookup against the loaded LynxEngine dynamic library.
+    (`as_raw`) and symbol lookup against the linked LynxEngine C API.
   - Provide a resource-retention mechanism (such as
     `retain_until_view_destroyed`) so registered factories and FFI state outlive
     the builder, stay alive for the full lifetime of the `LynxView`, and are
@@ -235,8 +238,8 @@ traits in optional crates (similar to `raw-window-handle`):
 ### Open questions before upstreaming
 
 - **Safety invariants:** Specify thread affinity for builder callbacks and
-  retained resources, and ensure the LynxEngine dynamic library outlives all
-  retained component state.
+  retained resources, and ensure statically linked LynxEngine initialization
+  outlives all retained component state.
 - **Surface interop:** Define how `lynx-native-view` exposes platform graphics
   surfaces (EGL, Metal, software buffers) cleanly across Linux, macOS and
   Windows.

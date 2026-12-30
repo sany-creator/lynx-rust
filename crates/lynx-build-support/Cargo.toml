@@ -12,3 +12,5 @@ keywords = ["lynx", "build", "native", "cache"]
 categories = ["development-tools::build-utils"]
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true

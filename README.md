@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 
 - **Write UI in idiomatic Rust (`rsx!` + hooks)** — Powered by Dioxus 0.7 (`use_signal`, `use_memo`, `use_effect`, standard HTML elements, CSS inline styles & compiled stylesheets).
 - **Native performance, zero JS overhead** — Drives LynxEngine's native Fiber element tree and Clay / Android native rendering pipeline directly, with no JS engine and no shadow DOM.
-- **Zero local engine setup** — Prebuilt LynxEngine SDKs are downloaded automatically on your first `cargo run`.
+- **Zero local engine setup** — Prebuilt static LynxEngine SDKs are downloaded automatically on your first `cargo run`.
 - **Static native + Dynamic Wasm** — Compile your UI directly into the binary, or compile the exact same Dioxus code to `wasm32` and hot-load it via embedded `wasmi`.
 - **Cross-platform windows & modals** — Open windows, floating dialogs, and attached sheets across macOS, Linux, Windows, and Android through one unified API (`lynx-host`).
 
@@ -81,7 +81,7 @@ cargo run
 
 On the first build, `lynx-host` automatically fetches the matching prebuilt LynxEngine SDK from GitHub Releases — no manual engine build required.
 
-> **Windows:** `lynx-host` loads `lynx.dll` + `icudtl.dat` via the same SDK resolution (`.deps/lynx-sdk/current/windows/`, `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH`, or `third_party/lynx/out/clay_windows/`). To build the engine locally on Windows, run `./scripts/build-lynx-sdk.sh --platform windows` from Git Bash with Visual Studio 2022 (including the Clang/LLVM component) and Python installed. GUI binaries should add `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]` (as the examples do) so Windows does not open a console window when the executable is launched.
+> **Windows:** desktop `lynx-host` links the prebuilt static LynxEngine SDK (`lynx-sdk-static-windows-x64.tar.gz`). To build the engine locally on Windows, run `./scripts/build-lynx-sdk.sh --platform windows` from Git Bash with Visual Studio 2022 (including the Clang/LLVM component) and Python installed. GUI binaries should add `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]` (as the examples do) so Windows does not open a console window when the executable is launched.
 
 ### Custom Window Configuration
 
@@ -144,8 +144,9 @@ cd lynx-rust
 ```
 
 Linux applications using `lynx-host` link against libxkbcommon for Wayland
-keyboard input. Install the development package before building, even with
-a prebuilt Lynx SDK (`sudo apt install libxkbcommon-dev` on Debian/Ubuntu).
+keyboard input plus epoxy/fontconfig/freetype for the statically linked engine.
+Install the development packages before building, even with a prebuilt static
+Lynx SDK (`sudo apt install libxkbcommon-dev libepoxy-dev libfontconfig1-dev libfreetype-dev` on Debian/Ubuntu).
 
 Run desktop examples (macOS / Linux / Windows):
 
@@ -180,7 +181,7 @@ Build the Android demo APK (`arm64-v8a`, requires JDK 11, Android SDK 33, NDK r2
 
 ### Package a macOS `.app` bundle
 
-On macOS, package any workspace binary that uses `lynx-host` into a self-contained `.app` with `libLynx.dylib` in `Contents/Frameworks` and `icudtl.dat` in `Contents/Resources`:
+On macOS, package any workspace binary that uses `lynx-host` into a self-contained `.app` (LynxEngine and ICU data are statically linked/embedded in the executable):
 
 ```bash
 cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator"
@@ -189,7 +190,7 @@ cargo package-macos --package lynx-dioxus-calculator --app-name "Lynx Calculator
 cargo package-macos --package lynx-dialect-demo --app-name "Lynx Dialect Demo" --run
 ```
 
-`cargo package-macos` is a Cargo alias for `cargo xtask package-macos` (configured in `.cargo/config.toml`). The bundle is ad-hoc signed by default and can be copied outside the repository (the runtime loader prefers `Contents/Frameworks` and `Contents/Resources`). Use `--output-dir`, `--dylib` / `--icu`, `--sign-identity`, `--skip-build`, or `--skip-sign` as needed; pass extra cargo flags after `--` (for example `-- --locked`). Run `cargo package-macos --help` for all options.
+`cargo package-macos` is a Cargo alias for `cargo xtask package-macos` (configured in `.cargo/config.toml`). The bundle is ad-hoc signed by default and can be copied outside the repository; it contains only the static executable (plus optional `AppIcon.icns`). Use `--output-dir`, `--sign-identity`, `--skip-build`, or `--skip-sign` as needed; pass extra cargo flags after `--` (for example `-- --locked`). Run `cargo package-macos --help` for all options.
 
 ## How It Works (In Brief)
 
