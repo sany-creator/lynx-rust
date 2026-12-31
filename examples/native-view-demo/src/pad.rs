@@ -113,7 +113,10 @@ impl Drop for GradientPadView {
 
 impl NativeView for GradientPadView {
     fn is_surface_enabled(&self) -> bool {
-        true
+        // Upstream Clay's Linux `EpoxyShmImageBacking::CreateSkiaRepresentation` dereferences
+        // `gr_context` without a null check when painting `SharedImageExternalBitmap` in software
+        // rendering mode, and this demo currently only paints pixels into macOS `IOSurface`s.
+        cfg!(not(target_os = "linux"))
     }
 
     fn surface_buffer_mode(&self) -> SurfaceBufferMode {

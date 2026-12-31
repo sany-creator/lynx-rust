@@ -232,11 +232,18 @@ fn encode_lynx_value_inner(api: &NativeViewApi, value: &NativeValue, depth: usiz
             out
         }
         NativeValue::String(s) => {
+            // Upstream `lynx_value_create_string_utf8` ignores `length` and constructs a string
+            // from `str` as a NUL-terminated C string (`RefCountedStringImpl::Unsafe::RawCreate`).
+            // Always pass a NUL-terminated buffer (truncating at any interior NUL).
+            let prefix = s.split('\0').next().unwrap_or("");
+            let mut bytes = Vec::with_capacity(prefix.len() + 1);
+            bytes.extend_from_slice(prefix.as_bytes());
+            bytes.push(0);
             let status = unsafe {
                 (api.value_create_string_utf8)(
                     ptr::null_mut(),
-                    s.as_ptr().cast(),
-                    s.len(),
+                    bytes.as_ptr().cast(),
+                    prefix.len(),
                     &mut out,
                 )
             };

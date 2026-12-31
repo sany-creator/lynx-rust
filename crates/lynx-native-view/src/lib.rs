@@ -840,12 +840,16 @@ mod tests {
         len: usize,
         out: *mut LynxValue,
     ) -> LynxApiStatus {
-        let bytes = if len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(s.cast::<u8>(), len) }
-        };
-        let text = String::from_utf8_lossy(bytes).into_owned();
+        assert!(!s.is_null(), "string pointer must not be null");
+        // Mirror upstream `lynx_value_create_string_utf8`, which ignores `len` and reads a
+        // NUL-terminated C string.
+        assert_eq!(
+            unsafe { *s.add(len) },
+            0,
+            "lynx_value_create_string_utf8 requires NUL-terminated string input"
+        );
+        let text = unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned();
+        assert_eq!(text.len(), len);
         unsafe { *out = alloc_fake(FakeVal::Str(text)) };
         LYNX_API_OK
     }

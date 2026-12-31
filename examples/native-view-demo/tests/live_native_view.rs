@@ -231,7 +231,7 @@ unsafe extern "C" fn global_ui_post_task(
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn ensure_global_ui_task_runner() -> &'static GlobalUiState {
-    *GLOBAL_UI_STATE.get_or_init(|| {
+    GLOBAL_UI_STATE.get_or_init(|| {
         let state: &'static GlobalUiState = Box::leak(Box::new(GlobalUiState {
             main_thread_id: std::thread::current().id(),
             tasks: Mutex::new(Vec::new()),
@@ -788,8 +788,11 @@ fn verify_static_native_page() {
     assert_eq!(snap.dropped, 1, "expected Rust Drop once: {snap:?}");
 
     let reply = ping_reply.lock().unwrap().clone().expect("ping reply");
-    assert!(reply.contains("pong"), "unexpected ping reply: {reply}");
-    assert!(reply.contains("#0D9488"), "unexpected ping reply: {reply}");
+    assert!(reply.contains("\"pong\""), "unexpected ping reply: {reply}");
+    assert!(
+        reply.contains("\"#0D9488\""),
+        "unexpected ping reply: {reply}"
+    );
 
     let press = press_received
         .lock()
@@ -797,7 +800,7 @@ fn verify_static_native_page() {
         .clone()
         .expect("custom press event from real pointer hit-test");
     assert!(
-        press.contains("e2e-roundtrip"),
+        press.contains("\"e2e-roundtrip\""),
         "unexpected press payload: {press}"
     );
 }
@@ -872,7 +875,7 @@ fn verify_wasm_guest_page() {
     assert!(
         snap.last_press_echo
             .as_deref()
-            .is_some_and(|s| s.contains("e2e-roundtrip")),
+            .is_some_and(|s| s.contains("\"e2e-roundtrip\"")),
         "wasm guest should receive `press` event and echo attribute back: {snap:?}"
     );
     assert_eq!(
@@ -883,7 +886,7 @@ fn verify_wasm_guest_page() {
     assert!(
         snap.last_ping_echo
             .as_deref()
-            .is_some_and(|s| s.contains("pong")),
+            .is_some_and(|s| s.contains("\"pong\"")),
         "wasm guest should receive `pong` reply and echo attribute back: {snap:?}"
     );
     assert_eq!(

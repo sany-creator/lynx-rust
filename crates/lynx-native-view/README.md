@@ -6,7 +6,7 @@ Safe Rust abstraction for registering desktop Clay custom native views (`lynx_vi
 
 - Desktop Clay targets only (`macOS`, `Linux`, `Windows`).
 - Works with static Rust pages (`lynx-dioxus`, `lynx-leptos`, raw `lynx-renderer`) and dynamic `wasm32` pages (`lynx-wasm`) without changing `lynx-renderer`'s 20-primitive ABI.
-- Exposes typed raw platform surface handles (`IOSurfaceRef` on macOS, Clay SHM image on Linux, D3D shared `HANDLE` on Windows) so GPU-backed renderers remain zero-copy.
+- Exposes typed raw platform surface handles (`IOSurfaceRef` on macOS, Clay SHM image on Linux, D3D shared `HANDLE` on Windows) so GPU-backed renderers remain zero-copy. On Linux, surface-backed views (`is_surface_enabled() == true`) require EGL rendering (software mode supports non-surface native views only).
 
 ## Usage
 

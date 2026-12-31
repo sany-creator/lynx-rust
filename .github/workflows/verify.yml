@@ -152,6 +152,7 @@ jobs:
           tag: ${{ steps.sdk_tag.outputs.tag }}
 
       - name: Check Windows host crate
+        shell: bash
         env:
           CI: true
           LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
