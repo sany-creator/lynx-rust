@@ -1,0 +1,16 @@
+[package]
+name = "lynx-native-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = true
+description = "Safe desktop Clay custom native view registration for lynx-host"
+keywords = ["lynx", "clay", "native-view", "gui", "desktop"]
+categories = ["gui", "rendering"]
+
+[dependencies]
+lynx-host.workspace = true
+lynx-renderer.workspace = true

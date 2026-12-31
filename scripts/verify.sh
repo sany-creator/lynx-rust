@@ -195,9 +195,11 @@ printf '==> Running shell utility tests\n'
 printf '==> Checking Rust formatting\n'
 cargo fmt --manifest-path "$ROOT_DIR/Cargo.toml" --all -- --check
 
-printf '==> Building wasm32 guest artifact (lynx-dioxus-calculator)\n'
+printf '==> Building wasm32 guest artifacts (lynx-dioxus-calculator, lynx-native-view-demo)\n'
 cargo build --manifest-path "$ROOT_DIR/Cargo.toml" \
   -p lynx-dioxus-calculator --target wasm32-unknown-unknown --release --locked
+cargo build --manifest-path "$ROOT_DIR/Cargo.toml" \
+  -p lynx-native-view-demo --lib --target wasm32-unknown-unknown --release --locked
 
 printf '==> Checking Rust workspace\n'
 cargo check --manifest-path "$ROOT_DIR/Cargo.toml" --workspace --all-targets --locked

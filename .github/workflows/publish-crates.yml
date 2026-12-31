@@ -109,7 +109,8 @@ jobs:
             lynx-dioxus \
             lynx-leptos \
             lynx-wasm \
-            lynx-host
+            lynx-host \
+            lynx-native-view
           do
             code="$(curl -sS -A "lynx-rust-ci (https://github.com/sany-creator/lynx-rust)" \
               -o /dev/null -w "%{http_code}" \

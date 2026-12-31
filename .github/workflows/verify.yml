@@ -110,11 +110,13 @@ jobs:
           CI: true
           LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: |
-          rustup target add x86_64-apple-darwin
-          cargo check -p lynx-host --all-targets --locked --target x86_64-apple-darwin
-          cargo check -p lynx-host --all-targets --locked
-          cargo test -p lynx-host --lib --locked
-          cargo clippy -p lynx-host --all-targets --locked -- -D warnings
+          rustup target add x86_64-apple-darwin wasm32-unknown-unknown
+          cargo check -p lynx-host -p lynx-native-view --all-targets --locked --target x86_64-apple-darwin
+          cargo check -p lynx-host -p lynx-native-view --all-targets --locked
+          cargo test -p lynx-host -p lynx-native-view --lib --locked
+          cargo clippy -p lynx-host -p lynx-native-view -p lynx-native-view-demo --all-targets --locked -- -D warnings
+          cargo build -p lynx-native-view-demo --lib --target wasm32-unknown-unknown --release --locked
+          cargo test -p lynx-native-view-demo --test live_native_view --locked -- --nocapture
 
   windows:
     name: Windows host check
@@ -150,10 +152,14 @@ jobs:
           tag: ${{ steps.sdk_tag.outputs.tag }}
 
       - name: Check Windows host crate
+        shell: bash
         env:
           CI: true
           LYNX_SDK_TAG: ${{ steps.sdk_tag.outputs.tag }}
         run: |
-          cargo check -p lynx-host --all-targets --locked
-          cargo test -p lynx-host --lib --locked
-          cargo clippy -p lynx-host --all-targets --locked -- -D warnings
+          rustup target add wasm32-unknown-unknown
+          cargo check -p lynx-host -p lynx-native-view --all-targets --locked
+          cargo test -p lynx-host -p lynx-native-view --lib --locked
+          cargo clippy -p lynx-host -p lynx-native-view -p lynx-native-view-demo --all-targets --locked -- -D warnings
+          cargo build -p lynx-native-view-demo --lib --target wasm32-unknown-unknown --release --locked
+          cargo test -p lynx-native-view-demo --test live_native_view --locked -- --nocapture

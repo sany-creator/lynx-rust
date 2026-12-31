@@ -175,80 +175,25 @@ keep any compositor-specific fallback in the embedding app.
 
 ## Desktop custom native views (Clay)
 
-**Status: proposed design.** Enable desktop applications to register custom
-host-rendered components (for example, an embedded terminal or custom GPU
-surface) without expanding `lynx-renderer` or forcing a single native-component
-abstraction across desktop and mobile.
+**Status: initial implementation landed; mobile parity and cross-platform CPU
+surface helpers remain open.** Desktop applications can register custom
+host-rendered Clay components through `WindowConfig::configure_lynx_view`
+(`LynxViewBuilder`) in `crates/lynx-host` together with the safe
+`crates/lynx-native-view` extension crate (`NativeViewBuilderExt`, `NativeView`,
+`NativeViewContext`, `SurfaceHandle`), without expanding `lynx-renderer` or
+modifying page runtimes (`lynx-dioxus`, `lynx-leptos`, `lynx-wasm`).
 
-### Platform scope
+Remaining follow-ups:
 
-Custom component registration differs by rendering backend:
-
-| Platform | Rendering backend | Engine registration mechanism |
-| --- | --- | --- |
-| Linux | Clay | `lynx_view_builder_register_native_view` (`NativeViewServiceEmbedder::SetViewFactories`) |
-| Windows | Clay | `lynx_view_builder_register_native_view` (`NativeViewServiceEmbedder::SetViewFactories`) |
-| macOS | Clay | `lynx_view_builder_register_native_view` (`NativeViewServiceEmbedder::SetViewFactories`) |
-| Android | Android Native | `addBehavior` (platform `View` hierarchy) |
-| iOS | UIKit | Platform native component registration |
-
-Because Clay components provide a composited drawing surface and handle
-forwarded input events—whereas mobile components integrate with Android `View`
-or UIKit hierarchies—this registration API should be explicitly desktop-only
-(gated with `cfg` on Clay targets). Pages can still share a cross-platform
-protocol of custom tag names, attributes, events and UI methods while leaving
-implementations to each backend.
-
-Host-registered components are implemented on the native host side, while pages
-that render the custom tag can be either static Rust pages or dynamically loaded
-Wasm pages (the latter should be verified end-to-end for attributes, events and
-UI methods).
-
-### Proposed layering: `LynxViewBuilder` hook + extension crate
-
-Component registration occurs when constructing a `LynxView`, before any page is
-mounted. It belongs to `lynx-host` rather than `lynx-renderer`'s extension
-mechanism.
-
-To avoid growing `lynx-host`'s public API every time a new engine builder
-capability is needed (native views, native modules, extension modules), prefer a
-small, lifetime-bounded builder hook on `WindowConfig` paired with extension
-traits in optional crates (similar to `raw-window-handle`):
-
-- **`lynx-host` (minimal desktop hook):**
-  - Provide a `WindowConfig::configure_lynx_view` callback invoked after the
-    host applies its base window/renderer/VSync configuration and immediately
-    before `lynx_view_create`.
-  - Pass a borrowed `LynxViewBuilder<'a>` handle that exposes bounded raw access
-    (`as_raw`) and symbol lookup against the linked LynxEngine C API.
-  - Provide a resource-retention mechanism (such as
-    `retain_until_view_destroyed`) so registered factories and FFI state outlive
-    the builder, stay alive for the full lifetime of the `LynxView`, and are
-    cleaned up on view destruction or creation failure.
-- **Optional `lynx-native-view` crate (safe abstraction):**
-  - Implement a `NativeViewBuilderExt` extension trait on `LynxViewBuilder<'_>`
-    wrapping `lynx_view_builder_register_native_view`.
-  - Define a `NativeView` trait (lifecycle, layout, property updates, pointer
-    events, UI method dispatch) plus a view context for surface submission,
-    redraw requests, focus and custom events, using Rust `Drop` for teardown.
-- **Core and page runtime crates (`lynx-renderer`, `lynx-dioxus`, `lynx-leptos`,
-  `lynx-wasm`):**
-  - No rendering ABI changes or core API additions required.
-
-### Open questions before upstreaming
-
-- **Safety invariants:** Specify thread affinity for builder callbacks and
-  retained resources, and ensure statically linked LynxEngine initialization
-  outlives all retained component state.
-- **Surface interop:** Define how `lynx-native-view` exposes platform graphics
-  surfaces (EGL, Metal, software buffers) cleanly across Linux, macOS and
-  Windows.
-- **Wasm verification:** Confirm that dynamic Wasm guests can mount a
-  host-registered custom tag, receive events and invoke UI methods without ABI
-  changes.
-- **Public API review:** Any new `WindowConfig` hook or `LynxViewBuilder` type
-  must go through the [public API review](architecture.md#public-api-review)
-  before landing.
+- **Mobile custom components:** Expose Android `addBehavior` and future iOS
+  component registration separately from Clay's surface-backed model, while
+  allowing pages to share custom tag names, attributes, events and UI methods.
+- **Optional CPU surface helpers:** Evaluate an optional helper layer for simple
+  cross-desktop RGBA pixel drawing on top of `SurfaceHandle` once Linux SHM
+  backing layout and Windows D3D11 staging upload paths are validated.
+- **Container / transfer elements:** Extend the same `LynxViewBuilder` hook with
+  a container registration mechanism for host-injected window, sheet, and
+  overlay subtrees.
 
 ## Per-window software / hardware rendering selection
 
